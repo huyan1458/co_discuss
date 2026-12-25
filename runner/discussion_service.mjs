@@ -1597,6 +1597,7 @@ export async function run_service(home, output = () => {}) {
     (await import('./external_client.mjs')).start_external_client(home, { log: log_line, signal: relay_stop.signal });
     // The owner's Weixin replies come back here and go to the room their notice came from.
     receiving = receive_replies(home, { on_reply: reply => service.weixin_reply(reply), on_moss: reply => service.moss_reply(reply),
+      on_reading_log: async events => (await import('./reading.mjs')).post_reading_notice(home, events, { log: log_line }),
       on_group: (channel, item) => service.moss_group_message(channel, item, relay_stop.signal),
       on_group_event: (channel, item) => { service.schedule_moss_group_meta(channel, item.chat_id, relay_stop.signal); },
       log: log_line, signal: relay_stop.signal })

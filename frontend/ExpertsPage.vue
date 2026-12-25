@@ -53,10 +53,12 @@ import { MAX_EXPERT_PROMPT } from "../runner/expert_prompts.mjs";
 import { platform_pet } from "../runner/adapters/profiles.mjs";
 import { open_room_with_expert } from "./expert-launch.js";
 import { t } from "./i18n.js";
+import { is_trial_mode } from "./trial-mode.js";
 import catalog from "../bundled/catalog.json";
 
 const props = defineProps({ target: { type: Object, default: null } });
 const { view, bridge } = inject("discussion");
+const is_trial = computed(() => is_trial_mode(view));
 
 const NEW_KEY = "new:";
 const SOURCES = "sources";
@@ -430,8 +432,10 @@ const source_links = computed(() => {
           <div class="experts-tabs" role="tablist">
             <button v-for="item in TABS" :key="item.id" type="button" role="tab" :aria-selected="tab === item.id" :class="{ 'is-on': tab === item.id }" @click="tab = item.id">{{ item.label }}</button>
           </div>
-          <UButton size="sm" color="neutral" variant="ghost" icon="i-lucide-plus" :aria-label="t('新建')" :title="!available ? t('连接本机服务后可管理专家') : fresh ? t('先保存或丢弃正在新建的专家') : t('新建')" :disabled="!available || Boolean(fresh)" @click="start_new" />
-          <ExpertIoMenu global-only @imported="imported"><UButton size="sm" color="neutral" variant="ghost" icon="i-lucide-arrow-down-up" :aria-label="t('导入导出专家')" :title="t('导入导出专家')" :disabled="!available" /></ExpertIoMenu>
+          <template v-if="!is_trial">
+            <UButton size="sm" color="neutral" variant="ghost" icon="i-lucide-plus" :aria-label="t('新建')" :title="!available ? t('连接本机服务后可管理专家') : fresh ? t('先保存或丢弃正在新建的专家') : t('新建')" :disabled="!available || Boolean(fresh)" @click="start_new" />
+            <ExpertIoMenu global-only @imported="imported"><UButton size="sm" color="neutral" variant="ghost" icon="i-lucide-arrow-down-up" :aria-label="t('导入导出专家')" :title="t('导入导出专家')" :disabled="!available" /></ExpertIoMenu>
+          </template>
         </div>
         <div class="experts-scroll">
           <p v-if="!available && !entries.length" class="experts-note">{{ t("连接本机服务后可管理专家") }}</p>
@@ -506,7 +510,7 @@ const source_links = computed(() => {
                 </UDropdownMenu>
               </div>
             </div>
-            <div class="experts-actions">
+            <div v-if="!is_trial" class="experts-actions">
               <template v-if="current.fresh">
                 <UButton size="sm" color="neutral" variant="ghost" icon="i-lucide-x" :label="t('丢弃')" @click="discard_new" />
                 <UButton size="sm" color="primary" icon="i-lucide-save" :label="t('保存')" :loading="Boolean(saving[current.key])" :disabled="!available" @click="save" />

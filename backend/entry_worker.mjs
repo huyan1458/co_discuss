@@ -143,7 +143,10 @@ async function forward_entry(request, env) {
         return page(request, 413, "文件太大", "请求超过当前附件上限。");
     }
     // The browser's own host, which the entry compares a page's Origin with, from the address itself.
-    const headers = [...request.headers].filter(([name]) => !DROPPED_HEADERS.has(name) && name !== "host" && !name.startsWith("cf-")).concat([["host", url.host]]);
+    // Preserve Cloudflare's trusted client IP so the computer's gateway tracks login failures per visitor rather than loopback.
+    const client_ip = (request.headers.get("cf-connecting-ip") || "").trim();
+    const headers = [...request.headers].filter(([name]) => !DROPPED_HEADERS.has(name) && name !== "host" && !name.startsWith("cf-"))
+      .concat([["host", url.host], ...(client_ip && client_ip.length <= 64 ? [["cf-connecting-ip", client_ip]] : [])]);
     const meta = encodeURIComponent(JSON.stringify({ method: request.method, path: `${url.pathname}${url.search}`, headers }));
     const streamed = !["GET", "HEAD"].includes(request.method);
     return relay.fetch("https://relay.internal/", { method: "POST", headers: { "X-Relay-Role": "entry", "X-Entry-Request": meta, "Accept-Language": request.headers.get("Accept-Language") || "zh" },

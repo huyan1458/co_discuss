@@ -29,10 +29,13 @@ import { access_unoffered, member_default_access, ordered_roster_platforms, reor
 import ExpertIoMenu from "./ExpertIoMenu.vue";
 import { pending_room_expert } from "./expert-launch.js";
 import { t } from "./i18n.js";
+import { is_trial_mode, trial_project_path } from "./trial-mode.js";
 import catalog from "../bundled/catalog.json";
 
 const emit = defineEmits(["submit", "cancel"]);
 const roster = ref(null), title_input = ref(null), title_missing = ref(false), preferences_open = ref(false);
+const is_trial = computed(() => is_trial_mode(view));
+const locked_project_path = computed(() => trial_project_path(view));
 // 1 选成员 (the full-screen member picker), 2 房间设置 (room #35873); the dialog's title switches between them.
 const step = defineModel("step", { type: Number, default: 1 });
 const { view, bridge, is_running, act } = inject("discussion");
@@ -707,11 +710,13 @@ const summary = computed(() => {
     <RosterPicker ref="roster" class="create-roster" :step="step" :entries="roster_entries" :members="selected_names" :modes="selected" :host="host" :host-options="host_options" :api="roster_api"
       :summary="dock_summary" :warn="step === 2 && dock_summary !== summary">
       <template #tools>
-        <PlatformConfigDialog v-model="configuring" />
-        <div class="create-expert-io">
-          <ExpertIoMenu :roots="writable_project_roots" :project-presets="project_presets" />
-          <UButton :label="t('管理专家')" icon="i-lucide-square-arrow-out-up-right" size="xs" color="neutral" variant="ghost" :title="t('在「专家」页编辑形象、提示词、技能与出处')" @click="open_experts_page" />
-        </div>
+        <template v-if="!is_trial">
+          <PlatformConfigDialog v-model="configuring" />
+          <div class="create-expert-io">
+            <ExpertIoMenu :roots="writable_project_roots" :project-presets="project_presets" />
+            <UButton :label="t('管理专家')" icon="i-lucide-square-arrow-out-up-right" size="xs" color="neutral" variant="ghost" :title="t('在「专家」页编辑形象、提示词、技能与出处')" @click="open_experts_page" />
+          </div>
+        </template>
       </template>
       <template #actions>
         <!-- No 取消 and no "← 成员" here: the header's ✕ closes the panel and the tabs switch pages (room #37344). Both tabs show
@@ -739,13 +744,19 @@ const summary = computed(() => {
             </section>
 
             <section class="create-block">
-              <h5><i>02</i>{{ t("项目目录") }}<small>{{ t("可选") }}</small></h5>
-              <ProjectDirectoryField :disabled="!launchable">
-                <template v-if="view.launch.available && view.launch.workspace.extra_directories?.length" #actions><span class="create-project-spacer" aria-hidden="true" /></template>
-              </ProjectDirectoryField>
-              <ExtraDirectoriesField v-if="view.launch.available && view.launch.workspace.cwd" class="create-extra-directories" :model-value="view.launch.workspace.extra_directories || []"
-                @update:model-value="bridge.write_launch('workspace', 'extra_directories', $event.length ? $event : undefined)" />
-              <p class="create-fine">{{ view.launch.available ? t("本机唤醒的成员在此目录读写文件；不选则使用草稿空间，为这个房间单独建一个文件夹。") : relay ? t("由电脑「{computer}」唤醒的成员在所选项目中读写文件；不选则各用软件默认目录。", { computer: relay.name }) : t("连接本机服务后可指定：本机唤醒的成员将在此目录读写文件。") }}</p>
+              <h5><i>02</i>{{ t("项目目录") }}<small>{{ is_trial ? t("已固定") : t("可选") }}</small></h5>
+              <div v-if="is_trial" class="create-trial-project" role="status">
+                <UIcon name="i-lucide-folder-lock" aria-hidden="true" />
+                <code>{{ locked_project_path }}</code>
+              </div>
+              <template v-else>
+                <ProjectDirectoryField :disabled="!launchable">
+                  <template v-if="view.launch.available && view.launch.workspace.extra_directories?.length" #actions><span class="create-project-spacer" aria-hidden="true" /></template>
+                </ProjectDirectoryField>
+                <ExtraDirectoriesField v-if="view.launch.available && view.launch.workspace.cwd" class="create-extra-directories" :model-value="view.launch.workspace.extra_directories || []"
+                  @update:model-value="bridge.write_launch('workspace', 'extra_directories', $event.length ? $event : undefined)" />
+              </template>
+              <p class="create-fine">{{ is_trial ? t("试用模式已固定在示例项目目录，不能浏览其他磁盘或路径。") : view.launch.available ? t("本机唤醒的成员在此目录读写文件；不选则使用草稿空间，为这个房间单独建一个文件夹。") : relay ? t("由电脑「{computer}」唤醒的成员在所选项目中读写文件；不选则各用软件默认目录。", { computer: relay.name }) : t("连接本机服务后可指定：本机唤醒的成员将在此目录读写文件。") }}</p>
             </section>
 
             <section class="create-block">
@@ -808,7 +819,7 @@ const summary = computed(() => {
                 <div class="create-opt is-inline"><span>{{ t("自动销毁") }}<i v-if="changed.destroy" class="create-changed" :title="t('已改')" /></span>
                   <AutoDestroyField class="create-opt-field" :model-value="view.create_auto_destroy" @update:model-value="bridge.write_create_auto_destroy($event)" /></div>
               </div>
-              <p class="create-fine">{{ t("建房后都可以在房间页修改。主持人与成员的默认权限属于本机设置：") }}<button type="button" @click="preferences_open = true">{{ t("本机房间偏好") }} ↗</button></p>
+              <p v-if="!is_trial" class="create-fine">{{ t("建房后都可以在房间页修改。主持人与成员的默认权限属于本机设置：") }}<button type="button" @click="preferences_open = true">{{ t("本机房间偏好") }} ↗</button></p>
             </section>
           </form>
 
@@ -1017,5 +1028,20 @@ const summary = computed(() => {
   .create-discussion :deep(.roster-dock-actions) { margin-inline-end: 0; }
   .create-discussion .create-quick { width: 40px; padding: 0; }
   .create-quick :deep([data-slot="label"]) { display: none; }
+}
+.create-trial-project {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--ui-border);
+  background: var(--ui-bg-muted);
+  color: var(--ui-text);
+  font-size: 13px;
+}
+.create-trial-project code {
+  font-family: var(--font-mono, monospace);
+  word-break: break-all;
 }
 </style>

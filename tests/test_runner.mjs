@@ -3055,45 +3055,189 @@ function cli_events(adapter, session_id = 'actual-cli-session') {
     : [{ event: 'init', conversation_id: session_id }, { event: 'result', result: { conversation_id: session_id, status: 'SUCCESS', response: '中文' } }];
 }
 
+import { PassThrough } from 'node:stream';
+import { createInterface as createReadline } from 'node:readline';
+
 // Error prefix recorded from signed Grok 2.0.9 on Windows (2026-12-03).
 const GROK_AUTH_EVENT = { type: 'error', message: 'Not signed in. To authenticate without a browser, run:\n  grok login --device-code' };
+const GROK_DEFAULT_OPTIONS = [
+  { optionId: 'always-allow', name: "Yes, and don't ask again", kind: 'allow_always' },
+  { optionId: 'allow-once', name: 'Yes, proceed', kind: 'allow_once' },
+  { optionId: 'reject-once', name: 'No, and tell Grok what to do differently', kind: 'reject_once' },
+  { optionId: 'reject-always', name: "No, and don't ask again", kind: 'reject_always' },
+];
 
-async function grok_test_turn(t, make_process, binding = {}) {
+function fake_grok_acp(handler = {}) {
+  const calls = [];
+  const spawn_process = (executable, args, settings) => {
+    const stdin = new PassThrough();
+    const stdout = new PassThrough();
+    const stderr = new PassThrough();
+    const child = Object.assign(new EventEmitter(), {
+      pid: 42424, exitCode: null, signalCode: null, stdin, stdout, stderr,
+      kill(signal = 'SIGTERM') {
+        if (this.exitCode !== null || this.signalCode !== null) return true;
+        this.signalCode = signal;
+        stdin.end();
+        stdout.end();
+        stderr.end();
+        queueMicrotask(() => {
+          this.emit('exit', null, signal);
+          this.emit('close', null, signal);
+        });
+        return true;
+      },
+    });
+    const requests = [];
+    const replies = new Map();
+    let srv_id = 500;
+    const send = payload => stdout.write(`${JSON.stringify({ jsonrpc: '2.0', ...payload })}\n`);
+    const result = (id, value) => send({ id, result: value });
+    const error = (id, code, message, data) => send({ id, error: { code, message, ...(data !== undefined ? { data } : {}) } });
+    const update = (session_id, payload) => send({ method: 'session/update', params: { sessionId: session_id, update: payload } });
+    const ask_permission = (session_id, tool_call, extra_meta = {}) => {
+      const id = ++srv_id;
+      const promise = new Promise(res => replies.set(id, res));
+      send({
+        id,
+        method: 'session/request_permission',
+        params: { sessionId: session_id, toolCall: tool_call, options: GROK_DEFAULT_OPTIONS, _meta: extra_meta },
+      });
+      return promise;
+    };
+    const exit_now = (code = 0, out_line = '', err_text = '') => {
+      if (child.exitCode !== null || child.signalCode !== null) return;
+      if (err_text) stderr.write(err_text);
+      if (out_line) stdout.write(typeof out_line === 'string' ? out_line : `${JSON.stringify(out_line)}\n`);
+      child.exitCode = code;
+      stdout.end();
+      stderr.end();
+      queueMicrotask(() => {
+        child.emit('exit', code, null);
+        child.emit('close', code, null);
+      });
+    };
+    stdin.on('end', () => exit_now(0));
+
+    const session_id = handler.session_id || randomUUID();
+    let active_id = session_id;
+    let prompt_turn = 0;
+    const rl = createReadline({ input: stdin, crlfDelay: Infinity });
+    rl.on('line', async line => {
+      if (!line.trim()) return;
+      const msg = JSON.parse(line);
+      requests.push(msg);
+      if (!msg.method && Object.hasOwn(msg, 'id')) {
+        const waiter = replies.get(msg.id);
+        if (waiter) { replies.delete(msg.id); waiter(msg.result); }
+        return;
+      }
+      if (handler.on_rpc) {
+        const handled = await handler.on_rpc(msg, { send, result, error, update, ask_permission, exit_now, active_id: () => active_id, set_active: id => { active_id = id; } });
+        if (handled !== false) return;
+      }
+      if (msg.method === 'initialize') {
+        result(msg.id, {
+          protocolVersion: 1,
+          agentCapabilities: { loadSession: true, promptCapabilities: { image: true }, sessionCapabilities: { resume: {}, close: {} } },
+          authMethods: [{ id: 'cached_token', name: 'cached_token' }],
+          _meta: {
+            agentVersion: '2.0.25',
+            modelState: {
+              currentModelId: 'grok-4.7',
+              availableModels: [{ modelId: 'grok-4.7', name: 'Grok 4.7', _meta: { totalContextTokens: 256000 } }],
+            },
+          },
+        });
+      } else if (msg.method === 'authenticate') {
+        result(msg.id, { _meta: { auth_mode: 'Oidc' } });
+      } else if (msg.method === '_x.ai/session/fork') {
+        const forked_id = handler.fork_id || randomUUID();
+        active_id = forked_id;
+        result(msg.id, { newSessionId: forked_id, parentSessionId: msg.params?.sourceSessionId, newCwd: msg.params?.newCwd });
+      } else if (msg.method === 'session/new' || msg.method === 'session/resume') {
+        if (msg.method === 'session/resume' && msg.params?.sessionId) active_id = msg.params.sessionId;
+        result(msg.id, {
+          sessionId: active_id,
+          models: {
+            currentModelId: 'grok-4.7',
+            availableModels: [{ modelId: 'grok-4.7', name: 'Grok 4.7', _meta: { totalContextTokens: 256000 } }],
+          },
+        });
+      } else if (msg.method === 'session/prompt') {
+        prompt_turn += 1;
+        if (handler.on_prompt) {
+          await handler.on_prompt(msg, { turn: prompt_turn, session_id: active_id, send, result, error, update, ask_permission, exit_now });
+        } else {
+          update(active_id, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'OK' } });
+          result(msg.id, { stopReason: 'end_turn', _meta: { sessionId: active_id, modelId: 'grok-4.7' } });
+        }
+      } else if (msg.method === 'session/close') {
+        result(msg.id, {});
+      }
+    });
+
+    calls.push({ executable, args, settings, child, requests });
+    queueMicrotask(() => child.emit('spawn'));
+    return child;
+  };
+  return { calls, spawn_process };
+}
+
+async function grok_test_turn(t, make_process, binding = {}, overrides = {}) {
   const cwd = mkdtempSync(join(tmpdir(), 'grok-adapter-'));
   t.after(() => rmSync(cwd, { recursive: true, force: true }));
   const access_path = join(cwd, 'access.json');
   writeFileSync(access_path, '{}');
-  const profile = { adapter: 'grok_cli', project_access: 'full', executable: process.execPath, cwd };
-  const notes = [], activity = [], sessions = [], denials = [];
+  const profile = { adapter: 'grok_cli', project_access: 'full', executable: process.execPath, cwd, ...overrides.profile };
+  const notes = [], activity = [], sessions = [], denials = [], logs = [], approvals = [];
   const { promise, resolve: settle } = Promise.withResolvers();
   let child;
-  const task = { id: 'free-1', directory: cwd, access_path, prompt: '中文 - arbitrary task',
+  const task = {
+    id: 'free-1', directory: cwd, access_path, prompt: '中文 - arbitrary task',
     on_note: note => notes.push(note), on_activity: (...phase) => activity.push(phase),
-    on_binding: id => sessions.push(id), on_denials: list => denials.push(...list), on_output() {}, on_process: process => { child = process; },
-    on_failure: (error, details) => settle({ error, ...details }), on_exit: () => settle({ success: true }) };
-  const result = await deliver_task(profile, binding, task, make_process);
-  return { result, outcome: promise, child, notes, activity, sessions, denials, task, profile };
+    on_binding: id => sessions.push(id), on_denials: list => denials.push(...list),
+    on_output: (_path, chunk) => logs.push(chunk), on_process: process => { child = process; },
+    ...(overrides.on_approval ? { on_approval: ev => { approvals.push(ev); overrides.on_approval(ev); } } : {}),
+    ...overrides.task,
+    on_failure: (error, details) => settle({ error, ...details }), on_exit: () => settle({ success: true }),
+  };
+  const result = await deliver_task(profile, binding, task, make_process, overrides.user_home);
+  return { result, outcome: promise, child, notes, activity, sessions, denials, logs, approvals, task, profile, cwd };
 }
 
-test('Grok native stream binds the requested ID and assembles the final response', async t => {
-  let cli;
-  const turn = await grok_test_turn(t, (file, args, options) => {
-    const id = args[args.indexOf('--session-id') + 1];
-    assert.ok(id);
-    assert.ok(args.includes('--no-leader'));
-    assert.ok(args.includes('streaming-json'));
-    assert.ok(!args.includes('中文 - arbitrary task'));
-    // Recorded on signed-in Grok 2.0.9 / Windows / 2026-12-03. Keep the wire fields the adapter reads.
-    cli = fake_cli([{ type: 'thought', data: ' and' },
-      ...['ALPHA', '_', '155', '95'].map(data => ({ type: 'text', data })),
-      { type: 'usage', usage: { output_tokens: 616 } },
-      { type: 'end', sessionId: id, stopReason: 'end_turn' }]);
-    return cli.spawn_process(file, args, options);
+test('Grok ACP stream authenticates, binds the session ID, passes system rules via _meta, and assembles the response', async t => {
+  const expected_id = randomUUID();
+  const acp = fake_grok_acp({
+    session_id: expected_id,
+    on_prompt(msg, { session_id, update, result }) {
+      update(session_id, { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: ' and' } });
+      for (const chunk of ['ALPHA', '_', '155', '95']) {
+        update(session_id, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: chunk } });
+      }
+      result(msg.id, {
+        stopReason: 'end_turn',
+        _meta: {
+          sessionId: session_id,
+          modelId: 'grok-4.7',
+          usage: { inputTokens: 23858, cachedReadTokens: 3968, cacheCreationTokens: 0, outputTokens: 616, modelCalls: 1 },
+        },
+      });
+    },
   });
+  const turn = await grok_test_turn(t, acp.spawn_process, {}, { task: { system_text: 'ROOM_RULES_25426' } });
   assert.deepEqual(await turn.outcome, { success: true });
-  assert.equal(cli.calls[0].input, turn.task.prompt);
+  const call = acp.calls[0];
+  assert.deepEqual(call.args.slice(-3), ['agent', '--no-leader', 'stdio']);
+  assert.ok(!call.args.includes('中文 - arbitrary task'));
+  assert.ok(!call.args.includes('ROOM_RULES_25426'), 'system rules travel over ACP _meta, not Windows argv');
+  const open_req = call.requests.find(req => req.method === 'session/new');
+  assert.equal(open_req.params._meta.rules, 'ROOM_RULES_25426');
+  assert.equal(open_req.params._meta.yoloMode, true);
+  const prompt_req = call.requests.find(req => req.method === 'session/prompt');
+  assert.equal(prompt_req.params.prompt[0].text, turn.task.prompt);
   assert.deepEqual(turn.notes, ['ALPHA_15595']);
-  assert.equal(turn.sessions.length, 1);
+  assert.deepEqual(turn.sessions, [expected_id]);
   assert.ok(turn.activity.some(([phase]) => phase === 'writing'));
   assert.equal(turn.result.steer, undefined);
 });
@@ -3665,147 +3809,433 @@ test('DSH discovers authenticated models via ACP and passes model and effort thr
     { ...base_profile, model: 'bad model!' }, {}, { id: 'free-13', access_path, prompt: 'hi' }), /模型名称无效/);
 });
 
-test('Grok binds the native fork UUID and resumes that UUID without requesting another fork', async t => {
+test('Grok binds the native ACP fork UUID and resumes that UUID without requesting another fork', async t => {
   const source = randomUUID(), reserved = randomUUID(), native = randomUUID();
   for (const fork of [true, false]) {
     const binding = fork ? { session_id: reserved, fork: { from: source } } : { session_id: native };
-    const turn = await grok_test_turn(t, (file, args, options) => {
-      assert.equal(args[args.indexOf('--resume') + 1], fork ? source : native);
-      assert.equal(args.includes('--fork-session'), fork);
-      assert.equal(args.includes('--session-id'), false);
-      return fake_cli([{ type: 'text', data: 'BETA_15595' },
-        { type: 'end', sessionId: native, stopReason: 'end_turn' }]).spawn_process(file, args, options);
-    }, binding);
+    const acp = fake_grok_acp({
+      session_id: native,
+      fork_id: native,
+      on_prompt(msg, { session_id, update, result }) {
+        update(session_id, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'BETA_15595' } });
+        result(msg.id, { stopReason: 'end_turn', _meta: { sessionId: session_id } });
+      },
+    });
+    const turn = await grok_test_turn(t, acp.spawn_process, binding);
     assert.deepEqual(await turn.outcome, { success: true });
+    const methods = acp.calls[0].requests.map(req => req.method);
+    assert.equal(methods.includes('_x.ai/session/fork'), fork);
+    if (fork) {
+      const fork_req = acp.calls[0].requests.find(req => req.method === '_x.ai/session/fork');
+      assert.equal(fork_req.params.sourceSessionId, source);
+      assert.equal(fork_req.params.sourceCwd, turn.cwd);
+      assert.equal(fork_req.params.newCwd, turn.cwd);
+    }
+    const resume_req = acp.calls[0].requests.find(req => req.method === 'session/resume');
+    assert.equal(resume_req.params.sessionId, native);
     assert.deepEqual(turn.sessions, [native]);
     assert.deepEqual(turn.notes, ['BETA_15595']);
   }
 });
 
-test('Grok reports signed-out and incomplete streams without capturing an answer', async t => {
-  for (const event of [GROK_AUTH_EVENT, { type: 'text', data: 'partial' }]) {
-    const cli = fake_cli([event], { exit_code: event.type === 'error' ? 1 : 0 });
-    const turn = await grok_test_turn(t, cli.spawn_process);
+test('Grok reports signed-out and incomplete ACP streams without capturing an answer', async t => {
+  for (const kind of ['auth', 'incomplete']) {
+    const acp = fake_grok_acp({
+      on_rpc(msg, { update, exit_now, active_id }) {
+        if (kind === 'auth' && msg.method === 'authenticate') {
+          exit_now(1, GROK_AUTH_EVENT);
+          return true;
+        }
+        if (kind === 'incomplete' && msg.method === 'session/prompt') {
+          update(active_id(), { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'partial' } });
+          exit_now(0);
+          return true;
+        }
+        return false;
+      },
+    });
+    const turn = await grok_test_turn(t, acp.spawn_process);
     const result = await turn.outcome;
     assert.ok(result.error);
     assert.deepEqual(turn.notes, []);
-    if (event.type === 'error') {
+    if (kind === 'auth') {
       assert.equal(result.failure_class, 'auth');
       assert.equal(result.retryable, false);
       assert.deepEqual(turn.sessions, []);
-      assert.equal(cli.calls.length, 1);
+      assert.equal(acp.calls.length, 1);
     }
   }
 });
 
 test('Grok reports a spent weekly usage limit as quota', async t => {
   const message = 'Weekly usage limit reached. It resets in 4 days.: Buy credits to keep going now, or upgrade your plan for more weekly usage.';
-  const cli = fake_cli([{ type: 'error', message }], { exit_code: 1 });
-  const result = await (await grok_test_turn(t, cli.spawn_process)).outcome;
+  const acp = fake_grok_acp({
+    on_prompt(msg, { error }) {
+      error(msg.id, -32000, message);
+    },
+  });
+  const result = await (await grok_test_turn(t, acp.spawn_process)).outcome;
   assert.equal(result.failure_class, 'quota');
+  assert.equal(result.retryable, false);
 });
 
-test('Grok does not capture a reply after a rejected tool even when the CLI exits zero', async t => {
-  const turn = await grok_test_turn(t, (file, args, options) => {
-    const id = args[args.indexOf('--session-id') + 1];
-    return fake_cli([{ type: 'text', data: 'I will do that.' },
-      { type: 'tool_call', toolCallId: 'failed', toolName: 'Shell', rawInput: { command: 'missing-command' } },
-      { type: 'tool_call_update', toolCallId: 'failed', status: 'failed', rawOutput: { exitCode: 1 } },
-      { type: 'tool_call', toolCallId: 'probe', toolName: 'Shell', rawInput: { command: 'echo probe' } },
-      { type: 'tool_call_update', toolCallId: 'probe', status: 'failed', rawOutput: { rejected: true } },
-      { type: 'tool_call_update', toolCallId: 'probe', status: 'failed', rawOutput: { rejected: true } },
-      { type: 'tool_call', toolCallId: 'write', toolName: 'write', rawInput: { file_path: 'sentinel.txt' } },
-      { type: 'tool_call_update', toolCallId: 'write', status: 'failed', rawOutput: null, content: [
-        { type: 'content', content: { type: 'text', text: 'Write permission denied: sentinel.txt: Denied by permission policy: deny rule on edit' } },
-      ] },
-      { type: 'end', sessionId: id, stopReason: 'cancelled' }], { exit_code: 0 }).spawn_process(file, args, options);
+test('Grok does not capture a reply after rejected tools when the turn finishes cancelled', async t => {
+  const acp = fake_grok_acp({
+    on_prompt(msg, { session_id, update, result }) {
+      update(session_id, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'I will do that.' } });
+      update(session_id, { sessionUpdate: 'tool_call', toolCallId: 'failed', title: 'Shell', kind: 'execute', rawInput: { command: 'missing-command' } });
+      update(session_id, { sessionUpdate: 'tool_call_update', toolCallId: 'failed', status: 'failed', rawOutput: { exitCode: 1 } });
+      update(session_id, { sessionUpdate: 'tool_call', toolCallId: 'probe', title: 'Shell', kind: 'execute', rawInput: { command: 'echo probe' } });
+      update(session_id, { sessionUpdate: 'tool_call_update', toolCallId: 'probe', status: 'failed', rawOutput: { rejected: true } });
+      update(session_id, { sessionUpdate: 'tool_call_update', toolCallId: 'probe', status: 'failed', rawOutput: { rejected: true } });
+      update(session_id, { sessionUpdate: 'tool_call', toolCallId: 'write', title: 'write', kind: 'write', rawInput: { file_path: 'sentinel.txt' } });
+      update(session_id, {
+        sessionUpdate: 'tool_call_update', toolCallId: 'write', status: 'failed', rawOutput: null,
+        content: [{ type: 'content', content: { type: 'text', text: 'Write permission denied: sentinel.txt: Denied by permission policy: deny rule on edit' } }],
+      });
+      result(msg.id, { stopReason: 'cancelled', _meta: { sessionId: session_id } });
+    },
   });
-  assert.match((await turn.outcome).error, /cancelled/);
-  assert.equal((await turn.outcome).retryable, undefined);
-  assert.deepEqual(turn.denials, [{ tool: 'Shell', detail: 'echo probe' }, { tool: 'write', detail: 'sentinel.txt' }]);
+  const turn = await grok_test_turn(t, acp.spawn_process);
+  const outcome = await turn.outcome;
+  assert.match(outcome.error, /cancelled/);
+  assert.equal(outcome.retryable, undefined);
+  assert.deepEqual(turn.denials, [{ tool: 'run_terminal_command', detail: 'echo probe' }, { tool: 'write', detail: 'sentinel.txt' }]);
   assert.deepEqual(turn.notes, []);
 });
 
-test('Grok names the command when a headless approval refusal cancels the turn and does not retry it', async t => {
-  // Recorded from grok_cli-free-18341.log, Grok Build 2.0.13, Windows, 2026-12-09. The command is the real one.
-  const command = '$scratch = "C:\\Users\\Administrator\\.codiscuss\\drafts\\1a904ac095c1d0334816996a5269d4965503ed481ad1ac55b87a3be2f974737f\\dca61d32363b091b\\.scratch\\18341"; New-Item -ItemType Directory -Force -Path $scratch | Out-Null; Write-Output $scratch';
-  const shown = command.slice(0, 80) + '…';
-  const turn = await grok_test_turn(t, (file, args, options) => {
-    const id = args[args.indexOf('--session-id') + 1];
-    return fake_cli([{ type: 'text', data: '还没逐条核对。' },
-      { type: 'tool_call', toolCallId: 'call-18341', title: 'run_terminal_command', kind: 'execute', status: 'pending',
-        toolName: 'run_terminal_command', rawInput: { command } },
-      { type: 'tool_call_update', toolCallId: 'call-18341', status: 'failed', rawOutput: { rejected: true }, content: [
-        { type: 'content', content: { type: 'text', text: 'No one can approve this action in a non-interactive session, so it was not run. Do not retry it.' } },
-      ] },
-      { type: 'end', sessionId: id, stopReason: 'cancelled' }], { exit_code: 0 }).spawn_process(file, args, options);
+test('Grok rejects unapproved commands via ACP reject_once and continues the same session to end_turn', async t => {
+  // Recorded shape from Grok 2.0.25 live ACP smoke (.test-tmp/grok-acp-25426/smoke-followup.log).
+  const command = 'where.exe msedge chrome chromium 2>$null; Get-Command msedge, chrome -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source';
+  const chosen_options = [];
+  const acp = fake_grok_acp({
+    async on_prompt(msg, { turn: prompt_no, session_id, update, ask_permission, result }) {
+      if (prompt_no === 1) {
+        update(session_id, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '先测一下浏览器路径。' } });
+        const reply = await ask_permission(session_id, {
+          toolCallId: 'call-25387',
+          kind: 'execute',
+          title: `Execute \`${command}\``,
+          rawInput: { variant: 'Bash', command },
+          _meta: { 'x.ai/tool': { version: 1, name: 'run_terminal_command', kind: 'execute', input: { command } }, 'x.ai/autoAsk': 'ruleAsks' },
+        });
+        chosen_options.push(reply?.outcome);
+        update(session_id, {
+          sessionUpdate: 'tool_call_update', toolCallId: 'call-25387', kind: 'execute', status: 'failed',
+          rawInput: { command }, _meta: { toolNotRun: 'rejected' },
+        });
+        result(msg.id, {
+          stopReason: 'cancelled',
+          _meta: {
+            sessionId: session_id, modelId: 'grok-4.7',
+            cancellationCategory: 'PermissionRejected',
+            cancellationContext: { tool_name: 'run_terminal_command', reason: 'User rejected the execution' },
+            usage: { inputTokens: 18101, cachedReadTokens: 2560, cacheCreationTokens: 0, outputTokens: 286, modelCalls: 1 },
+          },
+        });
+        return;
+      }
+      update(session_id, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'SURVIVED_25426' } });
+      result(msg.id, {
+        stopReason: 'end_turn',
+        _meta: {
+          sessionId: session_id, modelId: 'grok-4.7',
+          usage: { inputTokens: 18494, cachedReadTokens: 18048, cacheCreationTokens: 0, outputTokens: 237, modelCalls: 1 },
+        },
+      });
+    },
   });
-  const failure = await turn.outcome;
-  assert.equal(failure.error, `Grok 在当前项目权限下不能运行这条命令：${shown}；需要时把成员调到「全放开」`);
-  assert.equal(failure.retryable, false);
-  assert.equal(failure.not_started, false);
-  assert.equal(failure.error.includes('18341'), false);
-  assert.deepEqual(turn.denials, [{ tool: 'run_terminal_command', detail: command.slice(0, 300) }]);
-  assert.deepEqual(turn.notes, []);
+  const turn = await grok_test_turn(t, acp.spawn_process, {}, { profile: { project_access: 'auto' } });
+  assert.deepEqual(await turn.outcome, { success: true });
+  assert.deepEqual(chosen_options, [{ outcome: 'selected', optionId: 'reject-once' }]);
+  assert.deepEqual(turn.notes, ['SURVIVED_25426']);
+  assert.deepEqual(turn.denials, [{ tool: 'run_terminal_command', detail: command }]);
 });
 
-test('Grok reads the same headless refusal from stderr when the tool result has no sentence', async t => {
-  const stderr = 'permission required: Execute `New-Item -ItemType Directory… was not run, as a headless run cannot ask for approval\n';
-  const turn = await grok_test_turn(t, (file, args, options) => {
-    const id = args[args.indexOf('--session-id') + 1];
-    return fake_cli([{ type: 'end', sessionId: id, stopReason: 'cancelled' }], { exit_code: 0, stderr }).spawn_process(file, args, options);
+test('Grok attributes command, write, and internal host refusals distinctly when continuations are exhausted', async t => {
+  const long_command = '$scratch = "C:\\Users\\Administrator\\.codiscuss\\drafts\\1a904ac095c1d0334816996a5269d4965503ed481ad1ac55b87a3be2f974737f\\dca61d32363b091b\\.scratch\\18341"; New-Item -ItemType Directory -Force -Path $scratch | Out-Null; Write-Output $scratch';
+  const cases = [
+    {
+      call: { toolCallId: 'c1', kind: 'execute', title: 'run_terminal_command', rawInput: { command: long_command } },
+      expected: `Grok 在当前项目权限下不能运行这条命令：${long_command.slice(0, 80)}…；需要时把成员调到「全放开」`,
+      expected_denials: [{ tool: 'run_terminal_command', detail: long_command.slice(0, 300) }],
+    },
+    {
+      call: { toolCallId: 'c2', kind: 'write', title: 'Write `outside/report.md`', rawInput: { file_path: 'C:/outside/report.md' } },
+      expected: 'Grok 在当前项目权限下不能写入路径：C:/outside/report.md',
+      expected_denials: [{ tool: 'write', detail: 'C:/outside/report.md' }],
+    },
+    {
+      call: {
+        toolCallId: 'host-call-1', kind: 'write',
+        content: [{ type: 'diff', path: 'C:/Users/demo/.grok/config.toml' }],
+      },
+      extra_meta: { approvalId: 'agent-host-approval-f487:host:1' },
+      expected: 'Grok 内部会话记录写入被当前权限拦截：C:/Users/demo/.grok/config.toml',
+      expected_denials: [],
+    },
+  ];
+  for (const item of cases) {
+    const acp = fake_grok_acp({
+      async on_prompt(msg, { session_id, ask_permission, result }) {
+        await ask_permission(session_id, item.call, item.extra_meta || {});
+        result(msg.id, {
+          stopReason: 'cancelled',
+          _meta: { sessionId: session_id, cancellationCategory: 'PermissionRejected' },
+        });
+      },
+    });
+    const turn = await grok_test_turn(t, acp.spawn_process, {}, { profile: { project_access: 'read' } });
+    const failure = await turn.outcome;
+    assert.equal(failure.error, item.expected);
+    assert.equal(failure.retryable, false);
+    assert.equal(failure.not_started, false);
+    assert.deepEqual(turn.denials, item.expected_denials);
+    assert.deepEqual(turn.notes, []);
+  }
+
+  // A later non-permission cancellation in a continuation turn must not misattribute to an earlier turn's rejection.
+  const non_perm_acp = fake_grok_acp({
+    async on_prompt(msg, { turn: prompt_no, session_id, ask_permission, result }) {
+      if (prompt_no === 1) {
+        await ask_permission(session_id, { toolCallId: 'c1', kind: 'execute', title: 'run_terminal_command', rawInput: { command: 'whoami' } });
+        result(msg.id, { stopReason: 'cancelled', _meta: { sessionId: session_id, cancellationCategory: 'PermissionRejected' } });
+        return;
+      }
+      result(msg.id, { stopReason: 'cancelled', _meta: { sessionId: session_id, cancellationCategory: 'UserCancelled' } });
+    },
   });
-  const failure = await turn.outcome;
-  assert.equal(failure.error, 'Grok 在当前项目权限下不能运行这条命令：New-Item -ItemType Directory；需要时把成员调到「全放开」');
-  assert.equal(failure.retryable, false);
-  assert.deepEqual(turn.notes, []);
+  const non_perm_turn = await grok_test_turn(t, non_perm_acp.spawn_process, {}, { profile: { project_access: 'read' } });
+  const non_perm_failure = await non_perm_turn.outcome;
+  assert.match(non_perm_failure.error, /cancelled/);
+  assert.equal(non_perm_failure.retryable, undefined);
 });
 
-test('Grok keeps going when an explicit deny is returned to the model', async t => {
-  // Recorded from a 2.0.13 headless run: --deny Bash, rawOutput.rejected, then end_turn. .test-tmp/grok-18348/dontAsk-deny-bash-echo.stdout
-  const turn = await grok_test_turn(t, (file, args, options) => {
-    const id = args[args.indexOf('--session-id') + 1];
-    return fake_cli([
-      { type: 'tool_call', toolCallId: 'call-deny', toolName: 'run_terminal_command', rawInput: { command: 'Set-Content -Path marker.txt -Value DENYBASH' } },
-      { type: 'tool_call_update', toolCallId: 'call-deny', status: 'failed', rawOutput: { rejected: true }, content: [
-        { type: 'content', content: { type: 'text', text: 'Denied by permission policy: deny rule on bash' } },
-      ] },
-      { type: 'text', data: 'CONTINUED_OK' },
-      { type: 'end', sessionId: id, stopReason: 'end_turn' }], { exit_code: 0 }).spawn_process(file, args, options);
+test('Grok narrow-allows only canonical current-session compaction writes and blocks symlink/junction or cross-session escapes', async t => {
+  const { is_compaction_transcript_write } = await import('../runner/adapters/grok_cli.mjs');
+  const root = mkdtempSync(join(tmpdir(), 'grok-compaction-guard-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const grok_home = join(root, '.grok');
+  const outside = join(root, 'outside');
+  const active_id = randomUUID();
+  const other_id = randomUUID();
+  const session_transcripts = join(grok_home, 'agent-host', 'projects', 'proj-slug', 'agent-transcripts', active_id);
+  mkdirSync(join(session_transcripts, 'compaction'), { recursive: true });
+  mkdirSync(outside, { recursive: true });
+
+  const env = { GROK_HOME: grok_home };
+  const valid_segment = join(session_transcripts, 'compaction', 'segment_000.md');
+  const write_call = path => ({
+    toolCallId: 'agent-host-approval-1:host:1', kind: 'write',
+    content: [{ type: 'diff', path }],
   });
+
+  assert.equal(is_compaction_transcript_write(write_call(valid_segment), active_id, { env }), true);
+  assert.equal(is_compaction_transcript_write(
+    { toolCallId: 'host-1', kind: 'write', content: [{ type: 'diff', path: valid_segment }] },
+    active_id, { env, request_meta: { approvalId: 'agent-host-approval-2:host:1' } },
+  ), true, '_meta.approvalId host marker is accepted for compaction/');
+  assert.equal(is_compaction_transcript_write(write_call(join(session_transcripts, 'root-note.md')), active_id, { env }), false, 'non-compaction file under transcript root must be rejected');
+  assert.equal(is_compaction_transcript_write({
+    toolCallId: 'model-write-1', kind: 'write', title: `Write \`${valid_segment}\``,
+    rawInput: { file_path: valid_segment },
+    _meta: { 'x.ai/tool': { version: 1, name: 'write', kind: 'write', input: { file_path: valid_segment } } },
+  }, active_id, { env }), false, 'model-initiated Write tool targeting its own compaction segment must be rejected');
+  assert.equal(is_compaction_transcript_write(write_call(valid_segment), other_id, { env }), false, 'other session UUID must be rejected');
+  assert.equal(is_compaction_transcript_write(write_call(join(grok_home, 'config.toml')), active_id, { env }), false, 'config.toml must be rejected');
+  assert.equal(is_compaction_transcript_write(write_call(join(grok_home, 'hooks', 'evil.json')), active_id, { env }), false, 'hooks must be rejected');
+  assert.equal(is_compaction_transcript_write(write_call(join(session_transcripts, '..', '..', '..', '..', 'config.toml')), active_id, { env }), false);
+  assert.equal(is_compaction_transcript_write({
+    toolCallId: 'shell-1', kind: 'execute', title: 'run_terminal_command', rawInput: { command: `echo x > "${valid_segment}"`, file_path: valid_segment },
+  }, active_id, { env }), false, 'shell commands must never match compaction write allow');
+
+  // Directory junction / symlink inside agent-transcripts/<sessionId>/compaction/ escaping to `outside` must be rejected.
+  const escape_link = join(session_transcripts, 'compaction', 'escape-link');
+  symlinkSync(outside, escape_link, process.platform === 'win32' ? 'junction' : 'dir');
+  assert.equal(is_compaction_transcript_write(write_call(join(escape_link, 'segment_001.md')), active_id, { env }), false, 'junction/symlink escape must be rejected');
+
+  // End-to-end delivery under read-only (`dontAsk`): legitimate host compaction write is auto-approved, while model write to own transcript is rejected.
+  const decisions = [];
+  const acp = fake_grok_acp({
+    session_id: active_id,
+    async on_prompt(msg, { turn: prompt_no, session_id, ask_permission, update, result }) {
+      if (prompt_no === 1) {
+        const host_reply = await ask_permission(session_id, write_call(valid_segment));
+        decisions.push(host_reply?.outcome);
+        const model_reply = await ask_permission(session_id, {
+          toolCallId: 'call-model-tamper', kind: 'write', title: `Write \`${valid_segment}\``,
+          rawInput: { file_path: valid_segment },
+          _meta: { 'x.ai/tool': { version: 1, name: 'write', kind: 'write', input: { file_path: valid_segment } } },
+        });
+        decisions.push(model_reply?.outcome);
+        result(msg.id, { stopReason: 'cancelled', _meta: { sessionId: session_id, cancellationCategory: 'PermissionRejected' } });
+        return;
+      }
+      update(session_id, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'COMPACTED_AND_DELIVERED' } });
+      result(msg.id, { stopReason: 'end_turn', _meta: { sessionId: session_id } });
+    },
+  });
+  const turn = await grok_test_turn(t, acp.spawn_process, {}, {
+    profile: { project_access: 'read' },
+    task: { env: { ...process.env, GROK_HOME: grok_home } },
+  });
+  assert.deepEqual(await turn.outcome, { success: true });
+  assert.deepEqual(decisions, [
+    { outcome: 'selected', optionId: 'allow-once' },
+    { outcome: 'selected', optionId: 'reject-once' },
+  ]);
+  assert.deepEqual(turn.denials, [{ tool: 'write', detail: valid_segment.slice(0, 300) }]);
+  assert.deepEqual(turn.notes, ['COMPACTED_AND_DELIVERED']);
+});
+
+test('Grok runs before_model_start and pre-binds access before spawning, and propagates bind_access write failures', async t => {
+  const existing_id = randomUUID();
+  const dir = mkdtempSync(join(tmpdir(), 'grok-prestart-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const access_path = join(dir, 'access.json');
+  writeFileSync(access_path, JSON.stringify({ token: 'tok' }));
+  const profile = { adapter: 'grok_cli', project_access: 'read', executable: process.execPath, cwd: dir };
+
+  // 1. Pre-bind happens before `before_model_start`, and `before_model_start` rejection aborts with `not_sent` without spawning.
+  let seen_bound_before_hook = '';
+  await assert.rejects(
+    deliver_task(profile, { session_id: existing_id }, {
+      id: 'pre-1', directory: dir, access_path, prompt: 'hi',
+      before_model_start() {
+        seen_bound_before_hook = JSON.parse(readFileSync(access_path, 'utf8')).session_id;
+        throw new Error('review authorization revoked');
+      },
+    }, () => assert.fail('must not spawn when before_model_start throws')),
+    err => err.delivery_status === 'not_sent' && /review authorization revoked/.test(err.message),
+  );
+  assert.equal(seen_bound_before_hook, existing_id);
+
+  // 2. Invalid/unwritable `access_path` on pre-bind throws `not_sent` before spawning.
+  const bad_access_dir = join(dir, 'dir-not-file');
+  mkdirSync(bad_access_dir);
+  await assert.rejects(
+    deliver_task(profile, { session_id: existing_id }, {
+      id: 'pre-2', directory: dir, access_path: bad_access_dir, prompt: 'hi',
+    }, () => assert.fail('must not spawn when pre-bind fails')),
+    err => err.delivery_status === 'not_sent',
+  );
+
+  // 3. `on_binding` during `session/new` propagates `bind_access` write failures instead of swallowing them silently.
+  const acp = fake_grok_acp({});
+  const { promise, resolve: settle } = Promise.withResolvers();
+  await deliver_task(profile, {}, {
+    id: 'pre-3', directory: dir, access_path: bad_access_dir, prompt: 'hi',
+    on_process() {}, on_output() {},
+    on_failure: (error, details) => settle({ error, ...details }),
+    on_exit: () => settle({ success: true }),
+  }, acp.spawn_process);
+  const outcome = await promise;
+  assert.ok(outcome.error, 'bind_access failure during on_binding must fail the turn');
+  assert.equal(acp.calls[0].requests.some(req => req.method === 'session/prompt'), false, 'must abort before sending prompt with unbound access');
+});
+
+test('Grok forwards room approvals when ask_on_exceed is enabled and continues cleanly on owner allow or deny', async t => {
+  for (const owner_decision of ['allow', 'deny']) {
+    const outcomes = [];
+    let live_approve = null;
+    let pending_request_id = '';
+    const acp = fake_grok_acp({
+      async on_prompt(msg, { turn: prompt_no, session_id, ask_permission, update, result }) {
+        if (prompt_no === 1) {
+          const reply = await ask_permission(session_id, {
+            toolCallId: 'ask-call-1', kind: 'execute', title: 'Execute `python check.py`',
+            rawInput: { command: 'python check.py' },
+            _meta: { 'x.ai/tool': { version: 1, name: 'run_terminal_command', kind: 'execute', input: { command: 'python check.py' } } },
+          });
+          outcomes.push(reply?.outcome);
+          if (reply?.outcome?.optionId === 'reject-once') {
+            result(msg.id, {
+              stopReason: 'cancelled',
+              _meta: { sessionId: session_id, cancellationCategory: 'PermissionRejected' },
+            });
+            return;
+          }
+          update(session_id, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'ALLOWED_BY_OWNER' } });
+          result(msg.id, { stopReason: 'end_turn', _meta: { sessionId: session_id } });
+          return;
+        }
+        update(session_id, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'DENIED_BY_OWNER_CONTINUED' } });
+        result(msg.id, { stopReason: 'end_turn', _meta: { sessionId: session_id } });
+      },
+    });
+    const turn = await grok_test_turn(t, acp.spawn_process, {}, {
+      profile: { project_access: 'read', ask_on_exceed: true },
+      on_approval(ev) {
+        if (ev.kind === 'approval_requested') {
+          pending_request_id = ev.request_id;
+          queueMicrotask(() => live_approve?.(pending_request_id, owner_decision));
+        }
+      },
+    });
+    live_approve = turn.result.approve;
+    assert.equal(typeof live_approve, 'function');
+    assert.deepEqual(await turn.outcome, { success: true });
+    assert.deepEqual(outcomes, [{ outcome: 'selected', optionId: owner_decision === 'allow' ? 'allow-once' : 'reject-once' }]);
+    assert.deepEqual(turn.notes, [owner_decision === 'allow' ? 'ALLOWED_BY_OWNER' : 'DENIED_BY_OWNER_CONTINUED']);
+    assert.deepEqual(turn.denials, owner_decision === 'allow' ? [] : [{ tool: 'run_terminal_command', detail: 'python check.py' }]);
+  }
+});
+
+test('Grok keeps going when an explicit static deny is returned to the model in-turn', async t => {
+  const acp = fake_grok_acp({
+    on_prompt(msg, { session_id, update, result }) {
+      update(session_id, {
+        sessionUpdate: 'tool_call', toolCallId: 'call-deny', title: 'run_terminal_command', kind: 'execute',
+        rawInput: { command: 'Set-Content -Path marker.txt -Value DENYBASH' },
+      });
+      update(session_id, {
+        sessionUpdate: 'tool_call_update', toolCallId: 'call-deny', status: 'failed', rawOutput: { rejected: true },
+        content: [{ type: 'content', content: { type: 'text', text: 'Denied by permission policy: deny rule on bash' } }],
+      });
+      update(session_id, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'CONTINUED_OK' } });
+      result(msg.id, { stopReason: 'end_turn', _meta: { sessionId: session_id } });
+    },
+  });
+  const turn = await grok_test_turn(t, acp.spawn_process);
   assert.deepEqual(await turn.outcome, { success: true });
   assert.deepEqual(turn.notes, ['CONTINUED_OK']);
   assert.deepEqual(turn.denials, [{ tool: 'run_terminal_command', detail: 'Set-Content -Path marker.txt -Value DENYBASH' }]);
 });
 
-test('Grok treats the terminal upstream 500 event as a failed turn without redelivery', async t => {
+test('Grok treats the terminal upstream 500 error as a failed turn without redelivery', async t => {
   const message = 'Internal error: {\n  "message": "API error (status 500 Internal Server Error): fixture 500",\n  "http_status": 500\n}';
-  const cli = fake_cli([{ type: 'error', message }], { exit_code: 1 });
-  const turn = await grok_test_turn(t, cli.spawn_process);
+  const acp = fake_grok_acp({
+    on_prompt(msg, { error }) {
+      error(msg.id, -32000, message);
+    },
+  });
+  const turn = await grok_test_turn(t, acp.spawn_process);
   const failure = await turn.outcome;
   assert.equal(failure.error, message);
   assert.equal(failure.not_started, false);
   assert.equal(failure.failure_class, undefined);
   assert.deepEqual(turn.notes, []);
-  assert.equal(cli.calls.length, 1);
+  assert.equal(acp.calls.length, 1);
 });
 
-test('Grok maps four room tiers without becoming eligible for automatic lockdown', () => {
+test('Grok maps four room tiers onto ACP stdio without becoming eligible for automatic lockdown', () => {
   const paths = Object.fromEntries(['project', 'draft', 'knowledge', 'member', 'skill', 'attachment', 'writable', 'readonly']
     .map(name => [name, resolve(name)]));
   const task = { draft_directory: paths.draft, knowledge_directory: paths.knowledge, member_directory: paths.member,
-    skill_directories: [paths.skill], attachment_directories: [paths.attachment], prompt: 'test', grok_session: randomUUID(),
+    skill_directories: [paths.skill], attachment_directories: [paths.attachment], prompt: 'test',
     extra_commands: ['config-probe'], extra_directories: [{ path: paths.readonly, access: 'read' }, { path: paths.writable, access: 'write' }] };
   const adapter = adapter_of('grok_cli');
   const args_for = project_access => adapter.invocation({ project_access, cwd: paths.project }, {}, task).args;
   const values = (args, flag) => args.flatMap((value, index) => value === flag ? [args[index + 1]] : []);
   const rule = directory => 'Edit(' + directory.replaceAll('\\', '/') + '/**)';
   assert.deepEqual(adapter_profile('grok_cli').access_levels, ['read', 'write', 'auto', 'full']);
+  assert.deepEqual(capabilities_of('grok_cli').ask, ['read', 'write']);
   assert.equal(resolve_launch({ adapter: 'grok_cli' }, launch_policy('guest')).allowed, false);
   assert.equal(capabilities_of('grok_cli').confines_reads, false);
   assert.ok(!capabilities_of('grok_cli').enforces_read_only);
   for (const tier of ['read', 'write']) {
     const args = args_for(tier);
+    assert.deepEqual(args.slice(-3), ['agent', '--no-leader', 'stdio']);
     assert.deepEqual(values(args, '--permission-mode'), ['dontAsk']);
     assert.ok(!args.includes('--always-approve'));
     const allowed = values(args, '--allow');
@@ -3819,13 +4249,18 @@ test('Grok maps four room tiers without becoming eligible for automatic lockdown
     assert.ok(allowed.includes('Bash(codiscuss config-probe)'));
     assert.ok(!allowed.includes('Bash(codiscuss *)'));
   }
-  assert.deepEqual(args_for('auto').slice(2, 4), ['--permission-mode', 'auto']);
-  assert.deepEqual(args_for('full').slice(2, 5), ['--sandbox', 'disabled', '--always-approve']);
+  assert.deepEqual(args_for('auto').slice(1, 3), ['--permission-mode', 'auto']);
+  assert.deepEqual(args_for('full').slice(1, 4), ['--sandbox', 'disabled', '--always-approve']);
 });
 
 test('Grok refuses unmanaged permissions and ignores the signed-out model placeholder', async t => {
-  const cli = fake_cli([GROK_AUTH_EVENT], { exit_code: 1 });
-  const turn = await grok_test_turn(t, cli.spawn_process);
+  const acp = fake_grok_acp({
+    on_rpc(msg, { exit_now }) {
+      if (msg.method === 'authenticate') { exit_now(1, GROK_AUTH_EVENT); return true; }
+      return false;
+    },
+  });
+  const turn = await grok_test_turn(t, acp.spawn_process);
   await turn.outcome;
   for (const project_access of ['own', undefined]) {
     await assert.rejects(deliver_task({ ...turn.profile, project_access }, {}, turn.task,
@@ -3867,14 +4302,41 @@ test('Grok discovers model-specific effort without a default query or model turn
   ]);
 });
 
-test('Grok reports exact turn tokens and single-call context without double-counting cached inputs', async t => {
+test('Grok reports exact ACP and legacy turn tokens, subtracting cached PromptUsage and recording contextWindow', async t => {
   const { observe_session } = await import('../runner/adapters/index.mjs');
   const home = mkdtempSync(join(tmpdir(), 'grok-usage-'));
   t.after(() => rmSync(home, { recursive: true, force: true }));
   const id = randomUUID(), directory = join(home, 'agent-host', 'sessions', id), log_path = join(home, 'turn.log');
   mkdirSync(directory, { recursive: true });
   writeFileSync(join(directory, 'grok-session-model'), 'grok-4.7\n');
-  // Real Windows 2.0.9 end. Streaming input_tokens excludes cache, unlike the persisted cumulative ledger.
+
+  // Verify ACP PromptUsage subtraction (real Grok 2.0.25 smoke2 numbers: inputTokens=18907 includes cachedReadTokens=18048 -> uncached=859).
+  const acp = fake_grok_acp({
+    session_id: id,
+    on_prompt(msg, { session_id, update, result }) {
+      update(session_id, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'MANGO_99' } });
+      result(msg.id, {
+        stopReason: 'end_turn',
+        _meta: {
+          sessionId: session_id, modelId: 'grok-4.7',
+          usage: { inputTokens: 18907, cachedReadTokens: 18048, cacheCreationTokens: 0, outputTokens: 132, modelCalls: 1 },
+        },
+      });
+    },
+  });
+  const live = await grok_test_turn(t, acp.spawn_process, { session_id: id });
+  assert.deepEqual(await live.outcome, { success: true });
+  const live_log = join(live.cwd, 'grok_cli-free-1.log');
+  writeFileSync(live_log, live.logs.join(''));
+  assert.deepEqual(await observe_session('grok_cli', id, { include_usage: true, log_path: live_log, env: { GROK_HOME: home } }), {
+    settings: { model: 'grok-4.7', effort: '' },
+    usage: {
+      turn: { input: 859, cache_read: 18048, cache_write: 0, output: 132 },
+      context: { used: 18907, window: 256000 },
+    },
+  });
+
+  // Legacy 2.0.9/2.0.13 `end` records remain readable for historical room logs.
   const end = { type: 'end', sessionId: id, stopReason: 'end_turn',
     usage: { input_tokens: 19890, cache_read_input_tokens: 3968, cache_creation_input_tokens: 0, output_tokens: 616 },
     modelUsage: { 'grok-4.7': { modelCalls: 1 } } };
@@ -3924,23 +4386,40 @@ test('Grok maps the official weekly quota period to seven_day', async () => {
   ] });
 });
 
-test('Grok shows a shell call as one command from start to completion', () => {
-  const events = [{ type: 'tool_call', toolCallId: 'probe', title: 'run_terminal_command', kind: 'execute',
+test('Grok renders both ACP codiscuss.entry details and historical streaming-json details', () => {
+  const acp_log = [
+    { type: 'codiscuss.entry', entry: { id: 'tool-1', kind: 'command', title: 'node -e ""', state: 'running' } },
+    { type: 'codiscuss.entry', entry: { id: 'tool-1', kind: 'command', title: 'node -e ""', state: 'done' } },
+  ];
+  assert.deepEqual(execution_details('grok_cli', acp_log.map(event => JSON.stringify(event)).join('\n')),
+    { total: 1, entries: [{ id: 'tool-1', kind: 'command', title: 'node -e ""', state: 'done' }] });
+
+  const legacy_events = [{ type: 'tool_call', toolCallId: 'probe', title: 'run_terminal_command', kind: 'execute',
     toolName: 'run_terminal_command', rawInput: { command: 'node -e ""' }, status: 'pending' },
   { type: 'tool_call_update', toolCallId: 'probe', status: 'completed' }];
-  assert.equal(adapter_of('grok_cli').events.phase(events[0]), 'command');
-  assert.deepEqual(execution_details('grok_cli', events.map(event => JSON.stringify(event)).join('\n')),
+  assert.equal(adapter_of('grok_cli').events.phase(legacy_events[0]), 'command');
+  assert.deepEqual(execution_details('grok_cli', legacy_events.map(event => JSON.stringify(event)).join('\n')),
     { total: 1, entries: [{ id: 'probe', kind: 'command', title: 'node -e ""', state: 'done' }] });
 });
 
 test('Grok delivery stops both parent and tool process on Windows', { skip: process.platform !== 'win32', timeout: 15_000 }, async t => {
-  const script = `const child = require('node:child_process').spawn(process.execPath,
-    ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore', windowsHide: true });
-    child.once('spawn', () => console.log(JSON.stringify({type:'tool_call',toolName:String(child.pid)})));
+  const sid = randomUUID();
+  const script = `
+    const rl = require('node:readline').createInterface({ input: process.stdin });
+    const send = obj => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...obj }) + '\\n');
+    rl.on('line', line => {
+      const msg = JSON.parse(line);
+      if (msg.method === 'initialize') send({ id: msg.id, result: { protocolVersion: 1, agentCapabilities: {} } });
+      else if (msg.method === 'session/new') send({ id: msg.id, result: { sessionId: ${JSON.stringify(sid)} } });
+      else if (msg.method === 'session/prompt') {
+        const child = require('node:child_process').spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore', windowsHide: true });
+        child.once('spawn', () => send({ method: 'session/update', params: { sessionId: ${JSON.stringify(sid)}, update: { sessionUpdate: 'tool_call', toolCallId: 'p1', name: String(child.pid), kind: 'tool' } } }));
+      }
+    });
     setInterval(() => {}, 1000);`;
   const turn = await grok_test_turn(t, (_file, _args, options) => spawn(process.execPath, ['-e', script], options));
   t.after(() => turn.child.kill());
-  for (let attempt = 0; !turn.activity.length && attempt < 100; attempt++) await delay(30);
+  for (let attempt = 0; !turn.activity.length && attempt < 150; attempt++) await delay(30);
   const tool_pid = Number(turn.activity[0]?.[1]);
   assert.ok(tool_pid > 0);
   assert.equal(process.kill(tool_pid, 0), true);
@@ -3952,40 +4431,77 @@ test('Grok delivery stops both parent and tool process on Windows', { skip: proc
   assert.equal(tool_alive(), false);
 });
 
-test('Grok context compaction requires native completion on the requested session', async () => {
+test('Grok context compaction over ACP requires native completion and approves own transcript compaction writes', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'grok-compact-acp-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const grok_home = join(root, '.grok');
   const id = randomUUID();
+  const segment = join(grok_home, 'agent-host', 'projects', 'p1', 'agent-transcripts', id, 'compaction', 'segment_000.md');
+  mkdirSync(dirname(segment), { recursive: true });
+
   for (const completed of [true, false]) {
-    const profile = { executable: process.execPath, project_access: completed ? 'read' : 'full' };
-    const messages = [...(completed ? [{ type: 'auto_compact_completed' }] : []),
-      { type: 'end', sessionId: id, stopReason: 'end_turn' }];
-    const script = `let input=''; process.stdin.on('data', part => input+=part);
-      process.stdin.on('end',()=>{if(input==='/compact') console.log(${JSON.stringify(messages.map(event => JSON.stringify(event)).join('\n'))})});`;
-    const result = await adapter_of('grok_cli').session.compact(id, { profile,
-      spawn_process: (_file, args, options) => {
+    const profile = { executable: process.execPath, project_access: completed ? 'read' : 'full', cwd: root };
+    let write_outcome = null;
+    const acp = fake_grok_acp({
+      session_id: id,
+      async on_prompt(msg, { session_id, send, ask_permission, result }) {
+        assert.equal(msg.params.prompt[0].text, '/compact');
+        if (completed) {
+          const reply = await ask_permission(session_id, {
+            toolCallId: 'agent-host-approval-compact:host:1', kind: 'write',
+            content: [{ type: 'diff', path: segment }],
+          });
+          write_outcome = reply?.outcome;
+          send({ method: '_x.ai/session_notification', params: { sessionId: id, update: { sessionUpdate: 'auto_compact_completed' } } });
+        }
+        result(msg.id, { stopReason: 'end_turn', _meta: { sessionId: id } });
+      },
+    });
+    const result = await adapter_of('grok_cli').session.compact(id, {
+      profile,
+      env: { ...process.env, GROK_HOME: grok_home },
+      spawn_process: (file, args, options) => {
         if (completed) assert.equal(args[args.indexOf('--permission-mode') + 1], 'dontAsk');
         else assert.equal(args[args.indexOf('--sandbox') + 1], 'disabled');
         assert.ok(!args.includes('--always-approve'));
-        return spawn(process.execPath, ['-e', script], options);
-      } });
+        return acp.spawn_process(file, args, options);
+      },
+    });
     assert.deepEqual(result, { status: completed ? 'completed' : 'failed' });
+    if (completed) assert.deepEqual(write_outcome, { outcome: 'selected', optionId: 'allow-once' });
   }
 });
 
-test('Grok restart recovery reads only the exact invocation and preserves an explicit denial', async t => {
+test('Grok restart recovery reads both ACP grok_acp records and legacy grok_process records', async t => {
   const folder = mkdtempSync(join(tmpdir(), 'grok-recovery-'));
   t.after(() => rmSync(folder, { recursive: true, force: true }));
   const session_id = randomUUID(), log_path = join(folder, 'turn.log');
+
+  // ACP `grok_acp` recovery record
+  const prefix = '{"type":"codiscuss.entry","entry":{"id":"old"}}\n';
+  const acp_record = { kind: 'grok_acp', session_id, log_path, offset: Buffer.byteLength(prefix) };
+  const acp_stream = [
+    { type: 'codiscuss.entry', entry: { id: 'acp-msg-1', kind: 'message', append: 'acp reply' } },
+    { type: 'codiscuss.grok_end', sessionId: session_id, stopReason: 'end_turn', text: 'acp reply', denied: true },
+  ];
+  const acp_out = prefix + acp_stream.map(event => JSON.stringify(event)).join('\n');
+  writeFileSync(log_path, acp_out);
+  assert.deepEqual(await recover_turn('grok_cli', acp_record), { status: 'unknown', exact: false });
+  writeFileSync(log_path, acp_out + '\n');
+  assert.deepEqual(await recover_turn('grok_cli', acp_record),
+    { status: 'completed', exact: true, text: 'acp reply', denied: true });
+  assert.deepEqual(await recover_turn('grok_cli', { ...acp_record, session_id: randomUUID() }), { status: 'unknown', exact: false });
+
+  // Legacy `grok_process` recovery record
+  const legacy_log = join(folder, 'legacy.log');
   const old = '{"type":"text","data":"old"}\n';
-  const record = { kind: 'grok_process', session_id, log_path, offset: Buffer.byteLength(old) };
+  const record = { kind: 'grok_process', session_id, log_path: legacy_log, offset: Buffer.byteLength(old) };
   const stream = [{ type: 'tool_call_update', rawOutput: { rejected: true } },
     { type: 'text', data: 'new' }, { type: 'end', sessionId: session_id, stopReason: 'end_turn' }];
   const output = old + stream.map(event => JSON.stringify(event)).join('\n');
-  writeFileSync(log_path, output);
-  assert.deepEqual(await recover_turn('grok_cli', record), { status: 'unknown', exact: false });
-  writeFileSync(log_path, output + '\n');
+  writeFileSync(legacy_log, output + '\n');
   assert.deepEqual(await recover_turn('grok_cli', record),
     { status: 'completed', exact: true, text: 'new', denied: true });
-  assert.deepEqual(await recover_turn('grok_cli', { ...record, session_id: randomUUID() }), { status: 'unknown', exact: false });
 });
 
 /** Capture adapter callbacks and private credentials in an isolated task directory. */

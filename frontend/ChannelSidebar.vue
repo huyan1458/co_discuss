@@ -9,6 +9,7 @@ import { use_analytics_page } from "./analytics-state.js";
 import { is_moss_room, last_moss_window, moss_avatar as moss_picture, moss_window_state } from "./moss.js";
 import { is_unread, mark_read } from "./room-seen.js";
 import { t } from "./i18n.js";
+import { is_trial_mode } from "./trial-mode.js";
 import { order_mode } from "./order/order-mode.js";
 import OrderRecords from "./order/OrderRecords.vue";
 
@@ -19,9 +20,10 @@ const author = field("author-select");
 const { page_open: analytics_open } = use_analytics_page();
 const ADMIN_TOOLS_KEY = "codiscuss.admin-tools";
 const remembered_tools = (() => { try { return localStorage.getItem(ADMIN_TOOLS_KEY) === "1"; } catch { return false; } })();
-const can_view_analytics = computed(() => !view.value.share && Boolean(view.value.admin?.local || view.value.admin?.logged_in));
+const can_view_analytics = computed(() => !view.value.share && !is_trial.value && Boolean(view.value.admin?.local || view.value.admin?.logged_in));
+const is_trial = computed(() => is_trial_mode(view));
 // Until this browser's access is known, draw the tools as last time; once known, draw the truth and remember it.
-const show_admin_tools = computed(() => (view.value.admin?.loaded ? can_view_analytics.value : remembered_tools && !view.value.share));
+const show_admin_tools = computed(() => !is_trial.value && (view.value.admin?.loaded ? can_view_analytics.value : remembered_tools && !view.value.share));
 watch(() => view.value.admin?.loaded && can_view_analytics.value, (value) => {
   if (!view.value.admin?.loaded) return;
   try { localStorage.setItem(ADMIN_TOOLS_KEY, value ? "1" : "0"); } catch { /* storage blocked */ }
@@ -139,12 +141,12 @@ const account_status = computed(() => {
       <InvitedRooms @open="emit('invited', $event)" />
     </div>
   <footer class="channel-sidebar-footer">
-    <button type="button" class="channel-self-button" :aria-label="t('账号与设置：{name}', { name: bridge.display_name(author) }) + (account_status ? t('，') + account_status : '')" @click="emit('settings')">
+    <button type="button" class="channel-self-button" :disabled="is_trial" :aria-label="is_trial ? bridge.display_name(author) : (t('账号与设置：{name}', { name: bridge.display_name(author) }) + (account_status ? t('，') + account_status : ''))" @click="!is_trial && emit('settings')">
       <UAvatar :src="bridge.identities[author]?.icon" :text="bridge.identities[author]?.initials" :alt="bridge.display_name(author)" size="sm" class="channel-avatar" :class="bridge.identities[author]?.style" />
-      <span class="channel-self"><strong>{{ bridge.display_name(author) }}</strong><span class="channel-connection" :class="{ 'is-action': account_status }"><span :class="{ connected: view.connected, 'is-connecting': !view.connected && (view.reconnecting || view.rooms_loading) }" :title="view.connected ? t('网站已连接') : t('网站未连接')"></span>{{ account_status || (view.connected ? t('网站已连接') : view.reconnecting ? t('正在重新连接…') : view.rooms_loading ? t('正在连接…') : t('网站未连接')) }}</span></span>
+      <span class="channel-self"><strong>{{ bridge.display_name(author) }}</strong><span class="channel-connection" :class="{ 'is-action': !is_trial && account_status }"><span :class="{ connected: view.connected, 'is-connecting': !view.connected && (view.reconnecting || view.rooms_loading) }" :title="view.connected ? t('网站已连接') : t('网站未连接')"></span>{{ is_trial ? t("试用模式") : (account_status || (view.connected ? t('网站已连接') : view.reconnecting ? t('正在重新连接…') : view.rooms_loading ? t('正在连接…') : t('网站未连接'))) }}</span></span>
     </button>
-    <UTooltip v-if="!view.connected" :text="t('重新连接')"><UButton icon="i-lucide-refresh-cw" color="neutral" variant="ghost" size="sm" class="channel-icon-button" :aria-label="t('重新连接网站')" :loading="view.reconnecting" @click="bridge.reconnect()" /></UTooltip>
-    <UTooltip :text="t('设置')"><UButton icon="i-lucide-settings-2" color="neutral" variant="ghost" size="sm" class="channel-icon-button" :aria-label="t('设置')" @click="emit('settings')" /></UTooltip>
+    <UTooltip v-if="!view.connected && !is_trial" :text="t('重新连接')"><UButton icon="i-lucide-refresh-cw" color="neutral" variant="ghost" size="sm" class="channel-icon-button" :aria-label="t('重新连接网站')" :loading="view.reconnecting" @click="bridge.reconnect()" /></UTooltip>
+    <UTooltip v-if="!is_trial" :text="t('设置')"><UButton icon="i-lucide-settings-2" color="neutral" variant="ghost" size="sm" class="channel-icon-button" :aria-label="t('设置')" @click="emit('settings')" /></UTooltip>
   </footer>
     </template>
   </aside>

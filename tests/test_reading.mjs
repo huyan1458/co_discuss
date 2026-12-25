@@ -8,7 +8,7 @@ import { member_runtime } from '../runner/free_runner.mjs';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { receive_reading, reading_cli, reading_count, reading_batch, topic_result } from '../runner/reading.mjs';
+import { receive_reading, receive_reading_with_log, reading_cli, reading_count, reading_batch, reading_step_event, topic_result } from '../runner/reading.mjs';
 import { steward_proactive_tick } from '../runner/steward_proactive.mjs';
 import { participant_tools } from '../runner/adapters/api.mjs';
 
@@ -205,4 +205,26 @@ test('note markdown keeps clean public links while stripping token and short lin
   const md = cli('view', 'R1').markdown;
   assert.match(md, /https:\/\/github\.com\/org\/repo/);
   assert.doesNotMatch(md, /xhslink\.com|xsec_token|secret/);
+});
+
+test('silent ingest and execution steps emit human-readable MOSS private log events', t => {
+  const { home } = fixture(t);
+  const first = receive_reading_with_log(home, { account_id: 'a', chat_id: 'c', message_id: '10', text: url + ' 好帖' });
+  assert.equal(first.receipt, '');
+  assert.equal(first.events.length, 2);
+  assert.equal(first.events[0].role, 'user');
+  assert.match(first.events[1].text, /R1.*好帖/);
+  const note = receive_reading_with_log(home, { account_id: 'a', chat_id: 'c', message_id: '11', text: '记录一下' });
+  assert.equal(note.receipt, '');
+  assert.equal(note.events[0].role, 'user');
+  assert.match(note.events[1].text, /R1.*记录一下/);
+  const bad = receive_reading_with_log(home, { account_id: 'a', chat_id: 'c', message_id: '12', text: '', reading_card: true });
+  assert.ok(bad.receipt);
+  assert.match(bad.events[0].text, /没拿到帖子链接|missing post link/i);
+  const claimEvent = reading_step_event('claim', { id: 'R1', version: 2, attempts: 1 });
+  assert.match(claimEvent.text, /R1.*(第 1 次|attempt 1)/i);
+  const doneEvent = reading_step_event('save', { id: 'R1', version: 3, status: 'done', title: '测试', summary: '结论' });
+  assert.match(doneEvent.text, /((R1.*读完了)|(Finished reading R1)).*notes\/R1\.md/);
+  const failEvent = reading_step_event('save', { id: 'R1', version: 3, status: 'failed', summary: '登录失效' });
+  assert.match(failEvent.text, /R1.*(待补料|needs follow-up).*登录失效/);
 });

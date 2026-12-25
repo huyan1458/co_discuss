@@ -19,7 +19,7 @@ import { is_lending_blocked_address, is_web_tool, run_web_tool, web_search_key, 
 import { create_lease_limiter, is_lender_read_tool, lender_read_tools, open_lender_roots, run_lender_read_tool } from './lending.mjs';
 import { mark_question_public } from '../question_weixin.mjs';
 import { ensure_pi } from '../pi_runtime.mjs';
-import { delivery_policy, log_entries, newest_record, not_sent, permission_level, project_skill_directories, same_path } from './common.mjs';
+import { delivery_policy, directory_skills, log_entries, newest_record, not_sent, permission_level, project_skill_directories, same_path } from './common.mjs';
 import { API_PROVIDERS, DEFAULT_API_MAX_REQUESTS, takes_images } from './profiles.mjs';
 import { room_image } from '../image_service.mjs';
 import { t } from '../i18n.mjs';
@@ -1030,5 +1030,10 @@ export const api = {
   session: { ...pi_session, usage: pi_usage },
   events: pi_events,
   recover_turn,
+  skills: (profile, options) => directory_skills(profile, {
+    ...options,
+    global: ['.pi/agent/skills', '.pi/skills', '.agents/skills', '.claude/skills', '.codex/skills'],
+    project: ['.pi/skills', '.agents/skills'],
+  }),
   models: null,
 };

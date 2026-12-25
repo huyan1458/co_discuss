@@ -616,7 +616,7 @@ const batch_menu = computed(() => {
     ? { disabled: true, description: t("所选成员已全部离开") }
     : presence;
   return [[{ type: "label", label: t("已选 {count} 位", { count: members.length }) }], settings,
-    [...(handover_offered(view.value) ? [{ label: t("换一批接手…"), icon: "i-lucide-refresh-cw", disabled: Boolean(handover_blocked(view.value)),
+    [...(handover_offered(view.value) ? [{ label: t("任务交接"), icon: "i-lucide-refresh-cw", disabled: Boolean(handover_blocked(view.value)),
       description: handover_blocked(view.value) || undefined, onSelect: () => open_handover(members) }] : []),
       { ...away_item, label: t("离开"), icon: "i-lucide-log-out", onSelect: () => change_selected_presence("away") },
       { ...presence, label: t("移除"), icon: "i-lucide-trash-2", color: "error", onSelect: () => { confirming_removal.value = true; } }]];
@@ -882,8 +882,13 @@ watch(() => room.value.id, () => { starting.value = false; });
         </template>
         <template #default="{ item }">
           <div v-if="item.state === 'joining'" class="pb-member-context" aria-busy="true">
-            <UAvatar :src="bridge.identities[item.name]?.icon" :alt="item.name" size="xs" class="channel-avatar" />
-            <div class="pb-member-body"><div class="pb-member-name">{{ bridge.display_name(item.name) }}</div></div>
+            <UAvatar :src="bridge.identities[item.name]?.icon" :text="bridge.identities[item.name]?.initials" :alt="item.name" size="xs" class="channel-avatar" :class="bridge.identities[item.name]?.style" />
+            <div class="pb-member-body">
+              <div class="pb-member-name">{{ bridge.display_name(item.name) }}</div>
+              <USkeleton class="pb-member-setup-skeleton" />
+              <div class="pb-member-status is-neutral"><span class="pb-dot"></span><span class="pb-member-status-text">{{ t('加入中') }}</span></div>
+            </div>
+            <UButton icon="i-lucide-ellipsis" color="neutral" variant="ghost" size="xs" class="pb-member-more" :aria-label="t('{value1} 的更多操作', { value1: item.name })" disabled />
           </div>
           <MemoBlock v-else v-for="member in [member_named(item.name)].filter(Boolean)" :key="member.id" :deps="[display_timezone(), member_row_key(member, item.state), menu_open === member.name, selection?.has(member.name) && batch_menu]">
             <!-- Right-click opens the same menu as "…" (user 2026-11-25, #10549). -->
@@ -892,7 +897,7 @@ watch(() => room.value.id, () => { starting.value = false; });
             <div class="pb-member-body" :data-member="member.name">
               <div class="pb-member-name"><MemberNameEdit :name="member.name" :editable="can_describe" /><UIcon v-if="member.role === 'host'" name="i-lucide-crown" :title="t('主持人')" /><UIcon v-else-if="member.observer" name="i-lucide-eye" class="pb-member-observer" :title="t('旁观席')" /><small translate="no" class="notranslate" :title="member_tag(member, false) || undefined">{{ member_tag(member) }}</small></div>
               <div v-if="member_setup(member) || in_workflow(member.name)" class="pb-member-model" :title="external_of(member) ? external_tag(member, clock, { full: true }) : bridge.participant_session_hint(member.name, room, view.launch.room_models)"><small v-if="in_workflow(member.name)" class="pb-workflow-member" :title="t('来自工作流「{value1}」', { value1: workflow.label })">{{ t('工作流') }}</small>{{ member_setup(member) }}</div>
-              <div class="pb-member-status" :class="`is-${member_tone(member)}`"><span class="pb-dot"></span><span class="pb-member-status-text" :title="member.execution?.status === 'failed' ? member.execution.result : member.execution?.stale || member.held_until || protection_of(member)?.paused ? member_status(member, item.state) : undefined">{{ member_status(member, item.state) }}</span><span v-if="quota_state(member_quota(view, member.name))" class="pb-member-quota">{{ quota_state(member_quota(view, member.name)) }}</span><SpeedBadge v-if="member_speed_tier(member)" class="pb-speed-badge" :tier="member_speed_tier(member)" size="xs" /><ContextMeter :usage="member_usage(view, member.name)" :member="member" mode="row" class="pb-member-usage"><template v-if="handover_offered(view) && view.access?.can_manage && !room.archived" #heavy><span>{{ t("上下文较重或缓存已过期") }}</span><UButton size="xs" variant="outline" color="neutral" :label="t('换一批接手')" :disabled="Boolean(handover_blocked(view))" :title="handover_blocked(view) || undefined" @click="open_handover()" /></template></ContextMeter></div>
+              <div class="pb-member-status" :class="`is-${member_tone(member)}`"><span class="pb-dot"></span><span class="pb-member-status-text" :title="member.execution?.status === 'failed' ? member.execution.result : member.execution?.stale || member.held_until || protection_of(member)?.paused ? member_status(member, item.state) : undefined">{{ member_status(member, item.state) }}</span><span v-if="quota_state(member_quota(view, member.name))" class="pb-member-quota">{{ quota_state(member_quota(view, member.name)) }}</span><SpeedBadge v-if="member_speed_tier(member)" class="pb-speed-badge" :tier="member_speed_tier(member)" size="xs" /><ContextMeter :usage="member_usage(view, member.name)" :member="member" mode="row" class="pb-member-usage" /></div>
             </div>
             <UDropdownMenu :open="menu_open === member.name" @update:open="toggle_member_menu(member, $event)" :items="member_menu(member)" :content="{ align: 'end' }" :ui="{ content: 'channel-menu pb-member-menu' }"><UButton icon="i-lucide-ellipsis" color="neutral" variant="ghost" size="xs" class="pb-member-more" :aria-label="t('{value1} 的更多操作', { value1: member.name })" /><template #access-label="{ item }"><span class="block" :title="item.title">{{ item.label }}</span></template><template #access-description="{ item }"><span class="block" :title="item.title">{{ item.description }}</span></template></UDropdownMenu>
             </div><template #access-label="{ item }"><span class="block" :title="item.title">{{ item.label }}</span></template><template #access-description="{ item }"><span class="block" :title="item.title">{{ item.description }}</span></template></UContextMenu>

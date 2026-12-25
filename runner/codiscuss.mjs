@@ -241,7 +241,7 @@ async function main(args = process.argv.slice(2)) {
   const access = bound_access_guard(args);
   await moss_window_guard(args);
   if (command === 'reading') {
-    const { reading_cli } = await import('./reading.mjs');
+    const { reading_cli, reading_step_event, post_reading_notice } = await import('./reading.mjs');
     const values = args.slice(1);
     const index = values.findIndex(value => /^--access-file(?:=|$)/.test(value));
     let file = process.env.DISCUSS_ACCESS_FILE;
@@ -253,6 +253,8 @@ async function main(args = process.argv.slice(2)) {
     const home = service_home();
     const member = await reading_task_access(home, file, access || bound_access_guard([], { DISCUSS_ACCESS_FILE: file }));
     const result = await reading_cli(home, values, member);
+    const event = reading_step_event(values[0], values[0] === 'fetch' ? { id: values[1], version: values[2] } : result);
+    if (event) await post_reading_notice(home, [event]);
     return process.stdout.write(JSON.stringify(result) + '\n');
   }
   if (command === 'admin') return (await import('./admin_cli.mjs')).admin_cli(args.slice(1));

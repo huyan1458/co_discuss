@@ -62,43 +62,112 @@ function combine(previous, extra) {
   return JSON.stringify([...entries.values()]);
 }
 
-export function receive_reading(home, item, now = Date.now()) {
-  if (item.quoted?.length || item.files?.length) return null;
+export function receive_reading_with_log(home, item, now = Date.now()) {
+  if (item.quoted?.length || item.files?.length) return { receipt: null, events: [] };
   const text = item.text || '';
   const links = [...new Set(text.match(urls) || [])].filter(link => URL.canParse(link));
-  if (!links.length && item.reading_card) return t('没拿到帖子链接，请补发链接。');
-  if (!links.length && (!text.trim() || text.length > 120 || !existsSync(location(home)))) return null;
+  const msg_id = String(item.message_id ?? randomUUID());
+  if (!links.length && item.reading_card) {
+    const receipt = t('没拿到帖子链接，请补发链接。');
+    return { receipt, events: [{ key: `reading-err-${msg_id}`, text: t('未能收入待读：没拿到帖子链接，已提示补发。') }] };
+  }
+  if (!links.length && (!text.trim() || text.length > 120 || !existsSync(location(home)))) return { receipt: null, events: [] };
   const chat = JSON.stringify([item.account_id, item.chat_id]);
-  const key = JSON.stringify([chat, item.message_id ?? randomUUID()]);
+  const key = JSON.stringify([chat, msg_id]);
   const at = item.sent_at > 0 ? item.sent_at : now;
-  const message = { chat, key, at, text: clean(text), share: !!links.length };
+  const cleaned = clean(text);
+  const message = { chat, key, at, text: cleaned, share: !!links.length };
   return database(home, db => {
+    const events = [];
     const rows = db.prepare(`SELECT r.id, s.value FROM reading_items r, json_each(r.sources) s
       WHERE json_extract(s.value,'$.chat')=? AND (json_extract(s.value,'$.key')=? OR
       (json_extract(s.value,'$.share')=1 AND json_extract(s.value,'$.at') BETWEEN ? AND ?))`)
       .all(chat, key, at - 15000, at);
-    if (rows.some(row => JSON.parse(row.value).key === key)) return '';
+    if (rows.some(row => JSON.parse(row.value).key === key)) return { receipt: '', events };
     if (!links.length) {
-      if (!rows.length) return null;
-      if (new Set(rows.map(row => row.id)).size !== 1) return t('刚才收到了多篇，请带上帖子链接再发一次附言。');
+      if (!rows.length) return { receipt: null, events };
+      if (new Set(rows.map(row => row.id)).size !== 1) {
+        const receipt = t('刚才收到了多篇，请带上帖子链接再发一次附言。');
+        events.push({ key: `reading-amb-${msg_id}`, text: t('收到附言但刚才收到多篇，已提示带上帖子链接重发。') });
+        return { receipt, events };
+      }
       db.prepare(`UPDATE reading_items SET sources=json_insert(sources,'$[#]',json(?)), version=version+1,
         attempts=0,next_retry_at=0,status='pending' WHERE id=?`).run(JSON.stringify(message), rows[0].id);
+      events.push({ key: `reading-user-note-${rows[0].id}-${msg_id}`, role: 'user', text: cleaned.slice(0, 200) });
+      events.push({ key: `reading-note-${rows[0].id}-${msg_id}`, item_id: 'R' + rows[0].id, text: t('已将留言并入 {id}：“{note}”', { id: 'R' + rows[0].id, note: cleaned.slice(0, 120) }) });
     }
     for (const link of links) {
       const [platform, post] = identity(link);
       const row = db.prepare('SELECT * FROM reading_items WHERE platform=? AND post_id=?').get(platform, post);
-      if (!row) db.prepare('INSERT INTO reading_items(platform,post_id,url,sources,created_at) VALUES(?,?,?,?,?)')
-        .run(platform, post, link, JSON.stringify([message]), now);
-      else {
+      if (!row) {
+        const info = db.prepare('INSERT INTO reading_items(platform,post_id,url,sources,created_at) VALUES(?,?,?,?,?)')
+          .run(platform, post, link, JSON.stringify([message]), now);
+        const id = 'R' + info.lastInsertRowid;
+        const label = cleaned ? cleaned.slice(0, 80) : platform;
+        events.push({ key: `reading-user-in-${info.lastInsertRowid}-${msg_id}`, role: 'user', text: cleaned ? `${cleaned}` : label });
+        events.push({ key: `reading-in-${info.lastInsertRowid}-${msg_id}`, item_id: id, title: label, state: 'pending', text: t('已静默收入待读 {id}：{title}（待后台读帖）', { id, title: label }) });
+      } else {
         const sources = JSON.parse(row.sources);
         const reset = row.status === 'failed' || (message.text && !sources.some(s => s.text === message.text));
         db.prepare(`UPDATE reading_items SET sources=?,url=?` + (reset ?
           ",version=version+1,status='pending',attempts=0,next_retry_at=0" : '') + ' WHERE id=?')
           .run(combine(sources, [message]), link, row.id);
+        const id = 'R' + row.id;
+        events.push({ key: `reading-dup-${row.id}-${msg_id}`, item_id: id, ...(reset ? { state: 'pending' } : {}), text: message.text && reset
+          ? t('重复分享已合并到 {id}，并追加留言（已重新排队读帖）', { id })
+          : t('重复分享已合并到 {id}（未重复建档）', { id }) });
       }
     }
-    return '';
+    return { receipt: '', events };
   }, true);
+}
+
+export function receive_reading(home, item, now = Date.now()) {
+  return receive_reading_with_log(home, item, now).receipt;
+}
+
+export function reading_step_event(action, item) {
+  if (!item?.id) return null;
+  const suffix = `${Date.now()}-${item.version ?? 0}`;
+  const item_id = item.id;
+  if (action === 'claim') {
+    return { key: `reading-claim-${item_id}-${item.version ?? 0}`, item_id, state: 'running', text: t('开始后台读帖 {id}（第 {n} 次尝试）', { id: item_id, n: item.attempts || 1 }) };
+  }
+  if (action === 'fetch') {
+    return { key: `reading-fetch-${item_id}-${suffix}`, item_id, state: 'running', text: t('已完成 {id} 原文抓取，准备整理笔记', { id: item_id }) };
+  }
+  if (action === 'save') {
+    const label = item.title ? `《${item.title}》` : item_id;
+    const base = { item_id, ...(item.title ? { title: item.title } : {}), ...(item.summary ? { summary: item.summary } : {}) };
+    if (item.status === 'done') return { ...base, key: `reading-done-${item_id}-${item.version ?? 0}`, state: 'done', text: t('{id} 读完了：{title} — {summary}（notes/{id}.md）', { id: item_id, title: label, summary: item.summary || '' }) };
+    if (item.status === 'partial') return { ...base, key: `reading-part-${item_id}-${item.version ?? 0}`, state: 'partial', text: t('{id} 只读到部分内容：{title} — {summary}（notes/{id}.md）', { id: item_id, title: label, summary: item.summary || '' }) };
+    if (item.status === 'pending') return { ...base, key: `reading-retry-${item_id}-${item.version ?? 0}`, state: 'running', text: t('{id} 抓取超时，已排入稍后重试（第 {n} 次）', { id: item_id, n: item.attempts || 1 }) };
+    return { ...base, key: `reading-fail-${item_id}-${item.version ?? 0}`, state: 'failed', text: t('{id} 待补料：{reason}', { id: item_id, reason: item.summary || t('抓取失败') }) };
+  }
+  if (action === 'dismiss') return { key: `reading-dis-${item_id}-${suffix}`, item_id, text: t('已取消 {id} 的回看提醒', { id: item_id }) };
+  if (action === 'review') return { key: `reading-rev-${item_id}-${suffix}`, item_id, text: t('已将 {id} 安排进回看提醒', { id: item_id }) };
+  return null;
+}
+
+export async function post_reading_notice(home, events, { log = () => {} } = {}) {
+  const list = (events || []).filter(e => e?.key && e?.text);
+  if (!list.length) return;
+  try {
+    const { read_registry, configuration_snapshot } = await import('./discussion_service.mjs');
+    const { validate_config, api } = await import('./discussion_runner.mjs');
+    const { dirname } = await import('node:path');
+    for (const path of read_registry(home)) {
+      let config;
+      try { config = validate_config(configuration_snapshot(path).config, dirname(path), { allow_missing_executables: true, allow_missing_cwd: true }); }
+      catch { continue; }
+      if (!config?.steward_private) continue;
+      for (const event of list) {
+        try { await api(config, '/reading-notice', event); }
+        catch (error) { log(`阅读记录写入失败（${event.key}）：${error.message}`); }
+      }
+      return;
+    }
+  } catch (error) { log(`阅读记录未能定位私信窗口：${error.message}`); }
 }
 
 function present(home, row, full = false) {

@@ -5,10 +5,13 @@
  * The scope reads in words; it opens a menu only while the draft is unsaved and a writable project is open, otherwise it
  * stays greyed in place. A phone or an upright tablet keeps both on the canvas's toolbar (WorkflowLibrary.vue).
  */
-import { computed } from "vue";
+import { computed, inject } from "vue";
 import { use_workflow_library, workflow_key } from "./workflow-library.js";
 import { t } from "./i18n.js";
+import { is_trial_mode } from "./trial-mode.js";
 
+const { view } = inject("discussion");
+const is_trial = computed(() => is_trial_mode(view));
 const library = use_workflow_library();
 const { draft, saved_id, saved_key, workflows, writable_roots, active_scope, active_project_name, scope_label, target_scope_items, draft_readonly, dirty, busy, loading } = library;
 // 新建房间并启用 stays in place for an unsaved draft, greyed with the reason, so the bar does not move once it is saved.
@@ -27,14 +30,16 @@ const save_title = computed(() => draft_readonly.value ? t("只读项目目录�
   <span class="workflow-save-controls">
     <UTooltip :text="start_blocked || t('用这个工作流新建房间：打开新建房间面板，成员已按卡片带入')"><span class="workflow-save-button">
       <UButton icon="i-lucide-square-plus" :label="t('新建房间并启用')" size="sm" color="neutral" variant="ghost" :disabled="!draft || Boolean(start_blocked)" @click="library.request_start(saved_item)" /></span></UTooltip>
-    <UDropdownMenu :items="target_scope_items" :disabled="scope_locked" :content="{ align: 'end', sideOffset: 4 }" :ui="{ content: 'channel-menu' }">
-      <UButton :icon="draft_readonly ? 'i-lucide-lock' : active_scope === 'project' ? 'i-lucide-folder' : 'i-lucide-globe'" :label="scope_label"
-        :trailing-icon="scope_locked ? undefined : 'i-lucide-chevron-down'" :title="scope_title" :aria-label="t('保存归属：{scope}', { scope: scope_label })"
-        size="sm" color="neutral" variant="ghost" class="workflow-save-scope" :disabled="scope_locked" />
-    </UDropdownMenu>
-    <UTooltip :text="save_title"><span class="workflow-save-button">
-      <UButton icon="i-lucide-save" :label="t('保存')" :aria-label="t('保存')" size="sm" class="channel-primary-button" :disabled="!draft || !dirty || draft_readonly" :loading="busy" @click="library.save()" />
-      <i v-if="dirty && !draft_readonly" class="workflow-save-dirty" /></span></UTooltip>
+    <template v-if="!is_trial">
+      <UDropdownMenu :items="target_scope_items" :disabled="scope_locked" :content="{ align: 'end', sideOffset: 4 }" :ui="{ content: 'channel-menu' }">
+        <UButton :icon="draft_readonly ? 'i-lucide-lock' : active_scope === 'project' ? 'i-lucide-folder' : 'i-lucide-globe'" :label="scope_label"
+          :trailing-icon="scope_locked ? undefined : 'i-lucide-chevron-down'" :title="scope_title" :aria-label="t('保存归属：{scope}', { scope: scope_label })"
+          size="sm" color="neutral" variant="ghost" class="workflow-save-scope" :disabled="scope_locked" />
+      </UDropdownMenu>
+      <UTooltip :text="save_title"><span class="workflow-save-button">
+        <UButton icon="i-lucide-save" :label="t('保存')" :aria-label="t('保存')" size="sm" class="channel-primary-button" :disabled="!draft || !dirty || draft_readonly" :loading="busy" @click="library.save()" />
+        <i v-if="dirty && !draft_readonly" class="workflow-save-dirty" /></span></UTooltip>
+    </template>
   </span>
 </template>
 

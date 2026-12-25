@@ -146,6 +146,7 @@ function remove_row(row) {
 function toggle(row, value) {
   if (!row.keepable) return;
   row.checked = value;
+  if (!value && editing.value === row.key) editing.value = "";
   ensure_host();
 }
 
@@ -215,7 +216,7 @@ async function confirm() {
 </script>
 
 <template>
-  <UModal :open="open" :title="t('换一批接手')" :dismissible="!sending" :close="!sending"
+  <UModal :open="open" :title="t('任务交接')" :dismissible="!sending" :close="!sending"
     :content="{ onInteractOutside: event => event.preventDefault() }" :ui="{ content: 'glass-panel studio-modal handover-modal', body: 'dialog-body' }"
     @update:open="value => { if (!sending) open = value; }">
     <template #body>
@@ -241,11 +242,12 @@ async function confirm() {
               </span>
               <UButton v-if="row.added" icon="i-lucide-x" size="xs" color="neutral" variant="ghost" :aria-label="t('移除这一行')" :disabled="sending" @click="remove_row(row)" />
             </div>
-            <div v-if="row.keepable && row.checked" class="handover-settings">
-              <button type="button" class="handover-summary" :aria-expanded="editing === row.key" :disabled="!row.profile || sending" :title="t('改新会话的模型、强度与项目权限')" @click="editing = editing === row.key ? '' : row.key">
+            <div class="handover-settings">
+              <button v-if="row.keepable && row.checked" type="button" class="handover-summary" :aria-expanded="editing === row.key" :disabled="!row.profile || sending" :title="t('改新会话的模型、强度与项目权限')" @click="editing = editing === row.key ? '' : row.key">
                 <span>{{ row_summary(row) }}</span><UIcon v-if="row.profile" name="i-lucide-chevron-down" />
               </button>
-              <div v-if="editing === row.key && row.profile" class="handover-editor expert-card-fields">
+              <span v-else class="handover-summary is-static"><span>{{ row_summary(row) }}</span></span>
+              <div v-if="row.keepable && row.checked && editing === row.key && row.profile" class="handover-editor expert-card-fields">
                 <ModelEffortPicker :name="row.name" :profile="row.profile" hide-speed @model="set_model(row, $event)" @effort="row.profile.effort = $event" @reset="row.profile = { ...row.profile, model: '', effort: '' }" />
                 <div class="expert-card-field">
                   <span>{{ t("项目权限") }}</span>
@@ -313,7 +315,8 @@ async function confirm() {
 .handover-crown:disabled { cursor: default; opacity: .45; }
 .handover-flags { display: inline-flex; flex-wrap: wrap; gap: 4px; }
 .handover-settings { display: grid; gap: 8px; padding-inline-start: 28px; }
-.handover-summary { display: inline-flex; align-items: center; gap: 4px; justify-self: start; max-width: 100%; color: var(--ui-text-muted); font-size: 12px; line-height: 18px; }
+.handover-summary { display: inline-flex; align-items: center; gap: 4px; justify-self: start; max-width: 100%; min-height: 18px; color: var(--ui-text-muted); font-size: 12px; line-height: 18px; }
+.handover-summary.is-static { color: var(--ui-text-dimmed); }
 .handover-summary span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .handover-summary:not(:disabled):hover { color: var(--ui-text); }
 .handover-editor { display: grid; gap: 8px; padding: 8px; border-radius: 6px; background: var(--ui-bg-elevated); }

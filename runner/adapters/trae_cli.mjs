@@ -10,6 +10,7 @@ import {
   bind_access, carve_protected, cli_max_run_ms, cli_timeout_reason, delivery_policy, EDIT_TOOLS, json_line,
   launch_directory, model_entry, not_sent, permission_level, project_directory, project_protected_entries,
   query_catalog, shell_written_paths, TASK_SUBCOMMANDS,
+  directory_skills,
 } from './common.mjs';
 import { adapter_capabilities } from './profiles.mjs';
 
@@ -672,6 +673,11 @@ export const trae_cli = {
   id: 'trae_cli', permissions, invocation, lifecycle, deliver, recover_turn, recovery_log: true, failure_class,
   models: { list: models },
   session: { usage: session_usage },
+  skills: (profile, options) => directory_skills(profile, {
+    ...options,
+    global: ['.trae/skills', '.agents/skills'],
+    project: ['.trae/skills', '.agents/skills'],
+  }),
   validate: profile => native_executable(profile.executable),
   valid_executable: path => {
     try { return Boolean(native_executable(path)); } catch { return false; }

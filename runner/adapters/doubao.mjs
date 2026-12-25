@@ -12,7 +12,7 @@ import { claude } from './claude.mjs';
 import { allowed_command } from './claude_lockdown_hook.mjs';
 import { cli_delivery } from './cli.mjs';
 import { bind_access, cli_max_run_ms, cli_timeout_reason, delivery_policy, json_line, launch_directory, model_entry, not_sent,
-  page_sessions, permission_level, project_directory, project_skill_directories, query_catalog, same_path, trim_preview } from './common.mjs';
+  directory_skills, page_sessions, permission_level, project_directory, project_skill_directories, query_catalog, same_path, trim_preview } from './common.mjs';
 import { adapter_profile } from './profiles.mjs';
 
 const PROFILE = adapter_profile('doubao');
@@ -553,6 +553,11 @@ export const doubao = {
   version_command,
   id: 'doubao', permissions, invocation, lifecycle, events, models: { list: models },
   session: { list: list_sessions, preview: preview_session, exists: session_exists },
+  skills: (profile, options) => directory_skills(profile, {
+    ...options,
+    global: ['.doubao/skills', '.agents/skills'],
+    project: ['.doubao/skills', '.agents/skills'],
+  }),
   deliver,
   on_stderr(state, text) {
     if (/\blogin_required\b/i.test(text)) state.login_required = true;

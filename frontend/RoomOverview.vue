@@ -1123,7 +1123,7 @@ watch(() => [room.value.id, is_bot_window.value], () => {
         <span v-else class="overview-muted">{{ t("未指定") }}</span>
       </div>
     </section>
-    <div class="page-heading overview-heading"><div><h2>{{ t("成员与设置") }}</h2><p class="overview-phone-hidden">{{ moss ? t("MOSS 在这个窗口用的软件、模型与项目权限；下面是 MOSS 在这个窗口的其他设置。") : t("成员的接入、权限与全部操作，以及房间的协作设置；右栏成员菜单是同样操作的快捷入口。") }}</p></div><span v-if="!room.archived && !moss" class="overview-heading-buttons"><UButton v-if="handover_offered(view)" icon="i-lucide-refresh-cw" :label="t('换一批接手')" variant="outline" color="neutral" class="channel-surface-button overview-handover-button" :aria-label="t('换一批接手')" :disabled="Boolean(handover_blocked(view))" :title="handover_blocked(view) || t('勾选要开新会话接班的专家，其余移入“已离开”')" @click="open_handover()" /><UButton icon="i-lucide-plus" :label="t('邀请 AI 加入')" variant="outline" color="neutral" class="channel-surface-button" :disabled="!view.access?.can_manage" @click="inviting = true" /></span></div>
+    <div class="page-heading overview-heading"><div><h2>{{ t("成员与设置") }}</h2><p class="overview-phone-hidden">{{ moss ? t("MOSS 在这个窗口用的软件、模型与项目权限；下面是 MOSS 在这个窗口的其他设置。") : t("成员的接入、权限与全部操作，以及房间的协作设置；右栏成员菜单是同样操作的快捷入口。") }}</p></div><span v-if="!room.archived && !moss" class="overview-heading-buttons"><UButton v-if="handover_offered(view)" icon="i-lucide-refresh-cw" :label="t('任务交接')" variant="outline" color="neutral" class="channel-surface-button overview-handover-button" :aria-label="t('任务交接')" :disabled="Boolean(handover_blocked(view))" :title="handover_blocked(view) || t('勾选要开新会话接班的专家，其余移入“已离开”')" @click="open_handover()" /><UButton icon="i-lucide-plus" :label="t('邀请 AI 加入')" variant="outline" color="neutral" class="channel-surface-button" :disabled="!view.access?.can_manage" @click="inviting = true" /></span></div>
     <section class="overview-section">
       <h3 class="overview-phone-hidden">{{ t("成员") }}</h3>
       <p v-if="local_state" class="overview-local" role="status">{{ local_state.text }}<button v-if="local_state.retry" type="button" class="subtle-link" @click="bridge.reload_room_models()">{{ t("重试") }}</button></p>
@@ -1188,7 +1188,7 @@ watch(() => [room.value.id, is_bot_window.value], () => {
             </dd></div>
             <div v-if="group_access_hint(member)" class="overview-group-note overview-muted">{{ group_access_hint(member) }}</div>
             <!-- The context at the card's end, always; it moves up beside the name only once it runs low (#15303). -->
-            <div v-if="member_usage(view, member.name)?.context_used" class="overview-context"><dt>{{ t("上下文") }}</dt><dd><ContextMeter :usage="member_usage(view, member.name)" :member="live(member)" mode="full"><template v-if="handover_offered(view) && !room.archived && view.access?.can_manage" #heavy><span>{{ t("上下文较重或缓存已过期") }}</span><UButton size="xs" variant="outline" color="neutral" :label="t('换一批接手')" :disabled="Boolean(handover_blocked(view))" :title="handover_blocked(view) || undefined" @click="open_handover()" /></template></ContextMeter></dd></div>
+            <div v-if="member_usage(view, member.name)?.context_used" class="overview-context"><dt>{{ t("上下文") }}</dt><dd><ContextMeter :usage="member_usage(view, member.name)" :member="live(member)" mode="full" /></dd></div>
             </template>
             <div v-if="unavailable(member)" class="overview-outside" role="status" :title="unavailable(member)">
               <UIcon name="i-lucide-triangle-alert" /><span>{{ unavailable(member) }}</span></div>

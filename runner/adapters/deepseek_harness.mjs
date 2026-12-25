@@ -10,7 +10,7 @@ import { atomic_json } from '../files.mjs';
 import { t } from '../i18n.mjs';
 import { cli_delivery } from './cli.mjs';
 import { json_line, launch_directory, MODEL_PATTERN, model_entry, program_on_path, project_directory,
-  delivery_policy, permission_level, project_skill_directories, query_catalog, tree_killable } from './common.mjs';
+  delivery_policy, directory_skills, permission_level, project_skill_directories, query_catalog, tree_killable } from './common.mjs';
 import { adapter_profile } from './profiles.mjs';
 import { dsh_restricted_access } from './deepseek_harness_lockdown.mjs';
 
@@ -350,4 +350,9 @@ export const deepseek_harness = {
   version_command,
   login: { key: 'deepseek_harness', methods: [] }, id: 'deepseek_harness', permissions, deliver, invocation, lifecycle, events, failure_class,
   models: { list: models },
+  skills: (profile, options) => directory_skills(profile, {
+    ...options,
+    global: ['.dsh/skills', '.agents/skills'],
+    project: ['.dsh/skills', '.agents/skills'],
+  }),
 };

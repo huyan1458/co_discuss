@@ -1,0 +1,55 @@
+{
+  "version": 1,
+  "behavior": {
+    "action": "fill_composer",
+    "auto_send": false,
+    "scope": "all_empty_rooms"
+  },
+  "prompts": [
+    {
+      "id": "bug-hunt",
+      "icon": "i-lucide-bug",
+      "workflow": "tri-model-dev",
+      "scenario": "coupon-ledger-concurrency",
+      "project": "demo/coupon-ledger",
+      "label": {
+        "zh-CN": "捉虫补测",
+        "en": "Bug Hunt & Test"
+      },
+      "prompt": {
+        "zh-CN": "查并修好 coupon-ledger 的并发超扣 Bug，跑通测试",
+        "en": "Find and fix the concurrent over-redemption bug in coupon-ledger, then pass the tests"
+      }
+    },
+    {
+      "id": "blind-review",
+      "icon": "i-lucide-messages-square",
+      "workflow": "decision-council",
+      "scenario": "architecture-blind-review",
+      "blind_round": true,
+      "rounds": 2,
+      "label": {
+        "zh-CN": "盲评会审",
+        "en": "Blind Review"
+      },
+      "prompt": {
+        "zh-CN": "开启 2 轮讨论：个人项目该先做插件还是先做托管？",
+        "en": "Start a 2-round discussion: should a solo project build a plugin ecosystem or hosted cloud first?"
+      }
+    },
+    {
+      "id": "interactive-chart",
+      "icon": "i-lucide-sliders-horizontal",
+      "workflow": "",
+      "scenario": "interactive-visual",
+      "label": {
+        "zh-CN": "交互图表",
+        "en": "Interactive Chart"
+      },
+      "prompt": {
+        "zh-CN": "画一个能拖滑块看退避抖动效果的对比图",
+        "en": "Draw an interactive comparison chart with a slider showing exponential backoff with jitter"
+      }
+    }
+  ]
+}

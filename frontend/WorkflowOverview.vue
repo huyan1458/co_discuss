@@ -11,9 +11,11 @@ import { category_of, workflow_categories } from "./workflow-categories.js";
 import HelpTip from "./HelpTip.vue";
 import WorkflowThumb from "./WorkflowThumb.vue";
 import { t } from "./i18n.js";
+import { is_trial_mode } from "./trial-mode.js";
 
 const library = use_workflow_library();
 const { view, bridge } = inject("discussion");
+const is_trial = computed(() => is_trial_mode(view));
 // 卡片 (the canvas as a thumbnail) or 列表 (one row per workflow), remembered in this browser.
 const LAYOUT_KEY = "codiscuss.workflow_overview_layout";
 const layout = ref(remembered_layout());
@@ -178,13 +180,15 @@ function lineup(item) {
         </UPopover>
         <UButton :icon="layout === 'grid' ? 'i-lucide-list' : 'i-lucide-layout-grid'" size="sm" color="neutral" variant="ghost"
           :aria-label="layout === 'grid' ? t('列表视图') : t('卡片视图')" :title="layout === 'grid' ? t('列表视图') : t('卡片视图')" @click="layout = layout === 'grid' ? 'list' : 'grid'" />
-        <UButton v-if="create_target || single_create" icon="i-lucide-plus" :label="t('新建')" size="sm" class="channel-primary-button" @click="create_target ? library.create_blank(create_target) : single_create.onSelect()" />
-        <UDropdownMenu v-else :items="create_items" :content="{ align: 'end', sideOffset: 4 }" :ui="{ content: 'channel-menu' }">
-          <UButton icon="i-lucide-plus" trailing-icon="i-lucide-chevron-down" :label="t('新建')" size="sm" class="channel-primary-button" />
-        </UDropdownMenu>
-        <UDropdownMenu :items="import_items" :content="{ align: 'end', sideOffset: 4 }" :ui="{ content: 'channel-menu' }">
-          <UButton icon="i-lucide-download" trailing-icon="i-lucide-chevron-down" :label="t('导入')" size="sm" color="neutral" variant="soft" />
-        </UDropdownMenu>
+        <template v-if="!is_trial">
+          <UButton v-if="create_target || single_create" icon="i-lucide-plus" :label="t('新建')" size="sm" class="channel-primary-button" @click="create_target ? library.create_blank(create_target) : single_create.onSelect()" />
+          <UDropdownMenu v-else :items="create_items" :content="{ align: 'end', sideOffset: 4 }" :ui="{ content: 'channel-menu' }">
+            <UButton icon="i-lucide-plus" trailing-icon="i-lucide-chevron-down" :label="t('新建')" size="sm" class="channel-primary-button" />
+          </UDropdownMenu>
+          <UDropdownMenu :items="import_items" :content="{ align: 'end', sideOffset: 4 }" :ui="{ content: 'channel-menu' }">
+            <UButton icon="i-lucide-download" trailing-icon="i-lucide-chevron-down" :label="t('导入')" size="sm" color="neutral" variant="soft" />
+          </UDropdownMenu>
+        </template>
       </div>
     </header>
     <p v-if="!available" class="workflow-overview-empty">{{ t("连接本机服务后管理工作流") }}</p>

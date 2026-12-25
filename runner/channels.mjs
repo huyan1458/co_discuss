@@ -32,7 +32,7 @@ import { channel_locale, text_locale, t, with_channel_locale } from './i18n.mjs'
 import { format_notice, plain_text, split_text } from './notice_text.mjs';
 import { discord_channel } from './channel_discord.mjs';
 import { feishu_channel } from './channel_feishu.mjs';
-import { receive_reading } from './reading.mjs';
+import { receive_reading_with_log } from './reading.mjs';
 import { onebot_channel } from './channel_onebot.mjs';
 import { qq_channel } from './channel_qq.mjs';
 import { telegram_channel } from './channel_telegram.mjs';
@@ -236,13 +236,17 @@ function reply_target(store, channel, quoted = [], strict_quote = false, moss = 
 }
 
 /** Route one owner message to its room; returns the receipt to send back. */
-async function route(home, channel, item, on_reply, on_moss, log) {
+async function route(home, channel, item, on_reply, on_moss, log, on_reading_log) {
   const target = reply_target(read_store(home), channel.id, item.quoted, item.strict_quote, Boolean(on_moss));
   // Received files go to MOSS (a new message, or a reply to one of its answers); other rooms take text only.
   const files = on_moss && (!target || target.key?.startsWith('moss:')) ? item.files || [] : [];
   if (channel.id === 'onebot' && on_moss && !target) {
     try {
-      const receipt = receive_reading(home, item);
+      const { receipt, events } = receive_reading_with_log(home, item);
+      if (events?.length && on_reading_log) {
+        try { await on_reading_log(events); }
+        catch (error) { log(`阅读记录未能写入私信窗口：${error.message}`); }
+      }
       if (receipt !== null) return receipt;
     } catch { return t('这条消息没能发给 MOSS，请稍后重试。'); }
   }
@@ -265,9 +269,9 @@ async function route(home, channel, item, on_reply, on_moss, log) {
 }
 
 /** Receive the owner's replies on every channel until `signal` aborts; `on_reply` posts one and returns a receipt. */
-export async function receive_replies(home, { on_reply, on_moss, on_group, on_group_event, log = () => {}, signal, fetch_impl, websocket_impl } = {}) {
+export async function receive_replies(home, { on_reply, on_moss, on_reading_log, on_group, on_group_event, log = () => {}, signal, fetch_impl, websocket_impl } = {}) {
   await Promise.all(CHANNELS.map(channel => channel.receive(home, {
-    on_message: item => with_channel_locale(home, () => route(home, channel, item, on_reply, on_moss, log)),
+    on_message: item => with_channel_locale(home, () => route(home, channel, item, on_reply, on_moss, log, on_reading_log)),
     ...(on_group && channel.capabilities?.groups ? { on_group: item => with_channel_locale(home, () => on_group(channel, item)) } : {}),
     ...(on_group_event && channel.group_info ? { on_group_event: item => with_channel_locale(home, () => on_group_event(channel, item)) } : {}),
     log, signal, fetch_impl, websocket_impl })));

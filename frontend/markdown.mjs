@@ -112,6 +112,52 @@ markdown.renderer.rules.text = (tokens, index, options, environment) => {
   if (!environment?.mention) return html;
   return html.replace(FILE_MENTION_PATTERN, '$1<span class="mention">$2</span>').replace(environment.mention, '$1<span class="mention">$2</span>');
 };
+const ROOM_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
+const MESSAGE_ID_PATTERN = /^\d{1,9}$/;
+const LOCAL_HOSTS = new Set(["127.0.0.1", "localhost", "::1", "[::1]"]);
+
+/**
+ * Parse a room link into `{ room_id, message_id }` when it points to this app (relative or loopback URL).
+ * Returns null for ordinary external URLs or malformed identifiers.
+ */
+export function parse_room_link(href) {
+  const raw = String(href || "").trim();
+  if (!raw || raw.startsWith("//")) return null;
+  let parsed;
+  const relative = raw.startsWith("/");
+  if (relative) {
+    try { parsed = new URL(raw, "http://codiscuss.local"); } catch { return null; }
+  } else {
+    try { parsed = new URL(raw); } catch { return null; }
+    if ((parsed.protocol !== "http:" && parsed.protocol !== "https:") || !LOCAL_HOSTS.has(parsed.hostname.toLowerCase())) return null;
+  }
+  const path = parsed.pathname;
+  let room_id = "";
+  let message_id = 0;
+  if (path === "/" || path === "") {
+    room_id = parsed.searchParams.get("room") || "";
+    const message = parsed.searchParams.get("message") || parsed.searchParams.get("msg") || parsed.hash.replace(/^#/, "");
+    if (MESSAGE_ID_PATTERN.test(message)) message_id = Number(message);
+  } else {
+    const match = /^\/r\/([^/]+)(?:\/messages\/(\d{1,9}))?\/?$/.exec(path);
+    if (!match) return null;
+    try { room_id = decodeURIComponent(match[1]); } catch { return null; }
+    if (match[2] && MESSAGE_ID_PATTERN.test(match[2])) message_id = Number(match[2]);
+    else {
+      const hash = parsed.hash.replace(/^#/, "");
+      if (MESSAGE_ID_PATTERN.test(hash)) message_id = Number(hash);
+    }
+  }
+  if (!ROOM_ID_PATTERN.test(room_id)) return null;
+  return { room_id, message_id };
+}
+
+/** Normalized site-relative href for an in-app room link. */
+export function format_room_link({ room_id, message_id = 0 }) {
+  const base = `/?room=${encodeURIComponent(room_id)}`;
+  return message_id > 0 ? `${base}&message=${message_id}` : base;
+}
+
 const local_link_path = (href, environment) => environment?.local_file_links && FILE_LINK.test(href) ? file_link_path(href) : "";
 const inert_link = (href) => FILE_LINK.test(href) || /^data:/i.test(href);
 markdown.renderer.rules.link_open = (tokens, index, options, environment, renderer) => {
@@ -119,6 +165,14 @@ markdown.renderer.rules.link_open = (tokens, index, options, environment, render
   if (inert_link(href)) {
     const path = local_link_path(href, environment);
     return path ? `<button type="button" class="markdown-file-link" data-project-file="${markdown.utils.escapeHtml(path)}" data-local-file-link>` : "";
+  }
+  const room_link = parse_room_link(href);
+  if (room_link) {
+    tokens[index].attrSet("href", format_room_link(room_link));
+    tokens[index].attrSet("class", "room-ref");
+    tokens[index].attrSet("data-room-ref", room_link.room_id);
+    if (room_link.message_id > 0) tokens[index].attrSet("data-room-message", String(room_link.message_id));
+    return renderer.renderToken(tokens, index, options);
   }
   tokens[index].attrSet("target", "_blank");
   tokens[index].attrSet("rel", "noopener noreferrer");

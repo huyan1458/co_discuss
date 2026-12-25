@@ -36,6 +36,7 @@ const FIRST_INSTANCE_PORT = 18801;
 const DEFAULT_ENTRY_PORT = 8780;
 const MAX_FAILURES = 5;
 const LOCK_MS = 10 * 60 * 1000;
+const MAX_FAILURE_ENTRIES = 10_000;
 const NAME_PATTERN = /^[a-z0-9][a-z0-9_-]{1,31}$/;
 const ACCOUNTS_FILE = 'gateway-accounts.json';
 // Signed-in sessions, kept so restarting the entry signs no one out; only token hashes are stored.
@@ -481,9 +482,20 @@ export function instance_key(data, name) {
  *   An http.Server that is not yet listening. Sessions are saved beside the account list, so a restart keeps them; a
  *   password reset, disabling or removing the account ends them.
  */
-export function create_gateway({ data, now = Date.now }) {
+export function create_gateway({ data, now = Date.now, max_failure_entries = MAX_FAILURE_ENTRIES }) {
   const sessions = load_sessions(data, now());
   const failures = new Map();
+  // Drop expired failure records and bound the map size so unknown/rotating sources cannot exhaust memory.
+  function prune_failures(at) {
+    for (const [key, entry] of failures) {
+      if (entry.expires <= at) failures.delete(key);
+    }
+    while (failures.size >= max_failure_entries) {
+      const oldest = failures.keys().next().value;
+      if (oldest === undefined) break;
+      failures.delete(oldest);
+    }
+  }
   // External members' computers reach hosted accounts on the owner's domain without the online relay (#5588).
   const direct = create_direct({ data, read_accounts, entry_settings, instance_home, now });
   const save_sessions = () => write_json(join(data, SESSIONS_FILE), Object.fromEntries(sessions));
@@ -506,14 +518,23 @@ export function create_gateway({ data, now = Date.now }) {
     // Counted per name and source: a stranger who knows the name only locks themselves out, not the account (#5696).
     const source = String(request.headers['cf-connecting-ip'] || request.socket.remoteAddress || 'unknown');
     const failure_key = `${name}|${source}`;
-    const failed = failures.get(failure_key);
-    if (failed && failed.until > now()) return send(response, 429, { 'Content-Type': 'text/html; charset=utf-8' }, login_page({ action: LOGIN_PATH, refusal: 'locked', name }));
+    const at = now();
+    let failed = failures.get(failure_key);
+    if (failed && failed.expires <= at) {
+      failures.delete(failure_key);
+      failed = undefined;
+    }
+    if (failed && failed.until > at) return send(response, 429, { 'Content-Type': 'text/html; charset=utf-8' }, login_page({ action: LOGIN_PATH, refusal: 'locked', name }));
     // One snapshot both checks the password and fixes the session to it: a reset made meanwhile by the panel leaves this
     // session on the old version, so it never grants access.
     const account = NAME_PATTERN.test(name) ? read_accounts(data)[name] : null;
     if (!password_matches(account, form.get('password'))) {
       const count = (failed?.count || 0) + 1;
-      if (NAME_PATTERN.test(name)) failures.set(failure_key, { count, until: count >= MAX_FAILURES ? now() + LOCK_MS : 0 });
+      if (NAME_PATTERN.test(name)) {
+        if (!failures.has(failure_key) && failures.size >= max_failure_entries) prune_failures(at);
+        const until = count >= MAX_FAILURES ? at + LOCK_MS : 0;
+        failures.set(failure_key, { count, until, expires: Math.max(until, at + LOCK_MS) });
+      }
       return send(response, 401, { 'Content-Type': 'text/html; charset=utf-8' }, login_page({ action: LOGIN_PATH, refusal: 'wrong', name }));
     }
     failures.delete(failure_key);

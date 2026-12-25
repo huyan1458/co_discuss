@@ -44,6 +44,8 @@ import { annotation_excerpts, file_preview, quote_in_room } from "./file-preview
 import RoomWelcome from "./RoomWelcome.vue";
 import { busy } from "./member-actions.js";
 import { t } from "./i18n.js";
+import { is_trial_mode } from "./trial-mode.js";
+import TrialTourOverlay from "./TrialTourOverlay.vue";
 import { order_mode } from "./order/order-mode.js";
 import { quota_line, quota_low } from "./order/order-session.js";
 import ServicesPage from "./ServicesPage.vue";
@@ -774,6 +776,7 @@ const open_steward = (event) => { modal.value = ""; choose_room(event.detail); }
 // Settings opens at the given category, or at the first one (账号与设备).
 const settings_section = ref("account");
 function open_settings(section = "") {
+  if (is_trial_mode(view)) return;
   nav_open.value = false;
   settings_section.value = section || "account";
   modal.value = "settings";
@@ -835,14 +838,15 @@ async function room_shown(room_id) {
   await nextTick();
   return true;
 }
-/** Follow a `#123` into the room that holds it; a chain of such jumps keeps the first room as the way back. */
-async function open_quoted_message({ room_id, message_id, from }) {
-  const origin = room_return.value && room_return.value.target === from.room_id ? room_return.value : from;
+/** Follow a `#123` or room link into the room that holds it; a chain of such jumps keeps the first room as the way back. */
+async function open_quoted_message({ room_id, message_id = 0, from }) {
+  const origin = room_return.value && from?.room_id && room_return.value.target === from.room_id ? room_return.value : from;
   // Back into the room the chain started from: there is no other room to return to.
-  room_return.value = origin.room_id === room_id ? null : { ...origin, target: room_id };
+  room_return.value = !origin?.room_id || origin.room_id === room_id ? null : { ...origin, target: room_id };
   const pending_return = room_return.value;
   if (!messages_on_screen.value) act("tab", "discussion");
   choose_room(room_id);
+  if (!message_id) return;
   const shown = await room_shown(room_id);
   if (!showing_discussion(room_id) || room_return.value !== pending_return) return;
   if (shown) discussion_view.value?.peek_message(Number(message_id), null, { way_back: false });
@@ -884,8 +888,23 @@ async function locate_member(name, { close_drawer = false } = {}) {
   }
   discussion_view.value?.locate_member(name);
 }
-/** A `#123` written in the brief or consensus opens message 123's original text through `open`. */
+/** A `#123` or room link written in the brief, consensus, or private chat opens through `open` or jumps in-app. */
 function open_message_ref(event, open) {
+  const room_link = event.target.closest("a[data-room-ref]");
+  if (room_link) {
+    if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    if (view.value.share) return;
+    const target_room = room_link.dataset.roomRef;
+    const message_id = Number(room_link.dataset.roomMessage) || 0;
+    if (!target_room) return;
+    if (target_room === room.value?.id) {
+      if (message_id > 0) open(message_id);
+      return;
+    }
+    open_quoted_message({ room_id: target_room, message_id, from: room.value?.id ? { room_id: room.value.id, title: room.value.title || "" } : null });
+    return;
+  }
   const reference = event.target.closest("[data-message-ref]");
   if (reference) open(Number(reference.dataset.messageRef));
 }
@@ -1240,12 +1259,12 @@ function resize_nav_by_key(event) {
         </div>
       </div>
       <div v-else-if="creating_preview && !middle_page" class="channel-body channel-body-discussion"><div class="channel-content"><section class="channel-conversation"><div class="channel-transcript" role="status" :aria-label="t('正在创建：{name}', { name: creating_preview.title })"><div class="channel-message-group channel-topic-group"><TopicCard :preview="creating_preview" /></div>
-        <RoomEmpty :title="creating_preview.title" :workflows="creating_preview.quick_start && (view.launch.available || view.launch.remote) ? { items: creating_workflows } : null" creating /></div>
+        <RoomEmpty :workflows="creating_preview.quick_start && (view.launch.available || view.launch.remote) ? { items: creating_workflows } : null" creating /></div>
         <div class="channel-composer-dock"><div class="channel-composer-column has-composer-rail">
           <!-- The rail hangs off the box itself, as in the room (ChannelDiscussion.vue), not off the column with the note below (#25274). -->
           <div class="composer-card-anchor">
           <ComposerModeSwitch variant="rail" class="composer-media-rail" model-value="text" disabled />
-          <UChatPrompt model-value="" disabled :autofocus="false" :rows="1" :placeholder="t('发消息到 # {value1}', { value1: creating_preview.title })" :aria-label="t('留言正文')" variant="outline" color="neutral" class="channel-composer" :ui="{ header: 'channel-composer-header', base: 'channel-editor', footer: 'channel-composer-footer' }">
+          <UChatPrompt model-value="" disabled :autofocus="false" :rows="1" :placeholder="t('发消息，@ 可点名成员')" :aria-label="t('留言正文')" variant="outline" color="neutral" class="channel-composer" :ui="{ header: 'channel-composer-header', base: 'channel-editor', footer: 'channel-composer-footer' }">
             <template #header>
               <div v-for="member in creating_preview.members.filter(item => item.access === 'manual')" :key="member.name" class="channel-reply-draft channel-queue-hint">
                 <UIcon name="i-lucide-user-round-x" /><span>{{ t('{value1} 待注册：在其会话中粘贴启动指令', { value1: bridge.display_name(member.name) }) }}</span>
@@ -1312,7 +1331,7 @@ function resize_nav_by_key(event) {
     <USlideover v-model:open="nav_open" side="left" :title="t('房间导航')" :ui="{ overlay: 'channel-drawer-overlay', content: 'channel-navigation-drawer' }">
       <template #content><ChannelSidebar  :steward-setup="steward_setup" :inert="share && !order_mode ? true : undefined" @order-forget="order_forget" @order-create="order_create" @select="choose_room" @manage="manage_room" @create="create_channel" @create-folder="create_folder" @manage-folder="edit_folder" @delete-folder="remove_folder" @archive-folder="archive_folder" @archives="open_archives" @destructions="nav_open = false; modal = 'destructions'" @workflows="open_workflows" @invited="open_invited" :services-open="services_page" @services="open_services" :experience-open="experience_page" @experience="open_experience" :experts-open="experts_page" @experts="open_experts" @analytics="open_analytics" @settings="open_settings" /></template>
     </USlideover>
-    <USlideover v-if="room || invited_page" v-model:open="info_open" side="right" :content="{ onInteractOutside: keep_drawer_for_file_float }" :title="invited_page ? t('外部房间') : steward_room ? moss_page_title : room.title" :description="order_mode ? '' : invited_page ? [invited_record?.room_title, invited_record?.machine_name].filter(Boolean).join(' · ') : room.host && !steward_room ? t('{value1} 主持', { value1: bridge.display_name(room.host) }) : ''" :ui="{ overlay: 'channel-drawer-overlay', content: 'progress-drawer', body: 'progress-drawer-body' }">
+    <USlideover v-if="room || invited_page" v-model:open="info_open" side="right" :content="{ onInteractOutside: keep_drawer_for_file_float }" :title="invited_page ? t('外部房间') : steward_room ? moss_page_title : room.title" :description="order_mode ? '' : invited_page ? [invited_record?.room_title, invited_record?.machine_name].filter(Boolean).join(' · ') : room.host && !steward_room ? t('{value1} 主持', { value1: bridge.display_name(room.host) }) : ''" :ui="{ overlay: 'channel-drawer-overlay', content: 'progress-drawer', title: !invited_page && !steward_room ? 'room-drawer-title' : '', body: 'progress-drawer-body' }">
       <template #body><OrderRail v-if="order_mode" :session="order_mode.session" :room-id="room?.id || ''" @mentioned="info_open = false" /><InvitedRoomRail v-else-if="invited_page" drawer /><MossRail v-else-if="steward_room" :key="room.id" @open-room="info_open = false; choose_room($event)" @open-message="open_detail" @navigate="info_open = false" /><div v-else-if="share" inert class="channel-share-inert"><FreeBoard /></div><FreeBoard v-else @history="info_open = false; open_consensus()" @locate="(name) => locate_member(name, { close_drawer: true })" @manage="info_open = false; manage_room($event)" /></template>
     </USlideover>
     <USlideover v-model:open="moss_windows_open" side="bottom" :title="t('MOSS 的窗口')" :ui="{ overlay: 'channel-drawer-overlay', content: 'channel-moss-windows-drawer' }">
@@ -1321,6 +1340,7 @@ function resize_nav_by_key(event) {
     <FilePreview :split-host="preview_host" @show-files="open_split('files')" />
     <JoinInvitedDialog />
     <WorkspaceDialogs v-model="modal" v-model:settings-section="settings_section" v-model:reading-width="reading_width" v-model:effects="effects" v-model:fold-level="fold_level" v-model:fold-keep="fold_keep" v-model:card-text="card_text" v-model:room-archive="room_archive" :room-archive-options="ROOM_ARCHIVE_OPTIONS" :fold-options="FOLD_OPTIONS" :fold-keep-options="FOLD_KEEP_OPTIONS" :card-text-options="CARD_TEXT_OPTIONS" :reading-options="width_options" :effect-options="EFFECT_OPTIONS" :target-room="managed_room" :target-folder="target_folder" />
+    <TrialTourOverlay />
   </div>
 </template>
 

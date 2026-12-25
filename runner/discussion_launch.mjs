@@ -7262,7 +7262,7 @@ async function finish_spawned_room(ctx, o, tracked) {
   const first = o.text ? await host_room_post(ctx, { room: room_id, text: o.text,
     ...(o.attachment_ids?.length ? { attachment_ids: o.attachment_ids } : {}), submission_id: `${submission_id}-first` }) : null;
   const names = setup?.names || room.free?.members?.map(item => item.name) || Object.keys(child.participants);
-  return { room_id, title: room.title, url: `${config.site}/?room=${room_id}`, host: setup?.host_name || room.host,
+  return { room_id, title: room.title, url: `/?room=${room_id}`, host: setup?.host_name || room.host,
     members: names, project_access: setup?.access || child.participants[room.host]?.project_access || 'read',
     ...(config.steward || config.steward_private ? { folder_id: room.folder_id ?? null, preset: child.steward_task ? 'task' : null } : {}),
     cwd: child.cwd || null, ...(first ? { message_id: first.message_id, ...(first.record_error ? { record_error: first.record_error } : {}) } : {}) };

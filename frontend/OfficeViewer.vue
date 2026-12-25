@@ -64,9 +64,22 @@ const state = ref("loading"), error = ref(""), sheets = ref([]), sheet = ref(0);
 const root = ref(null), docx_frame = ref(null), sheet_frame = ref(null), slides_host = ref(null), pdf_host = ref(null), frame_loaded = ref(false);
 let viewer = null, pdf_task = null, pdf_document = null, resize_observer = null, version = 0;
 let pdf_viewer = null, pdf_event_bus = null, pdf_link_service = null, pdf_container = null;
+const on_pdf_scale_changing = ({ scale, presetValue }) => {
+  pdf_zoom.value = scale;
+  if (presetValue === "page-fit") pdf_fit.value = "page";
+  else if (presetValue === "page-width") pdf_fit.value = "width";
+};
 let sheet_worker = null, cancel_sheet = null, pinch_zoom = 1, slides_fit = 1, detach_pinch = null;
 // `pdf_fit` is "width" or "page" while the zoom follows the window, null once a level is chosen.
 const pdf_zoom = ref(1), pdf_fit = ref("page");
+// Start ready when the exact cached PDF and viewer stylesheet are already live, avoiding a dark loading-cover flash.
+const initial_cached = props.cacheKey ? office_view_cache.get(props.cacheKey) : null;
+if (initial_cached && initial_cached.kind === props.kind && initial_cached.url === props.url
+    && props.kind === "pdf" && typeof document !== "undefined" && document.querySelector("style[data-pdfjs-viewer]")) {
+  state.value = "ready";
+  pdf_fit.value = initial_cached.pdf_fit;
+  pdf_zoom.value = initial_cached.pdf_zoom;
+}
 let wheel_delta = 0, pdf_css_promise = null;
 const zoom_items = computed(() => [
   [["width", t('适合宽度')], ["page", t('适合页面')]].map(([fit, label]) => ({ label, type: "checkbox", checked: pdf_fit.value === fit,
@@ -208,9 +221,14 @@ function pinch_scroller() {
 
 function observe_pdf(host) {
   // While the zoom follows the window, docking, undocking or resizing it refits the pages.
+  let last_width = host.clientWidth, last_height = host.clientHeight;
   resize_observer = new ResizeObserver(() => {
+    const width = host.clientWidth, height = host.clientHeight;
+    if (width <= 0 || height <= 0 || (width === last_width && height === last_height)) return;
+    last_width = width;
+    last_height = height;
     const preset = pdf_preset(pdf_fit.value);
-    if (pdf_viewer && preset && host.clientWidth > 0 && host.clientHeight > 0) {
+    if (pdf_viewer && preset) {
       pdf_viewer.currentScaleValue = preset;
     }
   });
@@ -265,11 +283,7 @@ async function show_pdf(module, data, run) {
   pdf_link_service = link_service;
   pdf_viewer = official_viewer;
 
-  event_bus.on("scalechanging", ({ scale, presetValue }) => {
-    pdf_zoom.value = scale;
-    if (presetValue === "page-fit") pdf_fit.value = "page";
-    else if (presetValue === "page-width") pdf_fit.value = "width";
-  });
+  event_bus.on("scalechanging", on_pdf_scale_changing);
   event_bus.on("pagesinit", () => {
     if (run !== version) return;
     official_viewer.currentScaleValue = pdf_preset(pdf_fit.value) || String(pdf_zoom.value);
@@ -284,7 +298,9 @@ async function show_pdf(module, data, run) {
 
 /** Restore a cached PDFViewer container, document, zoom/fit mode, and scroll offset without reloading. */
 async function restore_pdf(entry, run) {
-  await ensure_pdf_viewer_css();
+  if (!document.querySelector("style[data-pdfjs-viewer]")) {
+    await ensure_pdf_viewer_css();
+  }
   if (run !== version) {
     office_view_cache.set(props.cacheKey, entry);
     return;
@@ -297,9 +313,10 @@ async function restore_pdf(entry, run) {
   pdf_container = entry.pdf_container;
   pdf_fit.value = entry.pdf_fit;
   pdf_zoom.value = entry.pdf_zoom;
-  state.value = "ready";
-  await nextTick();
+  pdf_event_bus?.on("scalechanging", on_pdf_scale_changing);
+  if (!pdf_host.value) await nextTick();
   if (run !== version || !pdf_host.value) {
+    pdf_event_bus?.off("scalechanging", on_pdf_scale_changing);
     office_view_cache.set(props.cacheKey, entry);
     pdf_task = pdf_document = pdf_viewer = pdf_event_bus = pdf_link_service = pdf_container = null;
     return;
@@ -308,11 +325,14 @@ async function restore_pdf(entry, run) {
   host.replaceChildren(entry.pdf_container);
   observe_pdf(host);
   const preset = pdf_preset(pdf_fit.value);
-  if (preset && host.clientWidth > 0 && host.clientHeight > 0) {
+  const same_size = entry.hostWidth > 0 && entry.hostHeight > 0
+    && host.clientWidth === entry.hostWidth && host.clientHeight === entry.hostHeight;
+  if (preset && !same_size && host.clientWidth > 0 && host.clientHeight > 0) {
     pdf_viewer.currentScaleValue = preset;
   }
   entry.pdf_container.scrollLeft = entry.scrollLeft || 0;
   entry.pdf_container.scrollTop = entry.scrollTop || 0;
+  state.value = "ready";
 }
 
 /** PDF.js options reading the PDF through `props.range`, only the parts the shown pages need. */
@@ -349,6 +369,8 @@ function save_cache() {
       pdf_zoom: pdf_zoom.value,
       scrollLeft: pdf_container.scrollLeft,
       scrollTop: pdf_container.scrollTop,
+      hostWidth: pdf_host.value?.clientWidth || 0,
+      hostHeight: pdf_host.value?.clientHeight || 0,
     });
     return true;
   }
@@ -369,6 +391,7 @@ function release(keep_pdf = false) {
   sheet_worker?.terminate();
   sheet_worker = cancel_sheet = null;
   if (typeof viewer?.destroy === "function") viewer.destroy();
+  pdf_event_bus?.off("scalechanging", on_pdf_scale_changing);
   // PDF.js tears a document down through the task that loaded it unless kept alive for room/tab switching.
   if (!keep_pdf) {
     pdf_viewer?.setDocument(null);

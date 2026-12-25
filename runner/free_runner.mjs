@@ -565,7 +565,7 @@ function delegation_review_context(config, message) {
   const room = message.relay_sent_room;
   if (typeof room !== 'string' || !/^[A-Za-z0-9_-]+$/.test(room)) return null;
   const context = { source_message_id: message.id, text: message.text, room_id: room,
-    ...(config.moss_window ? { summary: message.relay_report_summary || '' } : { url: `${config.site}/?room=${room}` }),
+    ...(config.moss_window ? { summary: message.relay_report_summary || '' } : { url: `/?room=${room}` }),
     state, result_message_id: message.relay_report_message_id ?? null };
   if (config.steward || config.steward_private || config.moss_window) return context;
   return { ...context, title: message.relay_sent_title || '', summary: message.relay_report_summary || '',

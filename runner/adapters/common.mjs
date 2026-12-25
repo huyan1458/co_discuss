@@ -2,7 +2,7 @@
 import { spawn, spawnSync } from 'node:child_process';
 import { closeSync, existsSync, fstatSync, lstatSync, openSync, readdirSync, readFileSync, readSync, rmSync } from 'node:fs';
 import { isAbsolute, join, relative, resolve, win32 } from 'node:path';
-import { tmpdir } from 'node:os';
+import { tmpdir, homedir } from 'node:os';
 import { createInterface } from 'node:readline';
 import { TASK_SUBCOMMANDS } from '../expert_prompts.mjs';
 import { atomic_json } from '../files.mjs';
@@ -1208,4 +1208,60 @@ export class BackgroundTasks {
 /** The state a task notification's status means: completed, failed, or stopped (killed). */
 export function background_state(status) {
   return status === 'completed' ? 'done' : status === 'failed' ? 'failed' : ['killed', 'stopped', 'cancelled'].includes(status) ? 'stopped' : 'done';
+}
+
+const SKILL_HEADER_BYTES = 16 * 1024;
+
+/** Read only a SKILL.md frontmatter's name and description; listing a skill never evaluates its instructions. */
+export function skill_frontmatter(path, prefix = '/') {
+  let descriptor;
+  try {
+    descriptor = openSync(path, 'r');
+    const buffer = Buffer.alloc(SKILL_HEADER_BYTES);
+    const text = buffer.subarray(0, readSync(descriptor, buffer, 0, buffer.length, 0)).toString('utf8');
+    const header = text.replace(/^\uFEFF/, '').match(/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/)?.[1];
+    if (!header) return null;
+    const field = key => {
+      const match = header.match(new RegExp(`^${key}:\\s*([^\\r\\n]*)(?:\\r?\\n((?:[ \\t]+[^\\r\\n]*(?:\\r?\\n|$))*))?`, 'm'));
+      const value = match?.[1]?.trim() || '';
+      if (/^[>|][-+]?\s*$/.test(value)) return (match[2] || '').trim().replace(/\s+/g, ' ');
+      if (value.startsWith('"')) { try { return JSON.parse(value); } catch { return ''; } }
+      return value.startsWith("'") && value.endsWith("'") ? value.slice(1, -1).replaceAll("''", "'") : value;
+    };
+    const id = field('name'), description = field('description');
+    return id && description ? { id, label: id, description, prompt: `${prefix}${id} ` } : null;
+  } catch { return null; }
+  finally { if (descriptor !== undefined) closeSync(descriptor); }
+}
+
+/** List the immediate skill folders (or a direct SKILL.md) in one directory. */
+export function read_skill_directory(directory, prefix = '/') {
+  const direct = directory.endsWith('SKILL.md') ? skill_frontmatter(directory, prefix) : skill_frontmatter(join(directory, 'SKILL.md'), prefix);
+  if (direct) return [direct];
+  let names;
+  try { names = readdirSync(directory, { withFileTypes: true }).filter(entry => entry.isDirectory() || entry.isSymbolicLink()).map(entry => entry.name); }
+  catch { return []; }
+  return names.flatMap(name => {
+    const skill = skill_frontmatter(join(directory, name, 'SKILL.md'), prefix);
+    return skill ? [skill] : [];
+  });
+}
+
+/**
+ * List installed local skills from global and project directories without starting a model or CLI turn.
+ * Later directories override earlier ones when skill IDs match, so project skills win over global ones.
+ */
+export function directory_skills(profile, { global = [], project = [], home = homedir(), prefix = '/' } = {}) {
+  const selected = new Map();
+  const add = directory => {
+    for (const skill of read_skill_directory(directory, prefix)) selected.set(skill.id, skill);
+  };
+  for (const relative_dir of global) add(join(home, relative_dir));
+  const extras = (profile.extra_directories || [])
+    .map(item => typeof item === 'string' ? item : item?.path)
+    .filter(Boolean);
+  for (const root of [...extras, profile.cwd].filter(Boolean)) {
+    for (const relative_dir of project) add(join(root, relative_dir));
+  }
+  return [...selected.values()];
 }

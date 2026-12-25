@@ -458,7 +458,7 @@
   "没有匹配的工作流或技能": "No matching workflows or skills",
   "没有匹配的成员或文件": "No matching members or files",
   "没有匹配的成员": "No matching members",
-  "发消息到 # {value1}": "Message # {value1}",
+  "发消息，@ 可点名成员": "Send a message or @mention a member",
   "留言正文": "Message text",
   "查看注释、修改批注": "View notes and edit annotations",
   "{value1} 条注释": "{value1} notes",

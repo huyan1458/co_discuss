@@ -13,6 +13,7 @@ import WeixinSettings from "./WeixinSettings.vue";
 import TimezonePicker from "./TimezonePicker.vue";
 import LanguagePicker from "./LanguagePicker.vue";
 import { t } from "./i18n.js";
+import { is_trial_mode } from "./trial-mode.js";
 import { cache_scope, preload_software_cache } from "./latest-guard.js";
 import { adapter_profile } from "../runner/adapters/profiles.mjs";
 
@@ -32,6 +33,8 @@ watch(mode, (value) => { if (value) rendered_mode.value = value; });
 const create_step = ref(1);
 watch(mode, (value) => { if (value === "create") create_step.value = 1; });
 const { view, bridge, act, is_running } = inject("discussion");
+const is_trial = computed(() => is_trial_mode(view));
+watch(mode, (value) => { if (value === "settings" && is_trial.value) mode.value = ""; });
 // Preload the computer's AI software list once connected so Settings → AI 软件 opens populated even on a new device.
 watch(
   () => [Boolean(view.value.launch?.available), cache_scope(view.value), Boolean(view.value.share), Boolean(view.value.admin?.local), Boolean(view.value.device?.needs)],
@@ -399,11 +402,11 @@ const keep_open = (event) => event.preventDefault();
         <UInput v-model="folder_name" icon="i-lucide-folder" :aria-label="rendered_mode === 'folder' ? t('新文件夹名称') : t('文件夹名称')" :placeholder="t('文件夹名称（房间分组）')" autofocus required :maxlength="40" class="w-full" autocomplete="off" @keydown.enter.prevent="!$event.isComposing && save_folder()" />
         <p v-if="moss_folder" class="fine-print">{{ t("MOSS 委托文件夹不能绑定项目目录。") }}</p>
         <UFormField v-else :label="t('项目路径（可选）')" :description="t('在此文件夹中新建房间时自动带入，已有房间不受影响。')">
-          <div v-if="view.launch.available" class="channel-folder-source" role="tablist" :aria-label="t('项目来源')">
+          <div v-if="view.launch.available && !is_trial" class="channel-folder-source" role="tablist" :aria-label="t('项目来源')">
             <button type="button" role="tab" :aria-selected="folder_source === 'local'" :class="{ 'is-active': folder_source === 'local' }" @click="folder_source = 'local'">{{ view.launch.projects_restricted ? t("我的项目") : t("本地项目") }}</button>
             <button type="button" role="tab" :aria-selected="folder_source === 'git'" :class="{ 'is-active': folder_source === 'git' }" @click="folder_source = 'git'">{{ t("从 Git 克隆") }}</button>
           </div>
-          <div v-if="view.launch.available" v-show="folder_source === 'git'" class="channel-folder-clone" role="tabpanel">
+          <div v-if="view.launch.available && !is_trial" v-show="folder_source === 'git'" class="channel-folder-clone" role="tabpanel">
             <GitCloneForm ref="folder_clone" :pick="pick_clone_parent" @cloned="folder_cloned" />
           </div>
           <div v-if="view.launch.available" v-show="folder_source === 'local'" class="channel-folder-directories" role="tabpanel">
@@ -434,7 +437,7 @@ const keep_open = (event) => event.preventDefault();
         </template>
         <div class="dialog-actions"><UButton :label="t('取消')" color="neutral" variant="ghost" @click="mode = ''" /><UButton type="submit" :label="rendered_mode === 'delete' ? t('立即销毁') : titles[rendered_mode]" :color="rendered_mode === 'delete' ? 'error' : 'primary'" :loading="is_running('manage_channel') || view.directory_pending.includes(`delete:${targetRoom?.id}`)" /></div>
       </form>
-      <div v-else-if="rendered_mode === 'settings'" class="settings-layout">
+      <div v-else-if="rendered_mode === 'settings' && !is_trial" class="settings-layout">
         <nav class="settings-nav" role="tablist" aria-orientation="vertical" :aria-label="t('设置分类')">
           <template v-for="group in settings_groups" :key="group.label">
             <p class="settings-nav-group">{{ group.label }}</p>

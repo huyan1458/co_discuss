@@ -10724,6 +10724,74 @@ class DiscussionHandler(BaseHTTPRequestHandler):
                 WHERE NOT EXISTS(SELECT 1 FROM room_events WHERE room_id=? AND kind='steward_schedule_skipped' AND data=?)""",
                 (room_id, int(time.time()*1000), data, room_id, data))
             return self.respond({"skipped": True})
+        if parts[3:] == ["reading-notice"] and method == "POST":
+            begin_write(connection)
+            require_owner(connection, room_id, token)
+            if require_room(connection, room_id)["system_kind"] != "steward_private" or self.headers.get(ACTING_MEMBER_HEADER):
+                raise PermissionError(Text("需要本房间的控制凭据"))
+            payload = self.read_payload()
+            key = str(payload.get("key") or "").strip()
+            text = str(payload.get("text") or "").strip()
+            item_id = str(payload.get("item_id") or "").strip()
+            if not key or len(key) > 120 or not text or len(text) > 2000:
+                raise ValueError(Text("阅读记录参数无效"))
+            if item_id and not re.fullmatch(r"R\d+", item_id):
+                raise ValueError(Text("阅读记录参数无效"))
+            title = str(payload.get("title") or "").strip()[:120]
+            state = str(payload.get("state") or "").strip()
+            summary = str(payload.get("summary") or "").strip()[:300]
+            role = str(payload.get("role") or "assistant").strip()
+            host = connection.execute(
+                "SELECT name FROM room_members WHERE room_id=? AND role='host' AND status='active' ORDER BY id LIMIT 1",
+                (room_id,),
+            ).fetchone()
+            if role == "user":
+                submission_id = f"reading-user-{key}"
+                old = connection.execute("SELECT id FROM messages WHERE room_id=? AND submission_id=?",
+                                         (room_id, submission_id)).fetchone()
+                if old:
+                    return self.respond({"message_id": old["id"], "duplicate": True})
+                message_id = connection.execute(
+                    "INSERT INTO messages(room_id,author,text,source,submission_id,created_at) VALUES(?,?,?,?,?,?)",
+                    (room_id, "用户", text, "user", submission_id, utc_now()),
+                ).lastrowid
+                connection.execute("INSERT INTO message_details(message_id,kind,submitted_by) VALUES(?,'chat','用户')", (message_id,))
+                connection.commit()
+                self.server.hub.notify_update(room_id)
+                return self.respond({"message_id": message_id, "duplicate": False})
+            author = host["name"] if host else "系统"
+            submission_id = f"reading-{item_id}" if item_id else f"reading-{key}"
+            old = connection.execute("SELECT id, text FROM messages WHERE room_id=? AND submission_id=?",
+                                     (room_id, submission_id)).fetchone()
+            if item_id:
+                headline = f"**{item_id} · {title}**" if title else (old["text"].splitlines()[0] if old and old["text"] else f"**{item_id}**")
+                if state == "done":
+                    body = f"{headline}\n\n{summary}\n\n笔记：`notes/{item_id}.md`" if summary else f"{headline}\n\n已读完。\n\n笔记：`notes/{item_id}.md`"
+                elif state == "partial":
+                    body = f"{headline}\n\n只读到部分内容：{summary}\n\n笔记：`notes/{item_id}.md`" if summary else f"{headline}\n\n只读到部分内容。\n\n笔记：`notes/{item_id}.md`"
+                elif state == "failed":
+                    body = f"{headline}\n\n待补：{summary}" if summary else f"{headline}\n\n待补。"
+                elif state == "running":
+                    body = f"{headline}\n\n正在后台读帖…"
+                elif state == "pending":
+                    body = f"{headline}\n\n待后台读帖。"
+                else:
+                    body = old["text"] if old and old["text"] else f"{headline}\n\n{text}"
+            else:
+                body = text
+            if old:
+                connection.execute("UPDATE messages SET text=?, author=? WHERE id=?", (body, author, old["id"]))
+                connection.commit()
+                self.server.hub.notify_update(room_id)
+                return self.respond({"message_id": old["id"], "duplicate": False})
+            message_id = connection.execute(
+                "INSERT INTO messages(room_id,author,text,source,submission_id,created_at) VALUES(?,?,?,?,?,?)",
+                (room_id, author, body, "cli", submission_id, utc_now()),
+            ).lastrowid
+            connection.execute("INSERT INTO message_details(message_id,kind,submitted_by) VALUES(?,'chat',?)", (message_id, author))
+            connection.commit()
+            self.server.hub.notify_update(room_id)
+            return self.respond({"message_id": message_id, "duplicate": False})
         if parts[3:4] == ["channel-sends"] and method == "POST":
             begin_write(connection)
             room = require_room(connection, room_id)

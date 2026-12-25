@@ -663,10 +663,11 @@ html[data-theme^="channel"] .pb-end:hover { border-color: color-mix(in srgb, #f0
 .pb-free-invite { display: flex; flex-wrap: wrap; gap: 6px; }
 .progress-drawer { max-width: min(420px, 100vw); }
 .progress-drawer-body { display: flex; flex-direction: column; padding: 0; overflow-x: hidden; scrollbar-gutter: stable; }
-/* The drawer's one header line carries the room and its host, so the board's own header steps aside. */
+/* The drawer header carries the room and its host, so the board's own header steps aside. */
 .progress-drawer [data-slot="header"] { align-items: center; min-height: 44px; padding: 6px 44px 6px 12px; }
 .progress-drawer [data-slot="wrapper"] { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
 .progress-drawer [data-slot="title"] { overflow: hidden; min-width: 0; font-size: 14px; white-space: nowrap; text-overflow: ellipsis; }
+.progress-drawer [data-slot="title"].room-drawer-title { white-space: normal; overflow-wrap: anywhere; }
 .progress-drawer [data-slot="description"] { flex-shrink: 0; max-width: 60%; overflow: hidden; margin: 0; font-size: 12px; white-space: nowrap; text-overflow: ellipsis; }
 .progress-drawer [data-slot="close"] { top: 6px; inset-inline-end: 6px; }
 .progress-drawer .pb-header { display: none; }
@@ -833,7 +834,7 @@ html[data-theme^="channel"] .channel-nav-preview-text p { margin-bottom: 6px; }
 /* The topic card reuses .channel-message box rules so its edges and text column match the message cards at every size. */
 .channel-topic-group { padding-top: 4px; }
 html[data-theme^="channel"] .channel-message.channel-topic-card { color: var(--ui-text); box-shadow: inset 3px 0 0 var(--channel-accent); }
-.channel-topic-heading { display: flex; align-items: center; gap: 10px; }
+.channel-topic-heading { display: flex; justify-content: space-between; align-items: center; gap: 10px; }
 .channel-topic-heading h2 { flex: 1; min-width: 0; margin: 0; color: var(--ui-text-highlighted); font-size: 17px; line-height: 26px; font-weight: 650; }
 .channel-topic-eyebrow { display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0; color: var(--channel-accent); font-size: 12px; font-weight: 600; }
 .channel-topic-section { margin-top: 10px; }
@@ -895,12 +896,12 @@ button.channel-topic-bounds:hover { color: var(--ui-text-toned); text-decoration
 .channel-message-byline > .channel-avatar { width: 28px; height: 28px; font-size: 9px; }
 .channel-message-meta { flex: 1 1 auto; min-width: 0; display: flex; flex-wrap: wrap; align-items: center; column-gap: 14px; row-gap: 2px; }
 .channel-message-author, .channel-message-provenance { display: flex; align-items: center; flex-wrap: wrap; column-gap: 8px; row-gap: 2px; }
-.channel-message-author { min-height: 23px; }
+.channel-message-author { min-height: 24px; }
 .channel-message-byline strong { font-size: 16px; font-weight: 650; color: var(--speaker-accent); }
-.channel-message-round { color: #bbc2cf; font-size: 11px; font-weight: 500; white-space: nowrap; }
-.channel-source { color: #929aa7 !important; background: transparent !important; border: 0; box-shadow: none !important; font-size: 11px !important; font-weight: 400; line-height: 15px; padding: 0 !important; }
+.channel-message-round { color: #bbc2cf; font-size: 11px; font-weight: 500; line-height: 16px; white-space: nowrap; }
+.channel-source { color: #929aa7 !important; background: transparent !important; border: 0; box-shadow: none !important; font-size: 11px !important; font-weight: 400; line-height: 16px; padding: 0 !important; }
 /* The time and message number take the source tag's line height: centred rows of unequal height put their text on different baselines. */
-.channel-message-provenance { color: #929aa7; font-size: 11px; font-weight: 400; line-height: 15px; font-variant-numeric: tabular-nums; }
+.channel-message-provenance { color: #929aa7; font-size: 11px; font-weight: 400; line-height: 16px; font-variant-numeric: tabular-nums; }
 /* Two groups (user 2026-11-21, #6820, #6823): who at the left — name, tags (host ones included) and the model and
    effort the run used; how this one went at the right — state, time, number, then the duration, always last so a
    ticking "已用" moves nothing else. Only the model ID is cut, from its start: IDs of one family differ at the end. */
@@ -918,7 +919,7 @@ button.channel-topic-bounds:hover { color: var(--ui-text-toned); text-decoration
 .channel-message-model { display: inline-flex; flex-wrap: nowrap; column-gap: 0; min-width: 0; white-space: nowrap; color: var(--ui-text-toned); }
 .channel-model-id { min-width: 0; overflow: hidden; text-overflow: ellipsis; direction: rtl; }
 .channel-model-effort { flex: none; white-space: pre; }
-.channel-message-id { font-size: 11px !important; font-weight: 400; line-height: 15px !important; color: #929aa7; padding: 0 !important; }
+.channel-message-id { font-size: 11px !important; font-weight: 400; line-height: 16px !important; color: #929aa7; padding: 0 !important; }
 .channel-message-text { margin-top: 2px; color: #d7dbe3; font-size: calc(16px * var(--card-text-scale, 1)); line-height: 26px; line-height: round(nearest, calc(1em * var(--channel-body-leading)), 1px); overflow-wrap: anywhere; }
 /* Error/warning text gets its own box so a failure never reads like an answer; same left-bar tint as .access-failure. */
 .channel-message-text.channel-failure-reason { --failure-tone: var(--ui-error); margin: 0; padding: 1px 0 1px 12px; border-left: 2px solid color-mix(in srgb, var(--failure-tone) 60%, transparent); color: #b3bdcc; font-size: calc(14px * var(--card-text-scale, 1)); line-height: var(--channel-reason-line); white-space: pre-wrap; }
@@ -1020,7 +1021,7 @@ button.channel-topic-bounds:hover { color: var(--ui-text-toned); text-decoration
 .channel-empty-orb > canvas { max-width: 100%; max-height: 100%; }
 .channel-empty h2 { color: #f1f3f7; font-size: 23px; line-height: 35px; font-weight: 650; }
 .channel-empty p { color: #a9b1c0; font-size: 14px; margin: 9px 0 22px; }
-.channel-empty h2 + .workflow-quick-start { margin-top: 22px; }
+.channel-empty.has-workflows { justify-content: flex-start; min-height: 0; }
 /* A blank room keeps to the left of the column, in line with the topic card, leaving the rest empty (user #25386);
    two thirds rather than half, so a workflow card shows more of its description (#30594). */
 .channel-empty:not(.is-moss) > * { max-width: 66%; }
@@ -1046,7 +1047,6 @@ button.channel-topic-bounds:hover { color: var(--ui-text-toned); text-decoration
   .channel-empty > .channel-empty-orb { width: 22px; height: 22px; }
   .channel-empty h2 { font-size: 18px; line-height: 27px; }
   .channel-empty p { font-size: 13px; line-height: 21px; margin: 6px 0 12px; }
-  .channel-empty h2 + .workflow-quick-start { margin-top: 12px; }
   .channel-empty:not(.is-moss) > * { max-width: none; }
 }
 .channel-files-unset { min-height: 100%; display: flex; align-items: center; justify-content: center; color: var(--ui-text-muted); font-size: 14px; }

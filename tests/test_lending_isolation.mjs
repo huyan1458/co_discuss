@@ -15,7 +15,7 @@ import { delivery_policy } from '../runner/adapters/common.mjs';
 import { ADAPTERS, cleanup_lease, close_log_worker, create_lease_limiter, deliver_task,
   open_lender_roots, resolve_launch, sweep_stale_leases } from '../runner/adapters/index.mjs';
 import { is_inside, is_unc_path, lending_child_env, resolve_lender_read_path, run_lender_read_tool } from '../runner/adapters/lending.mjs';
-import { access_policy, adapter_capabilities, ADAPTER_IDS, LAUNCH_SCENES, launch_policy } from '../runner/adapters/profiles.mjs';
+import { access_policy, adapter_capabilities, ADAPTER_IDS, LAUNCH_SCENES, launch_policy, resolve_launch as resolve_declared_launch } from '../runner/adapters/profiles.mjs';
 import { draft_check_result, event_line, network_result, silent_check_result, silent_probe, verify_lending,
   withhold_probe_reply } from '../scripts/verify_lending.mjs';
 import { verified_test_cli } from './external_harness.mjs';
@@ -456,14 +456,14 @@ test('only explicit lease choices may widen the ceiling; admission checks native
   assert.deepEqual(policy.extra_commands, ['channel send']);
   assert.deepEqual(policy.read_roots, ['/library']);
   assert.deepEqual(resolve_launch('api', launch_policy('member', { project_access: 'auto' })).missing, ['level_unsupported']);
-  const unsupported = resolve_launch('grok_cli', launch_policy('member', { ask: true }));
+  const unsupported = resolve_declared_launch({ adapter: 'deepseek_harness' }, launch_policy('member', { ask: true }));
   assert.deepEqual(unsupported.missing, ['ask_unsupported']);
   assert.ok(unsupported.reason);
   assert.throws(() => delivery_policy({ project_access: 'invalid' }, {}), { delivery_status: 'not_sent' });
 });
 
 test('room approval follows explicit capabilities and is never inherited by a restricted scene or private chat', () => {
-  const ask_adapters = new Set(['codex_cli', 'claude', 'codebuddy', 'doubao', 'trae_cli', 'antigravity_cli', 'api']);
+  const ask_adapters = new Set(['codex_cli', 'claude', 'codebuddy', 'grok_cli', 'doubao', 'trae_cli', 'antigravity_cli', 'api']);
   for (const adapter of ADAPTER_IDS) {
     const levels = ask_adapters.has(adapter) ? ['read', 'write'] : [];
     assert.deepEqual(ADAPTERS[adapter].capabilities.ask, levels);

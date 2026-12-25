@@ -341,7 +341,10 @@ async function protected_site(t, root, key, extra_env = {}, log_file) {
 test('a protected instance is reached only through a connection on which it proved its key, and an impostor gets nothing', async t => {
   const f = await fixture(t);
   const key = 'a1'.repeat(32);
-  const port = await protected_site(t, join(f.data, '..'), key);
+  // Keep the child process's directory separate so fixture's earlier t.after does not remove it before protected_site stops it.
+  const site_root = mkdtempSync(join(tmpdir(), 'codiscuss-protected-site-'));
+  const port = await protected_site(t, site_root, key);
+  t.after(() => rmSync(site_root, { recursive: true, force: true, maxRetries: 10 }));
   const accounts = read_accounts(f.data);
   writeFileSync(join(f.data, 'gateway-accounts.json'), JSON.stringify({ ...accounts, alice: { ...accounts.alice, port, protected: true } }));
   writeFileSync(join(f.data, 'gateway-instance-keys.json'), JSON.stringify({ alice: key }));

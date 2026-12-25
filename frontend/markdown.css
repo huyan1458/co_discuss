@@ -41,6 +41,10 @@ html[data-theme="channel-light"] .markdown-body {
 .markdown-body blockquote > :last-child { margin-bottom: 0; }
 .markdown-body hr { border: 0; border-top: 1px solid var(--markdown-line); margin: 21px 0; margin: round(1.3em, 1px) 0; }
 .markdown-body a { color: var(--markdown-link); text-decoration: underline; text-underline-offset: 3px; }
+.markdown-body a.room-ref { display: inline; padding: 0 4px; border-radius: 4px; color: var(--ui-primary, var(--markdown-link));
+  background: color-mix(in srgb, var(--ui-primary, var(--markdown-link)) 10%, transparent); text-decoration: none; }
+.markdown-body a.room-ref:hover, .markdown-body a.room-ref:focus-visible {
+  background: color-mix(in srgb, var(--ui-primary, var(--markdown-link)) 18%, transparent); text-decoration: underline; text-underline-offset: 3px; }
 /* Inline code paints inside the surrounding line without adding a second font's line metrics. */
 .markdown-body code { font-family: ui-monospace, Consolas, monospace; font-size: .88em; line-height: 0; background: var(--markdown-code, var(--markdown-panel)); border-radius: 4px; padding: 2px .35em; padding: round(.15em, 1px) .35em; }
 .markdown-body pre { max-width: 100%; overflow-x: auto; margin: 13px 0 16px; margin: round(.8em, 1px) 0 round(1em, 1px); padding: 14px 16px; border: 1px solid var(--markdown-line); border-radius: 6px; background: var(--markdown-panel); line-height: 26px; line-height: round(1.6em, 1px); white-space: pre; overflow-wrap: normal; }

@@ -76,6 +76,9 @@ import TopicCard from "./TopicCard.vue";
 import DiscussionEndCard from "./DiscussionEndCard.vue";
 import GoalNoticeCard from "./GoalNoticeCard.vue";
 import HandoverCard from "./HandoverCard.vue";
+import HandoverDialog from "./HandoverDialog.vue";
+import { clock as cache_clock } from "./cache-health.js";
+import { handover_room_suggested } from "./handover.js";
 import ExecutionDenials from "./ExecutionDenials.vue";
 import ExecutionNotes from "./ExecutionNotes.vue";
 import ExecutionDetails from "./ExecutionDetails.vue";
@@ -89,6 +92,8 @@ import ExperienceDocProposal from "./ExperienceDocProposal.vue";
 import WeixinFailureNotice from "./WeixinFailureNotice.vue";
 import { workflow_problem } from "./workflow-library.js";
 import RoomEmpty from "./RoomEmpty.vue";
+import DemoTopicChips from "./DemoTopicChips.vue";
+import { is_trial_mode } from "./trial-mode.js";
 import { open_private_chat } from "./private-chat.js";
 import { ENTER_SENDS } from "./enter-sends.js";
 import { speech_switches, take_speech_switches, use_read_aloud } from "./read-aloud.js";
@@ -1440,6 +1445,16 @@ const recipient_hint = computed(() => {
   if (free_host.value && free.value) return t('发给主持人 {value1} 分派；@ 成员直接交给它，或用 @全体成员、@全体依次', { value1: bridge.display_name(free_host.value.name) });
   return free_host.value ? t('发给主持人 {value1}；@ 其他成员让它们发言', { value1: bridge.display_name(free_host.value.name) }) : t('未 @ 任何成员：只作留言，不会唤醒 AI');
 });
+const handover_open = ref(false);
+const handover_dismissed_id = ref(0);
+const handover_hint = computed(() => {
+  const latest = Number(room.value?.latest_id || view.value.messages?.at(-1)?.id || 0);
+  if (latest && handover_dismissed_id.value === latest) return null;
+  return handover_room_suggested(view.value, cache_clock.value);
+});
+function dismiss_handover_hint() {
+  handover_dismissed_id.value = Number(room.value?.latest_id || view.value.messages?.at(-1)?.id || 0);
+}
 /** Project files picked after @: their @path stays in the draft, and they also show as cards and go out as a trailing line of paths (code-quoted, so they never wake a member). */
 const file_refs = ref([]);
 // Each room keeps its unsent file cards and quoted passages while another room is open, as its text is kept (app.js
@@ -1642,7 +1657,7 @@ const composer_placeholder = computed(() => {
   return relay_waits_owner.value ? t("接力在等你回答问题卡…")
     : is_group_window.value ? t("给 MOSS 发指令（默认不发群）")
       : is_bot_window.value ? t("给 {name} 发消息", { name: moss_bot_name(room.value) })
-        : is_moss.value ? t("给 MOSS 发消息") : t("发消息到 # {value1}", { value1: room.value.title });
+        : is_moss.value ? t("给 MOSS 发消息") : t("发消息，@ 可点名成员");
 });
 
 function set_media_draft(patch) {
@@ -2116,6 +2131,28 @@ const quick_start = computed(() => {
 function workflow_insertion(workflow) {
   const matching = [...project_workflows.value, ...global_workflows.value].filter((item) => item.id === workflow.id);
   return slash_insertion(workflow.id, matching.length > 1 ? workflow : undefined);
+}
+const is_demo_chip_room = computed(() => {
+  if (is_trial_mode(view)) return true;
+  return /(?:^|[\\/])coupon-ledger[\\/]?$/i.test(project_directory.value || "");
+});
+const show_demo_chips = computed(() => Boolean(
+  is_demo_chip_room.value
+  && !is_moss.value
+  && !is_group_window.value
+  && !room.value?.system_kind
+  && !view_query.value
+  && !view_source_filter.value
+  && !view.value.messages_loading
+  && !transcript_messages.value.length
+  && !free_working.value.length
+  && !view.value.sending_preview
+  && !view.value.failed_sends.length
+  && !visible_media_jobs.value.length
+));
+function fill_demo_topic(value) {
+  text.value = value;
+  nextTick(() => prompt.value?.textareaRef?.focus());
 }
 const workflow_options = computed(() => {
   if (!can_pick_workflow.value || room_workflow.value) return [];
@@ -5604,7 +5641,30 @@ function keep_toggle_place(event) {
   requestAnimationFrame(step);
 }
 
+function room_jump_origin(back_to_tab = null) {
+  const origin = peek_origin.value;
+  const filter = { query: view.value.query || "", options: view.value.query_options || null, mention: Boolean(view.value.mention_only), host: Boolean(view.value.host_only),
+    authors: [...(view.value.authors || [])], kinds: [...(view.value.card_kinds || [])] };
+  return { room_id: room.value?.id || "", title: room.value?.title || "", tail: origin ? origin.tail : follow_tail.value,
+    anchor: origin ? origin.anchor : active_message.value, back_to_tab: origin ? origin.back_to_tab : back_to_tab, filter };
+}
+
 function open_message_ref(event) {
+  const room_link = event.target.closest("a[data-room-ref]");
+  if (room_link) {
+    if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    if (view.value.share) return;
+    const target_room = room_link.dataset.roomRef;
+    const message_id = Number(room_link.dataset.roomMessage) || 0;
+    if (!target_room) return;
+    if (target_room === room.value?.id) {
+      if (message_id > 0) emit("detail", message_id);
+      return;
+    }
+    emit("open-room-message", { room_id: target_room, message_id, from: room_jump_origin() });
+    return;
+  }
   const reference = event.target.closest("[data-message-ref]");
   if (reference) emit("detail", Number(reference.dataset.messageRef));
   const file = event.target.closest("[data-project-file]");
@@ -6568,7 +6628,7 @@ function copy_message(message) { act("copy", `${view.value.room_site}/r/${room.v
       <div v-else-if="view.messages_failure && !transcript_messages.length" class="channel-empty" role="status"><p>{{ view.messages_failure }}</p><UButton :label="t('重新读取消息')" icon="i-lucide-refresh-cw" color="neutral" variant="soft" @click="act('refresh')" /></div>
       <div v-else-if="is_moss && !view_query && !view_source_filter && !view.messages_loading && !transcript_messages.length && !free_working.length && !view.sending_preview && !view.failed_sends.length" class="channel-empty is-moss"><img class="moss-avatar" :class="`is-${moss_picture.state}`" :src="moss_picture.src" :title="moss_picture.title" alt="" /><template v-if="is_private_window"><h2>{{ t("这是你给 MOSS 的私信") }}</h2><p>{{ t("你在各聊天渠道里发给 MOSS 的私信都汇到这里，它和主理人的对话、记忆互不相通；之前渠道里的私信记录留在主理人里。安装、部署和配置请到主理人。") }}</p></template><template v-else><h2>{{ t("我是 MOSS，有什么可以帮你？") }}</h2><p>{{ t("问我各房间现在怎么样、有什么等你处理；平台的安装、部署和配置也可以交给我。") }}</p></template></div>
       <RoomEmpty v-else-if="!transcript_messages.length && !free_working.length && !view.sending_preview && !view.failed_sends.length && !visible_media_jobs.length" :searching="Boolean(view_query || view_source_filter)"
-        :title="view_query || view_source_filter ? t('没有找到消息') : room.title" :detail="view_query || view_source_filter ? t('试试其他关键词，或清除筛选。') : bridge.empty_discussion_message(room)"
+        :detail="view_query || view_source_filter ? t('试试其他关键词，或清除筛选。') : bridge.empty_discussion_message(room)"
         :workflows="view_query || view_source_filter ? null : quick_start" />
       <div ref="transcript_end" aria-hidden="true" style="overflow-anchor: none" />
     </div>
@@ -6679,6 +6739,7 @@ function copy_message(message) { act("copy", `${view.value.room_site}/r/${room.v
       <!-- The queue tray stays tucked behind the box's top edge, not in the float above: detached, it read as a
            second box over the messages (user #15911). -->
       <QueuedMessages v-if="room.free?.queued_messages" :queue="room.free.queued_messages" :room-id="room.id" :member-queue="member_queue" />
+      <DemoTopicChips v-if="show_demo_chips" @pick="fill_demo_topic" />
       <div class="composer-card-anchor">
         <ComposerModeSwitch v-if="media_controls" variant="rail" class="composer-media-rail" :model-value="composer_mode" :image-status="media_mode_status('image')" :video-status="media_mode_status('video')" @update:model-value="select_composer_mode" />
         <UChatPrompt ref="prompt" v-model="text" :submit-on-enter="ENTER_SENDS" :enterkeyhint="ENTER_SENDS ? 'send' : 'enter'" :autofocus="false" :rows="1" :maxrows="EDITOR_MAX_ROWS" :placeholder="composer_placeholder" :aria-label="t('留言正文')" role="combobox" aria-autocomplete="list" aria-haspopup="listbox" :aria-expanded="!!mention_context" :aria-controls="mention_context ? 'channel-mention-list' : undefined" :aria-activedescendant="mention_context && mention_active ? `channel-mention-${mention_options.indexOf(mention_active)}` : undefined" variant="outline" color="neutral" class="channel-composer" :class="{ 'has-mentions': mention_mirror, 'is-media-mode': composer_mode !== 'text' }" :ui="{ header: 'channel-composer-header', base: 'channel-editor', footer: 'channel-composer-footer' }" @submit="send">
@@ -6776,7 +6837,17 @@ function copy_message(message) { act("copy", `${view.value.room_site}/r/${room.v
       </div>
       <!-- Two ends (#15846, #15859): left, whom this message goes to, giving way first; right, the pinned account limits,
            never cut. The keys moved to the send button's tooltip; the length shows only near the limit. -->
-      <div class="channel-composer-note"><span :title="recipient_hint || undefined">{{ recipient_hint }}</span><span v-if="near_length_limit" class="channel-draft-length is-near-limit">{{ text_length }} / {{ bridge.max_message_length }}</span><span class="channel-composer-quota"><AccountQuotas pill /></span></div>
+      <div class="channel-composer-note">
+        <span v-if="handover_hint" class="channel-handover-hint">
+          <span>{{ handover_hint.count === 1 ? t('上下文偏高且缓存已过期') : t('多数成员上下文偏高且缓存已过期') }}</span>
+          <button type="button" class="channel-handover-link" @click="handover_open = true">{{ t('任务交接') }}</button>
+          <button type="button" class="channel-handover-dismiss" :aria-label="t('关闭提示')" :title="t('关闭提示')" @click="dismiss_handover_hint"><UIcon name="i-lucide-x" /></button>
+        </span>
+        <span v-else :title="recipient_hint || undefined">{{ recipient_hint }}</span>
+        <span v-if="near_length_limit" class="channel-draft-length is-near-limit">{{ text_length }} / {{ bridge.max_message_length }}</span>
+        <span class="channel-composer-quota"><AccountQuotas pill /></span>
+      </div>
+      <HandoverDialog v-model:open="handover_open" />
     </div></div>
     <MemberTextDialog :open="Boolean(intervention)" v-model:draft="intervention_text" :title="t('介入原因（选填）')"
       :label="t('介入原因（选填）')" :max="300" :rows="3" :changed="Boolean(intervention_text.trim() && intervention_text.trim() !== intervention?.note)"
@@ -6872,4 +6943,9 @@ function copy_message(message) { act("copy", `${view.value.room_site}/r/${room.v
 .channel-working-strip .channel-stop-button { width: 24px; height: 24px; }
 .channel-working-strip .channel-stop-square { width: 8px; height: 8px; }
 @media (pointer: coarse) { .channel-working-strip .channel-stop-button { width: 28px; height: 28px; } }
+.channel-handover-hint { display: inline-flex; align-items: center; gap: 6px; min-width: 0; color: var(--ui-text-muted); }
+.channel-handover-link { flex-shrink: 0; color: var(--ui-primary); font-weight: 500; cursor: pointer; }
+.channel-handover-link:hover { text-decoration: underline; }
+.channel-handover-dismiss { display: inline-grid; place-items: center; inline-size: 16px; block-size: 16px; border-radius: 4px; color: var(--ui-text-dimmed); cursor: pointer; }
+.channel-handover-dismiss:hover { background: var(--ui-bg-elevated); color: var(--ui-text); }
 </style>

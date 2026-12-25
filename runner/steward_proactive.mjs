@@ -244,7 +244,7 @@ async function send_trigger(config, batch) {
     return result;
   }
 
-  const text = batch.events.map(event => `${event.type} ${config.site}/?room=${event.room}${event.message ? ` #${event.message}` : ''}`).join('\n');
+  const text = batch.events.map(event => `${event.type} /?room=${event.room}${event.message ? ` #${event.message}` : ''}`).join('\n');
   return api(config, '/messages', { author: '用户', text, steward_proactive: true, submission_id: `steward-proactive-${batch.id}` });
 }
 

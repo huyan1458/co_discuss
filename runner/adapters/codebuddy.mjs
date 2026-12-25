@@ -23,7 +23,7 @@ import { refusal } from './codebuddy_edit_hook.mjs';
 import { cli_delivery, turn_log_entries } from './cli.mjs';
 import { carve_protected, cli_max_run_ms, cli_timeout_reason, DENIAL_FIELD, edge_entries, json_line, log_entries, marked, MAX_DENIALS, MODEL_PATTERN, model_entry,
   newest_record, page_sessions, preview_messages, project_directory, project_protected_entries, prompt_title, query_catalog, remove_session_files,
-  same_path, TASK_SUBCOMMANDS, delivery_policy, permission_level, tree_killable } from './common.mjs';
+  directory_skills, same_path, TASK_SUBCOMMANDS, delivery_policy, permission_level, tree_killable } from './common.mjs';
 
 const SESSION_ID = /^[0-9A-Za-z][0-9A-Za-z_:-]{0,127}$/;
 const EDIT_TOOL_NAMES = ['Edit', 'MultiEdit', 'Write', 'NotebookEdit'];
@@ -651,4 +651,9 @@ export const codebuddy = {
   session: { path: (id, options) => session_path(id, options), exists: session_exists, owns: session_exists, cwd: session_cwd,
     branch, remove: remove_session, list: list_sessions, preview: preview_session, usage: session_usage, compact: compact_context, settings: session_settings },
   models: { list: models, defaults },
+  skills: (profile, options) => directory_skills(profile, {
+    ...options,
+    global: ['.codebuddy/skills', '.agents/skills'],
+    project: ['.codebuddy/skills', '.agents/skills'],
+  }),
 };

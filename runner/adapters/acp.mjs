@@ -19,7 +19,7 @@ export const ACP_CLOSE_TIMEOUT_MS = 2_000;
 const ACP_STDERR_LIMIT = 32_000;
 const ACP_SUBJECT_LIMIT = 1_000;
 const ACP_EXTENSION_PREFIX = /^_[a-z0-9_.-]+\//i;
-const ACP_SHELL_TOOLS = /^(?:bash|sh|powershell|pwsh|cmd|run_command|shell|terminal|execute)$/i;
+const ACP_SHELL_TOOLS = /^(?:bash|sh|powershell|pwsh|cmd|run_(?:terminal_)?(?:command|cmd)|shell|terminal|execute)$/i;
 const ACP_SEARCH_TOOLS = /^(?:web_?search|web_?fetch|search_web)$/i;
 const ACP_ALLOW_KINDS = new Set(['allow_once', 'allow_always', 'allow_session']);
 const ACP_REJECT_KINDS = new Set(['reject_once', 'reject_always']);
@@ -112,7 +112,7 @@ function tool_subject_text(call, is_command) {
 
 /** Classify an ACP tool record into CoDiscuss activity phase and detail kind. */
 function classify_tool(tool) {
-  const name = String(tool.name || '');
+  const name = String(tool.name || tool.title || '');
   const kind = String(tool.kind || '');
   const has_diff = Array.isArray(tool.content) && tool.content.some(item => item?.type === 'diff');
   if (kind === 'execute' || ACP_SHELL_TOOLS.test(name)) return { phase: 'command', detail_kind: 'command' };
@@ -266,6 +266,7 @@ class AcpUpdateTracker {
       ...(body ? { body } : {}),
       state: !terminal ? 'running' : status === 'completed' ? 'done' : 'failed',
     });
+    this.callbacks.on_session_update?.(update);
   }
 
   /** Track non-streaming session metadata updates. */
@@ -700,7 +701,7 @@ export class AcpClient {
       this.options.on_process?.(child);
       await this.wait_for_spawn(child);
     }
-    this.bind_stream_listeners();
+    if (!this.reader) this.bind_stream_listeners();
   }
 
   /** Wait for a newly spawned child process to emit `spawn` or fail early. */
@@ -765,6 +766,7 @@ export class AcpClient {
       mcpServers: input.mcp_servers || [],
       ...(input.additional_directories?.length ? { additionalDirectories: input.additional_directories } : {}),
       ...(kind === 'resume' ? { sessionId: input.session_id } : {}),
+      ...(input.meta && typeof input.meta === 'object' ? { _meta: input.meta } : {}),
     };
     try {
       const method = kind === 'resume' ? 'session/resume' : 'session/new';

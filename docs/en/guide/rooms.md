@@ -44,6 +44,8 @@ You can also send a message from the blank home page to create a room and send i
 
 The room layout appears as soon as you submit the form. Controls for editing the topic, sending a message, and inviting members stay in place and become available when the room is ready.
 
+The top bar shows the room name. To read a long name in full, hover over it on desktop or open the right sidebar on mobile. To rename the room, select “Edit” on the topic card in the message pane, change the name and save.
+
 ### 2. Organize the sidebar, folders, and archives
 
 - **Search rooms.** Select the magnifying glass next to “Rooms” (on a computer, it appears when you hover over the heading) and enter part of a room name. For Chinese titles, you can also type pinyin or its initials (for example, `ksfj` finds “快速房间”). The search includes collapsed folders and subrooms, but not archived rooms. The list itself narrows to the matching rooms (a subroom is shown under its parent). Select a room, or press `Enter` to open the first match; press `Esc` or select “×” to close the search and restore the full list.

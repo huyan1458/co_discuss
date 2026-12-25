@@ -124,7 +124,7 @@ test('skill catalogs use native discovery in the member directory without a mode
   assert.ok(claude.invocations[0][1].includes('{"disableAllHooks":true}'));
   assert.deepEqual(claude.invocations[0][1].slice(-2), ['--add-dir', extra]);
   assert.equal(claude.child.killed, true);
-  assert.equal((await software_skills({ adapter: 'api' })).available, false);
+  assert.equal((await software_skills({ adapter: 'grok_bot' })).available, false);
 });
 
 test('agy skill discovery reads local manifests, filters excluded skills and prefers project copies', async t => {
@@ -149,6 +149,39 @@ test('agy skill discovery reads local manifests, filters excluded skills and pre
     ['review', 'Project review across lines'], ['report', 'Shared report'], ['ssh', 'Extra SSH'],
   ]);
   assert.doesNotMatch(JSON.stringify(result), /Do not expose this body/);
+});
+
+test('directory skill discovery supports Pi, DSH and other local adapters and prefers project copies', async t => {
+  const home = mkdtempSync(join(tmpdir(), 'codiscuss-dir-skills-'));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const project = join(home, 'project'), extra = join(home, 'extra');
+  const write_skill = (directory, name, description) => {
+    mkdirSync(directory, { recursive: true });
+    writeFileSync(join(directory, 'SKILL.md'), `---\nname: ${name}\ndescription: ${description}\n---\nDo not expose this body.`);
+  };
+  const cases = [
+    ['api', '.pi/agent/skills', '.pi/skills'],
+    ['deepseek_harness', '.dsh/skills', '.agents/skills'],
+    ['codebuddy', '.codebuddy/skills', '.codebuddy/skills'],
+    ['grok_cli', '.grok/skills', '.grok/skills'],
+    ['doubao', '.doubao/skills', '.agents/skills'],
+    ['trae_cli', '.trae/skills', '.trae/skills'],
+    ['trae_app', '.trae-cn/skills', '.trae-cn/skills'],
+  ];
+  for (const [adapter, global_dir, project_dir] of cases) {
+    const adapter_home = join(home, adapter);
+    const adapter_project = join(project, adapter), adapter_extra = join(extra, adapter);
+    write_skill(join(adapter_home, global_dir, 'shared'), 'shared', `${adapter} global`);
+    write_skill(join(adapter_extra, project_dir, 'helper'), 'helper', `${adapter} extra`);
+    write_skill(join(adapter_project, project_dir, 'shared'), 'shared', `${adapter} project`);
+    const result = await software_skills({ adapter, cwd: adapter_project, extra_directories: [adapter_extra] }, { home: adapter_home });
+    assert.equal(result.available, true, adapter);
+    assert.deepEqual(result.skills, [
+      { id: 'shared', label: 'shared', description: `${adapter} project`, prompt: '/shared ' },
+      { id: 'helper', label: 'helper', description: `${adapter} extra`, prompt: '/helper ' },
+    ], adapter);
+    assert.doesNotMatch(JSON.stringify(result), /Do not expose this body/);
+  }
 });
 
 test('agy default model is run once a day, not on every room read, and read again on retry', async t => {

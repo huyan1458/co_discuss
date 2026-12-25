@@ -7,7 +7,7 @@ import { basename, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { site_fetch } from '../entry_client.mjs';
 import { t } from '../i18n.mjs';
-import { cli_max_run_ms } from './common.mjs';
+import { cli_max_run_ms, directory_skills } from './common.mjs';
 import { assert_trae_access, cleanup_trae_readonly, prepare_trae_readonly, readonly_intact,
   trae_restricted_access } from './trae_permissions.mjs';
 
@@ -657,4 +657,9 @@ async function deliver_window(config, binding, task, spawn_process, isolated) {
 
 /** Start one Windows TRAE CN window with an existing login and a fresh room turn. */
 export const trae_app = { id: 'trae_app', validate, valid_executable, restricted_access: trae_restricted_access,
-  software_availability, deliver, recover_turn, live_orphan_recovery: true };
+  software_availability, deliver, recover_turn, live_orphan_recovery: true,
+  skills: (profile, options) => directory_skills(profile, {
+    ...options,
+    global: ['.trae-cn/skills', '.trae/skills', '.agents/skills'],
+    project: ['.trae-cn/skills', '.trae/skills', '.agents/skills'],
+  }) };

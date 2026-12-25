@@ -32,26 +32,34 @@ document.documentElement.dataset.motion = MOTION_ENABLED ? "on" : "off";
 const discussion = use_discussion();
 provide("discussion", discussion);
 
-// Only a mouse resting on a notice pauses its countdown. A click or tap would otherwise focus the notice, and the toaster
-// keeps it paused while focus stays inside; a touch would pause it with nothing to resume it.
+// Keep every notice on its own independent countdown: reka-ui's ToastViewport pauses ALL notices (and skips starting
+// timers for new ones) through a shared isClosePausedRef on pointermove, focusin, and window blur, which can stay
+// stuck after pointer/focus/window transitions.
 const NOTICE_EVENTS = {
   onMousedown: (event) => event.preventDefault(),
-  onPointermove: (event) => { if (event.pointerType !== "mouse") event.stopPropagation(); },
-  "onUpdate:open": (open) => { if (!open) resume_notices(); },
+  onPointermove: (event) => event.stopPropagation(),
 };
-/** The toaster resumes on pointer leave, which never fires when the notice under the mouse closes; later notices then sat frozen. */
-function resume_notices() {
-  setTimeout(() => document.querySelector('ol[data-slot="viewport"]')?.dispatchEvent(new PointerEvent("pointerleave")));
-}
 // The close button is a bare icon; on touch screens its tap area is widened without moving it.
 const NOTICE_UI = { close: "pointer-coarse:p-2.5 pointer-coarse:-m-2.5" };
 
-// The toaster also pauses every notice while the browser window is unfocused (another app in front, or focus inside a
-// frame) and resumes only on window focus, so notices sat frozen until hovered. Only the window's own blur is stopped,
-// before the toaster's listener; element blurs passing through capture are untouched.
+// Stop ToastViewport's pause listeners (window blur, focusin inside the viewport, and pointermove directly on the
+// viewport gaps) before they run, without blocking focus, tab navigation, or swipe-to-dismiss on individual notices.
+const VIEWPORT_SELECTOR = 'ol[data-slot="viewport"]';
 const keep_notices_running = (event) => { if (event.target === window) event.stopImmediatePropagation(); };
+const keep_notices_running_on_focus = (event) => {
+  if (event.target instanceof Element && event.target.closest(VIEWPORT_SELECTOR)) event.stopPropagation();
+};
+const keep_notices_running_on_viewport_move = (event) => {
+  if (event.target instanceof Element && event.target.matches(VIEWPORT_SELECTOR)) event.stopPropagation();
+};
 window.addEventListener("blur", keep_notices_running, true);
-onBeforeUnmount(() => window.removeEventListener("blur", keep_notices_running, true));
+document.addEventListener("focusin", keep_notices_running_on_focus, true);
+document.addEventListener("pointermove", keep_notices_running_on_viewport_move, true);
+onBeforeUnmount(() => {
+  window.removeEventListener("blur", keep_notices_running, true);
+  document.removeEventListener("focusin", keep_notices_running_on_focus, true);
+  document.removeEventListener("pointermove", keep_notices_running_on_viewport_move, true);
+});
 
 // Phones show notices at the top, just below the room tabs (消息、私聊、执行…) so they cover neither those tabs nor the
 // composer at the bottom (2026-11-21 user request). channel.css places the viewport at --notice-top.
@@ -123,7 +131,6 @@ function show_undo({ detail }) {
       { label: t("撤销"), color: "neutral", variant: "solid", size: "xs", onClick: () => settle_undo(detail.id, false) },
     ], "onUpdate:open": (open) => {
       if (open) return;
-      resume_notices();
       if (undo_toasts.get(detail.id) === toast_id) undo_toasts.delete(detail.id);
       // An action button closes the toast before its own click handler runs, so "撤销" must get its say first.
       setTimeout(() => { if (undo_settles.get(detail.id) === detail.settle) settle_undo(detail.id, true); });

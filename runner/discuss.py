@@ -2181,7 +2181,7 @@ def project_result(value, plan, site):
             if isinstance(result.get("free"), dict):
                 result["free"] = overview_free(result["free"])
             result["guidance"] = GUIDANCE.get(value["phase"], "按本次主持或专家职责，结合最新阶段、安排和必要原文决定下一步。")
-            result["url"] = f"{site}/r/{value['id']}"
+            result["url"] = f"/?room={value['id']}"
         return result
     if plan.view == "execution_status":
         return execution_status(value)

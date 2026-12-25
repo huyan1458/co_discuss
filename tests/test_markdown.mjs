@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import vm from "node:vm";
-import { collapse_visual_fences, render_markdown } from "../frontend/markdown.mjs";
+import { collapse_visual_fences, format_room_link, parse_room_link, render_markdown } from "../frontend/markdown.mjs";
 
 test("renders headings, emphasis, nested lists, quotes, tables, and line breaks", () => {
   const html = render_markdown("### 事实与假设\n\n**已知事实**与*假设*\n第二行\n\n- 第一项\n  - 子项\n\n1. 复核\n2. 收束\n\n> 引用原话\n\n| 项目 | 结果 |\n| --- | --- |\n| 检索 | 通过 |\n\n---");
@@ -193,4 +193,28 @@ test("collapsing visual fences keeps the prose and ordinary code", () => {
   const collapsed = collapse_visual_fences(["前文", "```visual", "<p>页面</p>", "```", code, "后文"].join("\n"), "交互式可视化");
   assert.ok(collapsed.includes("交互式可视化") && !collapsed.includes("<p>页面</p>"));
   assert.ok(collapsed.includes(code) && collapsed.startsWith("前文") && collapsed.endsWith("后文"));
+});
+
+test("parse_room_link normalizes relative and loopback room links and rejects external URLs", () => {
+  assert.deepEqual(parse_room_link("/?room=1f681d078acd"), { room_id: "1f681d078acd", message_id: 0 });
+  assert.deepEqual(parse_room_link("/?room=1f681d078acd&message=40592"), { room_id: "1f681d078acd", message_id: 40592 });
+  assert.deepEqual(parse_room_link("http://127.0.0.1:8765/?room=1f681d078acd"), { room_id: "1f681d078acd", message_id: 0 });
+  assert.deepEqual(parse_room_link("http://localhost:8765/r/1f681d078acd/messages/40592"), { room_id: "1f681d078acd", message_id: 40592 });
+  assert.deepEqual(parse_room_link("/r/1f681d078acd#40592"), { room_id: "1f681d078acd", message_id: 40592 });
+  assert.equal(format_room_link({ room_id: "1f681d078acd", message_id: 40592 }), "/?room=1f681d078acd&message=40592");
+  assert.equal(parse_room_link("https://example.com/?room=1f681d078acd"), null);
+  assert.equal(parse_room_link("//127.0.0.1:8765/?room=1f681d078acd"), null);
+  assert.equal(parse_room_link("/?room=bad/id"), null);
+});
+
+test("room links render as in-app normalized references without nesting message buttons", () => {
+  const html = render_markdown(
+    "[AI 热点快讯 #40592](http://127.0.0.1:8765/?room=1f681d078acd) [外链](https://example.com/?room=1f681d078acd) [消息](/r/1f681d078acd/messages/40592)",
+    [],
+    { message_refs: true }
+  );
+  assert.match(html, /<a href="\/\?room=1f681d078acd" class="room-ref" data-room-ref="1f681d078acd">AI 热点快讯 #40592<\/a>/);
+  assert.match(html, /<a href="\/\?room=1f681d078acd&amp;message=40592" class="room-ref" data-room-ref="1f681d078acd" data-room-message="40592">消息<\/a>/);
+  assert.match(html, /<a href="https:\/\/example\.com\/\?room=1f681d078acd" target="_blank" rel="noopener noreferrer">外链<\/a>/);
+  assert.doesNotMatch(html, /data-message-ref="40592"|127\.0\.0\.1:8765/);
 });

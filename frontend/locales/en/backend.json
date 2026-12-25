@@ -231,6 +231,7 @@
   "MOSS 只能给项目房间的主持人留言，不能打断执行": "MOSS can message project room hosts but cannot interrupt their runs.",
   "目标房间没有在场的主持人": "The target room has no host present.",
   "MOSS 职责或屏蔽记录参数无效": "Invalid MOSS duty or mute settings",
+  "阅读记录参数无效": "Invalid reading log parameters",
   "目标房间已在传话来源链上": "The destination already occurs in the relay chain",
   "窗口传话须通过主持人传话接口": "Use the host relay endpoint to send a window instruction",
   "向主理人转交须等待回复": "A handoff to the steward must request a reply",
