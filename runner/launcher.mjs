@@ -289,10 +289,14 @@ static class TrayMenu {
   static Form anchor;
 
   public static void Show(ContextMenuStrip strip, Point at) {
-    if (anchor == null) {
+    // Alt+F4 while the invisible anchor holds focus can close and dispose it; guard against closing and rebuild if gone.
+    if (anchor == null || anchor.IsDisposed) {
       anchor = new Form();
       anchor.ShowInTaskbar = false; anchor.FormBorderStyle = FormBorderStyle.None; anchor.StartPosition = FormStartPosition.Manual;
       anchor.Location = new Point(-32000, -32000); anchor.Size = new Size(1, 1); anchor.Opacity = 0;
+      anchor.FormClosing += delegate (object source, FormClosingEventArgs e) { if (e.CloseReason == CloseReason.UserClosing) e.Cancel = true; };
+      anchor.Show();
+    } else if (!anchor.Visible) {
       anchor.Show();
     }
     // A menu closes on an outside click only when this program is in the foreground.

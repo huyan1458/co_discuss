@@ -1322,6 +1322,8 @@ test('the launcher icon file lists each size and the launcher source quotes path
   assert.equal(ico.subarray(38).toString(), 'aaaabb');
   const source = launcher_source({ node: 'C:\node.exe', local_script: 'C:\a "b"\local.mjs', panel_script: '', home: 'C:\h' });
   assert.match(source, /@"C:\a ""b""\local\.mjs"/);
+  assert.match(source, /if \(anchor == null \|\| anchor\.IsDisposed\)/);
+  assert.match(source, /e\.CloseReason == CloseReason\.UserClosing\) e\.Cancel = true/);
 });
 
 test('failures a hosted instance records reach the owner once each, and wait while the notice cannot be sent', async () => {

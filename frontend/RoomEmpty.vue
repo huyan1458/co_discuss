@@ -30,7 +30,7 @@ onBeforeUnmount(clear_slow_timer);
     </template>
     <p v-if="detail">{{ detail }}</p>
     <WorkflowQuickStart v-if="workflows" :items="workflows.items" :loading="workflows.loading" :disabled="creating" />
-    <LoadingOrb v-if="creating" state="working" :size="64" class="channel-empty-orb" aria-hidden="true" />
-    <p v-if="slow_creating" class="channel-empty-slow" role="status">{{ t("正在连接电脑，请稍候…") }}</p>
+    <LoadingOrb v-if="creating" state="working" :size="20" inline :label="slow_creating ? t('正在连接电脑，请稍候…') : ''"
+      class="channel-empty-orb" />
   </div>
 </template>

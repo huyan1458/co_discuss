@@ -18,7 +18,7 @@ import { gunzipSync } from 'node:zlib';
 import worker, { ORDER_LINK_CSP, RELAY_PROTOCOL_VERSION, SHELL_VERSION } from '../backend/worker.mjs';
 import { build_pages } from '../scripts/build_pages.mjs';
 import { build_web_manifest, OFFICIAL_WEB_PUBLIC_JWK, resolve_public_jwk, sign_manifest, verify_manifest } from '../scripts/build_web_manifest.mjs';
-import { create_tab_asset_session, create_verified_lazy_loader, gunzip_bytes, parse_scanned_text, pull_chunked_relay_asset, rewrite_root_for_shadow_host, stamp_worker_script_url, verify_manifest_signature } from '../frontend/shell/boot.js';
+import { CONNECTING_MIN_VISIBLE_MS, CONNECTING_REVEAL_DELAY_MS, create_connecting_display, create_tab_asset_session, create_verified_lazy_loader, gunzip_bytes, parse_scanned_text, pull_chunked_relay_asset, rewrite_root_for_shadow_host, stamp_worker_script_url, verify_manifest_signature } from '../frontend/shell/boot.js';
 import { create_sw_runtime, verify_manifest_sw } from '../frontend/shell/sw.js';
 import { create_web_asset_store } from '../runner/web_assets.mjs';
 import { check_entry_protocol } from '../runner/admin_panel.mjs';
@@ -992,4 +992,110 @@ test('rewrite_root_for_shadow_host keeps dark mode and logo selectors valid insi
     ].join('\n'),
   );
   assert.ok(!out.includes(':host['), 'must never emit invalid :host[...] syntax');
+});
+
+test('create_connecting_display skips flash on fast cache hits and holds at least 1s once shown', async () => {
+  const make_clock = () => {
+    let time = 0;
+    let next_id = 1;
+    const timers = new Map();
+    const set_timer = (fn, ms) => {
+      const id = next_id++;
+      timers.set(id, { fn, at: time + ms });
+      return id;
+    };
+    const clear_timer = (id) => {
+      timers.delete(id);
+    };
+    const advance = (ms) => {
+      time += ms;
+      for (const [id, item] of [...timers.entries()]) {
+        if (item.at <= time) {
+          timers.delete(id);
+          item.fn();
+        }
+      }
+    };
+    return { now: () => time, set_timer, clear_timer, advance, pending: () => timers.size };
+  };
+
+  assert.equal(CONNECTING_REVEAL_DELAY_MS, 180);
+  assert.equal(CONNECTING_MIN_VISIBLE_MS, 1000);
+
+  // 1. Cache hit before reveal delay: never shown, no extra wait.
+  {
+    const clock = make_clock();
+    let revealed = 0;
+    const ctrl = create_connecting_display({
+      on_reveal: () => { revealed += 1; },
+      now: clock.now,
+      set_timer: clock.set_timer,
+      clear_timer: clock.clear_timer,
+    });
+    ctrl.schedule();
+    clock.advance(100);
+    assert.equal(revealed, 0);
+    assert.equal(ctrl.remaining_ms(), 0);
+    await ctrl.wait_before_mount();
+    assert.equal(revealed, 0);
+    assert.equal(clock.pending(), 0);
+    clock.advance(500);
+    assert.equal(revealed, 0);
+  }
+
+  // 2. Shown after delay: holds until 1000ms total visible time.
+  {
+    const clock = make_clock();
+    let revealed = 0;
+    const ctrl = create_connecting_display({
+      on_reveal: () => { revealed += 1; },
+      now: clock.now,
+      set_timer: clock.set_timer,
+      clear_timer: clock.clear_timer,
+    });
+    ctrl.schedule();
+    clock.advance(180);
+    assert.equal(revealed, 1);
+    clock.advance(220);
+    assert.equal(ctrl.remaining_ms(), 780);
+    let mounted = false;
+    const wait_p = ctrl.wait_before_mount().then(() => { mounted = true; });
+    clock.advance(779);
+    await Promise.resolve();
+    assert.equal(mounted, false);
+    clock.advance(1);
+    await wait_p;
+    assert.equal(mounted, true);
+  }
+
+  // 3. Shown for >= 1000ms already: mounts immediately without extra wait.
+  {
+    const clock = make_clock();
+    const ctrl = create_connecting_display({
+      now: clock.now,
+      set_timer: clock.set_timer,
+      clear_timer: clock.clear_timer,
+    });
+    ctrl.schedule();
+    clock.advance(180);
+    clock.advance(1320);
+    assert.equal(ctrl.remaining_ms(), 0);
+    await ctrl.wait_before_mount();
+    assert.equal(clock.pending(), 0);
+  }
+
+  // 4. Already visible from an older entry HTML: still holds for at least 1000ms.
+  {
+    const clock = make_clock();
+    const ctrl = create_connecting_display({
+      already_visible: true,
+      now: clock.now,
+      set_timer: clock.set_timer,
+      clear_timer: clock.clear_timer,
+    });
+    clock.advance(300);
+    assert.equal(ctrl.remaining_ms(), 700);
+    ctrl.cancel();
+    assert.equal(ctrl.remaining_ms(), 700);
+  }
 });

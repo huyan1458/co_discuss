@@ -755,6 +755,73 @@ function strip_query(url_attr) {
 }
 
 const SHELL_OVERLAY_TIMEOUT_MS = 12000;
+export const CONNECTING_REVEAL_DELAY_MS = 180;
+export const CONNECTING_MIN_VISIBLE_MS = 1000;
+
+/**
+ * Delay showing the "Connecting..." shell screen so cache-hit fast paths never flash it,
+ * and once shown (or already visible from an older entry HTML), hold it for at least `min_visible_ms`.
+ */
+export function create_connecting_display({
+  delay_ms = CONNECTING_REVEAL_DELAY_MS,
+  min_visible_ms = CONNECTING_MIN_VISIBLE_MS,
+  already_visible = false,
+  on_reveal = () => {},
+  now = () => Date.now(),
+  set_timer = setTimeout,
+  clear_timer = clearTimeout,
+} = {}) {
+  let shown_at = already_visible ? now() : null;
+  let timer = 0;
+  let cancelled = false;
+
+  const cancel = () => {
+    cancelled = true;
+    if (timer) {
+      clear_timer(timer);
+      timer = 0;
+    }
+  };
+
+  const reveal_now = () => {
+    if (cancelled || shown_at !== null) return;
+    if (timer) {
+      clear_timer(timer);
+      timer = 0;
+    }
+    shown_at = now();
+    on_reveal();
+  };
+
+  const schedule = () => {
+    if (cancelled || shown_at !== null || timer) return;
+    if (delay_ms <= 0) {
+      reveal_now();
+      return;
+    }
+    timer = set_timer(() => {
+      timer = 0;
+      if (cancelled || shown_at !== null) return;
+      shown_at = now();
+      on_reveal();
+    }, delay_ms);
+  };
+
+  const remaining_ms = () => {
+    if (shown_at === null) return 0;
+    return Math.max(0, min_visible_ms - (now() - shown_at));
+  };
+
+  const wait_before_mount = async () => {
+    cancel();
+    const wait_ms = remaining_ms();
+    if (wait_ms > 0) {
+      await new Promise((resolve) => set_timer(resolve, wait_ms));
+    }
+  };
+
+  return { schedule, cancel, reveal_now, remaining_ms, wait_before_mount, is_visible: () => shown_at !== null };
+}
 
 /**
  * Rewrite `:root` selectors for Shadow DOM host usage so compound selectors like
@@ -775,6 +842,7 @@ export function rewrite_root_for_shadow_host(css) {
  * @returns {HTMLElement|null}
  */
 function preserve_shell_overlay() {
+  if (document.documentElement.classList.contains("shell-booting")) return null;
   const entry = document.querySelector("main.entry");
   if (!entry || !document.getElementById("shell-progress")) return null;
   const fill = document.getElementById("shell-progress-fill");
@@ -1487,6 +1555,12 @@ async function boot_browser() {
     return;
   }
 
+  const connecting_display = create_connecting_display({
+    already_visible: !document.documentElement.classList.contains("shell-booting"),
+    on_reveal: () => reveal_shell_chrome(),
+  });
+  connecting_display.schedule();
+
   const set_progress = (pct, detail) => {
     const fill = document.getElementById("shell-progress-fill");
     const sub = document.getElementById("shell-detail");
@@ -1497,6 +1571,7 @@ async function boot_browser() {
   const scanned = parse_scanned_hash();
   const paired = get_paired_record();
   if (scanned) {
+    connecting_display.cancel();
     render_pairing_screen(root, scanned, () => boot_browser());
     return;
   }
@@ -1540,6 +1615,7 @@ async function boot_browser() {
           same_origin_fetch: (url) => native_fetch(url, { cache: "no-store" }),
           relay_call: lazy_relay,
         });
+        await connecting_display.wait_before_mount();
         await mount_verified_session({ manifest: cached_manifest, verified: cached_verified, sw, session, native_fetch, loaded_core });
         void revalidate_cached_manifest_in_background({ paired, cached_hash: cached_verified.hash, cache_store, native_fetch });
         return;
@@ -1551,6 +1627,7 @@ async function boot_browser() {
 
   const admin = await fetch("/api/admin").then((r) => r.json()).catch(() => null);
   if (admin && !admin.registered) {
+    connecting_display.cancel();
     render_offline_or_error(
       root,
       tr("入口上还没有绑定电脑"),
@@ -1561,6 +1638,7 @@ async function boot_browser() {
   }
 
   if (!paired?.machine_id) {
+    connecting_display.cancel();
     render_pairing_screen(root, null, () => boot_browser());
     return;
   }
@@ -1570,11 +1648,13 @@ async function boot_browser() {
   // Verify the paired computer's public key fingerprint against the entry before sending any relay call.
   const key_res = await fetch(`/api/guest/${encodeURIComponent(paired.machine_id)}/key`).catch(() => null);
   if (!key_res || key_res.status === 404) {
+    connecting_display.cancel();
     render_pairing_screen(root, null, () => boot_browser());
     return;
   }
   const machine = await key_res.json().catch(() => null);
   if (!machine?.public_key || !machine?.sign_key) {
+    connecting_display.cancel();
     render_offline_or_error(root, tr("这台电脑当前不在线"), tr("请确认电脑已开机运行共议服务，且已绑定到当前网址，随后点“重新连接”。"), {
       on_retry: () => boot_browser(),
       allow_unpair: true,
@@ -1582,6 +1662,7 @@ async function boot_browser() {
     return;
   }
   if (paired.fingerprint && (await machine_fingerprint(machine)) !== paired.fingerprint) {
+    connecting_display.cancel();
     localStorage.removeItem(PAIRED_KEY);
     render_offline_or_error(
       root,
@@ -1598,6 +1679,7 @@ async function boot_browser() {
   try {
     manifest_resp = await relay_call("web-manifest", {});
   } catch (err) {
+    connecting_display.cancel();
     if (err.status === 401 || err.need === "pairing") {
       localStorage.removeItem(PAIRED_KEY);
       render_pairing_screen(root, null, () => boot_browser());
@@ -1619,6 +1701,7 @@ async function boot_browser() {
 
   const manifest = manifest_resp?.manifest;
   if (Number(manifest?.min_shell_version) > SHELL_VERSION) {
+    connecting_display.cancel();
     render_offline_or_error(root, "CoDiscuss", tr("入口引导壳版本过旧，请按部署文档更新入口容器。"), {
       on_retry: () => boot_browser(),
       allow_builtin: true,
@@ -1628,6 +1711,7 @@ async function boot_browser() {
 
   const verified = await verify_manifest_signature(manifest, OFFICIAL_WEB_PUBLIC_JWK);
   if (!verified.ok) {
+    connecting_display.cancel();
     render_offline_or_error(root, "CoDiscuss", tr("网页签名校验未通过，已拒绝执行以保护设备密钥。"), {
       on_retry: () => boot_browser(),
     });
@@ -1658,12 +1742,14 @@ async function boot_browser() {
       }),
     );
   } catch (err) {
+    connecting_display.cancel();
     render_offline_or_error(root, "CoDiscuss", err.message || "Failed to load web bundle", {
       on_retry: () => boot_browser(),
     });
     return;
   }
 
+  await connecting_display.wait_before_mount();
   await mount_verified_session({ manifest, verified, sw, session, native_fetch, loaded_core });
 }
 
