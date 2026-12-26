@@ -2,6 +2,10 @@
 
 This changelog records major changes by npm package version. Entries before 0.5.0 cover selected milestones. The Chinese edition is available in `CHANGELOG.zh-CN.md`. The version number at the top left of the website links to the changelog.
 
+## 0.7.22 (2026-12-26 13:39)
+
+- Fixed: Stopping the local service now waits for stopping member processes to exit, avoiding leftover background processes on Windows.
+
 ## 0.7.21 (2026-12-26 13:26)
 
 - Changed: Fast cache hits no longer flash the connecting screen, and once shown it stays visible briefly to avoid flickering.
