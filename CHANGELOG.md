@@ -2,6 +2,12 @@
 
 This changelog records major changes by npm package version. Entries before 0.5.0 cover selected milestones. The Chinese edition is available in `CHANGELOG.zh-CN.md`. The version number at the top left of the website links to the changelog.
 
+## 0.7.21 (2026-12-26 13:26)
+
+- Changed: Fast cache hits no longer flash the connecting screen, and once shown it stays visible briefly to avoid flickering.
+- Changed: The room creation indicator now uses a compact inline spinner.
+- Fixed: The Windows tray menu now recovers if its hidden anchor window is accidentally closed with Alt+F4.
+
 ## 0.7.20 (2026-12-25 20:03)
 
 - Changed: Increased the composer auto-grow cap from 6 rows to 12 rows in rooms and the welcome view for easier long-form editing.
