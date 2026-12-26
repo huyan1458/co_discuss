@@ -14,7 +14,7 @@ import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { adapter_profile, host_model_rules, managed_project_access, no_desktop, project_access_rank, quota_account } from './adapters/profiles.mjs';
 import { admit_software } from './software_gate.mjs';
-import { account_quota, adapter_of, member_platform, PLATFORM_NICKNAMES, platform_label, BRANCHABLE_ADAPTERS, launch_policy, resolve_launch, branch_session, capabilities_of, chosen_settings, cleanup_room, deliver_task, delivery_model_identity, project_skill_directories, delivery_receipt, preflight_stoppable, readonly_artifact_directories, reads_quota, recover_turn, session_exists, observe_session, software_defaults_stamp, stored_delivery, takes_images } from './adapters/index.mjs';
+import { account_quota, adapter_of, await_process_exit, member_platform, PLATFORM_NICKNAMES, platform_label, BRANCHABLE_ADAPTERS, launch_policy, resolve_launch, branch_session, capabilities_of, chosen_settings, cleanup_room, deliver_task, delivery_model_identity, project_skill_directories, delivery_receipt, preflight_stoppable, readonly_artifact_directories, reads_quota, recover_turn, session_exists, observe_session, software_defaults_stamp, stored_delivery, takes_images } from './adapters/index.mjs';
 import { acquire_lock, api as raw_api, overlapping_directories, read_rule, room_draft_key } from './discussion_runner.mjs';
 import { SegmentLog } from './execution_progress.mjs';
 import { account_fully_disabled, launch_settings, software_is_disabled } from './launch_settings.mjs';
@@ -5392,14 +5392,20 @@ export class FreeRoomRunner {
   /**
    * Stop every process this runner created, except a handle whose stop only the owner asks for (`stop_on_shutdown:
    * false`, e.g. a stop that changes the user's App): that turn runs on in the software and is not reported.
+   * Waits (bounded) for stoppable children and any in-flight Windows `taskkill /T` to exit before returning.
    */
-  stop_children() {
+  stop_children({ wait_ms = 8000 } = {}) {
     this.stopping = true;
     for (const id of this.execution_leases.keys()) this.clear_execution_lease(id);
     for (const attempt of this.preparations.values()) {
       attempt.abort(Object.assign(new Error('Runner stopping'), { prepare_cancelled: true }));
     }
-    for (const child of this.children) if (child.stop_on_shutdown !== false) this.request_stop(child);
-    return Promise.all([...this.snapshots.keys()].map(id => this.drop_workspace(id)));
+    const stoppable = [...this.children].filter(child => child.stop_on_shutdown !== false);
+    for (const child of stoppable) this.request_stop(child);
+    const exits = stoppable.map(child => await_process_exit(child, wait_ms).then(exited => {
+      if (!exited) this.log(`停止服务后子进程仍未退出（pid=${child.pid ?? 'unknown'}）`);
+      return exited;
+    }));
+    return Promise.all([...[...this.snapshots.keys()].map(id => this.drop_workspace(id)), ...exits]);
   }
 }

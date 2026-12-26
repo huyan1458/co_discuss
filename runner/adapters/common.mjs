@@ -569,10 +569,12 @@ export function launch_directory(config, task) {
 /** Read optional native settings; malformed settings must not silently disable a permission check. */
 export function read_json(path) { return existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : {}; }
 
+const pending_tree_kills = new WeakMap();
+
 /**
  * Windows leaves a killed process's descendants running, so a stopped Claude turn kept its tool commands working.
  * End the whole tree there; elsewhere, or when taskkill cannot run or fails, use the plain kill. taskkill runs without
- * being waited for: a service stopping many rooms would otherwise block on each tree in turn and miss its stop deadline.
+ * blocking the caller; `await_process_exit` waits for both the killer and the child when shutdown must be confirmed.
  */
 export function kill_process_tree(child, plain_kill, platform = process.platform, run = spawn) {
   if (child.pid === process.pid) return false;
@@ -582,12 +584,46 @@ export function kill_process_tree(child, plain_kill, platform = process.platform
     const fallback = () => { if (alive()) plain_kill(); };
     try {
       const killer = run('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' });
-      killer.once('error', fallback);
-      killer.once('exit', code => { if (code !== 0) fallback(); });
+      const done = new Promise(resolve => {
+        let settled = false;
+        const finish = () => { if (!settled) { settled = true; resolve(); } };
+        killer.once('error', () => { fallback(); finish(); });
+        killer.once('exit', code => { if (code !== 0) fallback(); finish(); });
+      });
+      pending_tree_kills.set(child, done);
       return true;
     } catch { /* Fall through to the plain kill. */ }
   }
   return plain_kill();
+}
+
+/**
+ * Wait until a runner-spawned child and any in-flight `taskkill /T` finish, up to `timeout_ms`.
+ * Uses an unref'd timer so callers that do not await shutdown never keep Node alive.
+ */
+export async function await_process_exit(child, timeout_ms = 8000) {
+  const alive = () => child.exitCode == null && child.signalCode == null;
+  const tree_kill = pending_tree_kills.get(child);
+  if (!alive() && !tree_kill) return true;
+  if (typeof child.once !== 'function' && !tree_kill) return true;
+  const waits = [];
+  if (tree_kill) waits.push(tree_kill);
+  if (alive() && typeof child.once === 'function') {
+    waits.push(new Promise(resolve => {
+      let settled = false;
+      const done = () => { if (!settled) { settled = true; resolve(); } };
+      child.once('exit', done);
+      child.once('close', done);
+    }));
+  }
+  let timer;
+  const timed_out = new Promise(resolve => {
+    timer = setTimeout(() => resolve(true), timeout_ms);
+    timer.unref?.();
+  });
+  const stopped_in_time = await Promise.race([Promise.all(waits).then(() => true), timed_out.then(() => false)]);
+  clearTimeout(timer);
+  return stopped_in_time && !alive();
 }
 
 /** Make a delivered process's kill end its whole tree on Windows, so a stopped turn leaves no tool commands running. */

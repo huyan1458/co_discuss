@@ -93,14 +93,14 @@ import { deepseek_harness } from './deepseek_harness.mjs';
 import { doubao } from './doubao.mjs';
 import { trae_app } from './trae_app.mjs';
 import { trae_cli } from './trae_cli.mjs';
-import { delivery_policy, execution_marker, MODEL_PATTERN, not_sent, project_skill_directories } from './common.mjs';
+import { await_process_exit, delivery_policy, execution_marker, MODEL_PATTERN, not_sent, project_skill_directories } from './common.mjs';
 import { adapter_capabilities, adapter_profile, ADAPTER_IDS, launch_policy, quota_account,
   resolve_launch as resolve_declared_launch, takes_images as profile_takes_images, uses_configured_model } from './profiles.mjs';
 import { cleanup_lease as cleanup_lease_impl, create_lease_limiter, lending_child_env, open_lender_roots, sweep_stale_leases as sweep_stale_leases_impl } from './lending.mjs';
 import { vision_profile } from './api_pi.mjs';
 
 export { close_log_worker } from './log_worker.mjs';
-export { execution_marker, project_skill_directories };
+export { await_process_exit, execution_marker, project_skill_directories };
 export { adapter_capabilities as capabilities_of, launch_policy };
 export { create_lease_limiter, open_lender_roots };
 export { member_default_label, member_platform, PLATFORM_NICKNAMES, platform_label } from './profiles.mjs';

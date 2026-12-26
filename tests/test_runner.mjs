@@ -230,7 +230,7 @@ import { adopted_fork, claude_api_error, claude_api_retry, claude_auth_plan, cla
 import { codex_profile as codex_permissions } from './permission_fixtures.mjs';
 import { session_settings as codex_session_settings, codex_cli, codex_developer_instructions, codex_sandbox_missing, codex_sandbox_refusal } from '../runner/adapters/codex_cli.mjs';
 import { agy_rule, prepare_agy_project, remove_agy_projects, sweep_legacy_agy_projects } from '../runner/adapters/antigravity_cli.mjs';
-import { kill_process_tree, run_program, shell_written_paths, TASK_SUBCOMMANDS, task_extra_commands, watch_events } from '../runner/adapters/common.mjs';
+import { await_process_exit, kill_process_tree, run_program, shell_written_paths, TASK_SUBCOMMANDS, task_extra_commands, watch_events } from '../runner/adapters/common.mjs';
 import { cli_delivery } from '../runner/adapters/cli.mjs';
 import { create_trae_app_bridge, deliver_trae_readonly_probe, trae_app_receipt, trae_window_stage } from '../runner/adapters/trae_app.mjs';
 
@@ -6483,6 +6483,25 @@ test('a stopped process tree is ended with taskkill on Windows and falls back to
   const posix = attempt(running(), 'linux', 0);
   assert.equal(posix.calls.length, 0);
   assert.equal(posix.plain, 1);
+});
+
+test('await_process_exit waits for both taskkill and child exit, and reports false on timeout', async () => {
+  const killer = new EventEmitter();
+  const child = Object.assign(new EventEmitter(), { pid: 5252, exitCode: null, signalCode: null });
+  kill_process_tree(child, () => true, 'win32', () => killer);
+  let resolved = false;
+  const waiting = await_process_exit(child, 500).then(ok => { resolved = true; return ok; });
+  await Promise.resolve();
+  assert.equal(resolved, false);
+  child.exitCode = 0;
+  child.emit('exit', 0);
+  await Promise.resolve();
+  assert.equal(resolved, false);
+  killer.emit('exit', 0);
+  assert.equal(await waiting, true);
+
+  const stuck = Object.assign(new EventEmitter(), { pid: 6262, exitCode: null, signalCode: null });
+  assert.equal(await await_process_exit(stuck, 30), false);
 });
 
 test('a failed Codex permission probe settles without child close', { timeout: 2_000 }, async t => {
