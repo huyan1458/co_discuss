@@ -198,7 +198,7 @@ const WINDOWS_REVEAL_FILE = [
   '      }',
   '    } catch { continue }',
   '  }',
-  '  if ($matched -and $attempt -ge 2) { exit 2 }',
+  '  if ($matched -and $attempt -ge 2) { exit 0 }',
   '  Start-Sleep -Milliseconds 150',
   '}',
   'exit 2',

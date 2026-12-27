@@ -1040,6 +1040,7 @@ test('open local files checks paths and file types before spawning the desktop l
     assert.equal(parsed.status, 0, parsed.stderr);
   }
   assert.ok(!calls[1][1].join(' ').includes(target));
+  assert.ok(calls[1][1].at(-1).includes('if ($matched -and $attempt -ge 2) { exit 0 }'));
   assert.equal(calls[1][2].env.CODISCUSS_OPEN_PATH, target);
   await run({ action: 'reveal', path: 'run.CmD' }, 'darwin');
   assert.deepEqual(calls[2].slice(0, 2), ['open', ['-R', realpathSync(join(project, 'run.CmD'))]]);

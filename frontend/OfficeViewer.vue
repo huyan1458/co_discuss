@@ -235,13 +235,17 @@ function observe_pdf(host) {
   resize_observer.observe(host);
 }
 
+const import_asset = (path) => (window.__CODISCUSS_IMPORT_ASSET__ ? window.__CODISCUSS_IMPORT_ASSET__(path) : import(/* @vite-ignore */ path));
+
 /** Mount PDF.js's official PDFViewer with native text selection, link handling, lazy rendering, and crisp HiDPI zoom. */
 async function show_pdf(module, data, run) {
-  module.GlobalWorkerOptions.workerSrc = "/pdfjs/pdf.worker.min.mjs";
+  module.GlobalWorkerOptions.workerSrc = window.__CODISCUSS_RESOLVE_ASSET_URL__
+    ? await window.__CODISCUSS_RESOLVE_ASSET_URL__("/pdfjs/pdf.worker.min.mjs")
+    : "/pdfjs/pdf.worker.min.mjs";
   globalThis.pdfjsLib = module;
   const [, viewer_module] = await Promise.all([
     ensure_pdf_viewer_css(),
-    import(/* @vite-ignore */ PDF_VIEWER_MODULE),
+    import_asset(PDF_VIEWER_MODULE),
   ]);
   if (run !== version) return;
   pdf_task = module.getDocument({ ...(props.range ? pdf_range_source(module) : { data }), cMapUrl: "/pdfjs/cmaps/", cMapPacked: true, standardFontDataUrl: "/pdfjs/standard_fonts/",
@@ -435,7 +439,7 @@ async function render() {
     }
     // The renderer and the file come in parallel; the deck viewer reads its URL itself.
     const reads_url = (props.kind === "slides" && !props.relayFallback) || (props.kind === "pdf" && props.range);
-    const [module, data] = await Promise.all([import(/* @vite-ignore */ MODULES[props.kind]), reads_url ? null : file_bytes()]);
+    const [module, data] = await Promise.all([import_asset(MODULES[props.kind]), reads_url ? null : file_bytes()]);
     if (run !== version) return;
     if (props.kind === "docx") await show_docx(module, data, run);
     else if (props.kind === "pdf") await show_pdf(module, data, run);
@@ -506,11 +510,9 @@ onBeforeUnmount(() => { version++; detach_pinch?.(); const kept = save_cache(); 
 .office-viewer-zoom :deep(button) { height: 22px; padding-block: 0; font-size: 11.5px; }
 .office-viewer-zoom-value { justify-content: center; min-width: 48px; font-variant-numeric: tabular-nums; }
 .office-viewer-cover { position: absolute; inset: 0; z-index: 1; background: var(--ui-bg); }
-.office-viewer-failed { display: flex; gap: 8px; align-items: center; justify-content: center; padding: 24px; color: var(--ui-text-muted); font-size: 13px; }
-.office-viewer-failed p { margin: 0; max-width: 520px; }
-.office-viewer-failed:lang(en) { align-content: center; flex-wrap: wrap; }
-.office-viewer-failed:lang(en) > p { flex: 1 1 min(420px, calc(100% - 36px)); min-width: 0; overflow-wrap: anywhere; }
-.office-viewer-failed:lang(en) > button { flex: none; white-space: nowrap; }
+.office-viewer-failed { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; align-content: center; justify-content: center; padding: 24px; color: var(--ui-text-muted); font-size: 13px; }
+.office-viewer-failed p { margin: 0; max-width: 520px; flex: 1 1 min(420px, calc(100% - 36px)); min-width: 0; overflow-wrap: anywhere; }
+.office-viewer-failed > button { flex: none; white-space: nowrap; }
 .office-viewer-sheet-bar { display: flex; flex: 0 0 36px; align-items: center; gap: 4px; padding: 0 8px; border-bottom: 1px solid var(--ui-border); }
 .office-viewer-sheets { display: flex; flex: 1; min-width: 0; gap: 4px; overflow-x: auto; scrollbar-width: none; }
 .office-viewer-sheet-info { display: flex; flex: 0 0 28px; justify-content: center; }
