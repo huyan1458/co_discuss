@@ -2,6 +2,11 @@
 
 This changelog records major changes by npm package version. Entries before 0.5.0 cover selected milestones. The Chinese edition is available in `CHANGELOG.zh-CN.md`. The version number at the top left of the website links to the changelog.
 
+## 0.7.23 (2026-12-28 00:20)
+
+- Fixed: PDF and Office viewers now load modules and workers through the online shell asset resolver, with improved error-message wrapping.
+- Fixed: “Show in folder” on Windows no longer reports an error after matching an existing window.
+
 ## 0.7.22 (2026-12-26 13:39)
 
 - Fixed: Stopping the local service now waits for stopping member processes to exit, avoiding leftover background processes on Windows.
