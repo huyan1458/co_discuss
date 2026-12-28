@@ -2,6 +2,12 @@
 
 This changelog records major changes by npm package version. Entries before 0.5.0 cover selected milestones. The Chinese edition is available in `CHANGELOG.zh-CN.md`. The version number at the top left of the website links to the changelog.
 
+## 0.7.30 (2026-12-28 18:01)
+
+- Changed: Refined labels and layout in the Invite dialog for “Invite link”, “Borrow with code”, and “Borrowed expert”.
+- Fixed: Inline HTML preview first-paint flicker and height jumps, kept pooled frames synced when following tail, and fixed preview stacking order.
+- Fixed: Misaligned context usage column widths in the member sidebar.
+
 ## 0.7.29 (2026-12-28 17:04)
 
 - Fixed: Members are no longer blocked from editing skills inside their own writable knowledge directory.
