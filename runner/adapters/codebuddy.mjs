@@ -541,24 +541,39 @@ function result_tokens(usage = {}) {
 
 /**
  * From the execution's process log: the context after its last model call (that call's input plus output against the
- * model's window from the result) and the tokens of every turn it ran. Falls back to `system/usage_update` when the
- * process exited after posting before a trailing `result` line was written. No account quota: the CLI reports none.
+ * model's window from the result) and the tokens of every turn it ran. Settled segments use `result.usage`; any
+ * trailing segment without a `result` (e.g. process stopped right after posting) uses its latest `total.usage`, or
+ * sums deduplicated per-call `delta.usage`/`stage.usage` entries. No account quota: the CLI reports none.
  */
 function session_usage(_id, { log_path } = {}) {
   const entries = log_path && existsSync(log_path) ? log_entries(log_path) : [];
+  const is_model_update = entry => entry.type === 'system' && entry.subtype === 'usage_update'
+    && entry._meta?.['codebuddy.ai/turnUsage']?.stage?.source === 'model';
   const results = entries.filter(entry => entry.type === 'result' && entry.usage);
-  const turn_updates = entries.filter(entry => entry.type === 'system' && entry.subtype === 'usage_update'
-    && entry._meta?.['codebuddy.ai/turnUsage']?.stage?.source === 'model');
-  const stage_meta = turn_updates.at(-1)?._meta['codebuddy.ai/turnUsage'];
-  if (!results.length && !stage_meta) return null;
+  const all_updates = entries.filter(is_model_update);
+  if (!results.length && !all_updates.length) return null;
   const turn = { input: 0, cache_read: 0, cache_write: 0, output: 0 };
-  if (results.length) {
-    for (const result of results) for (const [key, value] of Object.entries(result_tokens(result.usage))) turn[key] += value;
-  } else {
-    const fallback_usage = stage_meta.total?.usage || stage_meta.delta?.usage || stage_meta.stage?.usage;
-    if (fallback_usage) for (const [key, value] of Object.entries(result_tokens(fallback_usage))) turn[key] += value;
+  const add = usage => { for (const [key, value] of Object.entries(result_tokens(usage))) turn[key] += value; };
+  for (const result of results) add(result.usage);
+  const last_result_index = entries.findLastIndex(entry => entry.type === 'result' && entry.usage);
+  const tail_updates = entries.slice(last_result_index + 1).filter(is_model_update);
+  if (tail_updates.length) {
+    const tail_meta = tail_updates.at(-1)._meta['codebuddy.ai/turnUsage'];
+    if (tail_meta.total?.usage) {
+      add(tail_meta.total.usage);
+    } else {
+      const seen = new Set();
+      for (const entry of tail_updates) {
+        const meta = entry._meta['codebuddy.ai/turnUsage'];
+        const key = meta.stage?.id || meta.stage?.messageId || entry._messageId || entry.uuid;
+        if (key && seen.has(key)) continue;
+        if (key) seen.add(key);
+        const call_usage = meta.delta?.usage || meta.stage?.usage;
+        if (call_usage) add(call_usage);
+      }
+    }
   }
-  const stage = stage_meta?.stage?.usage;
+  const stage = all_updates.at(-1)?._meta['codebuddy.ai/turnUsage']?.stage?.usage;
   const windows = results.length ? Object.values(results.at(-1).modelUsage || {}).map(model => model.contextWindow).filter(Number.isFinite) : [];
   const context = stage ? { used: (stage.input_tokens || 0) + (stage.output_tokens || 0), window: windows.length === 1 ? windows[0] : 0 } : null;
   return { context, turn };

@@ -46,9 +46,12 @@ const health = computed(() => props.member ? cache_health(props.usage, { model: 
   execution: props.member.execution, overrides: settings.value.ttl }, clock.value) : null);
 const fresh = computed(() => settings.value.enabled && health.value && health.value.state !== "disabled" ? health.value : null);
 const show_unknown = computed(() => Boolean(settings.value.enabled && props.member && !fresh.value));
-const unknown_text = computed(() => (props.usage?.context_used || 0) > 0 && (props.usage?.context_used || 0) < 4000
-  ? t('上下文低于 4k，不估算保鲜度')
-  : t('未上报上下文用量，无法估算保鲜度'));
+const unknown_text = computed(() => {
+  const used = props.usage?.context_used || 0;
+  if (used >= 4000) return t('缺少最近请求时间，无法估算保鲜度');
+  if (used > 0) return t('上下文低于 4k，不估算保鲜度');
+  return t('未上报上下文用量，无法估算保鲜度');
+});
 const slot_state = computed(() => fresh.value ? fresh.value.state : show_unknown.value ? "unknown" : "");
 const slot_text = computed(() => fresh.value ? fresh_text.value : show_unknown.value ? unknown_text.value : "");
 const fresh_bars = computed(() => {
@@ -133,7 +136,7 @@ const label = computed(() => fraction.value === null ? t('上下文已用 {used}
       </svg>
       <span v-if="percent" class="context-meter-figure">{{ percent }}</span>
       <span v-if="mode === 'full'" class="context-meter-muted">{{ summary }}</span>
-      <!-- Last, so its changing width never moves the bar or the figures; keep muted bars when cold or unknown so status is explicit. -->
+      <!-- Last, so its changing width never moves the bar or the figures; keep muted bars when cold so expiry is explicit. -->
       <span v-if="fresh && mode === 'full'" class="cache-fresh" :class="`is-${fresh.state}`" :title="fresh_text"><CacheSignal :state="fresh.state" :bars="fresh_bars" />{{ fresh_short }}</span>
     </button>
     <template #content>
@@ -191,8 +194,8 @@ const label = computed(() => fraction.value === null ? t('上下文已用 {used}
       </div>
     </template>
   </UPopover>
-  <!-- Never read yet or the window unknown: keep the bar/figure slot hidden for alignment, while still showing the faint unknown cache signal when enabled. -->
-  <span v-else-if="mode === 'row'" class="context-meter is-placeholder" :class="{ 'has-cache-slot': Boolean(slot_state) }" data-mode="row" :aria-label="slot_text || undefined" :aria-hidden="!slot_state || undefined"><span class="cache-slot" :title="slot_text || undefined"><CacheSignal v-if="slot_state" :state="slot_state" :bars="fresh_bars" /></span><svg :width="BAR.width" :height="BAR.height" aria-hidden="true" /><span class="context-meter-figure" aria-hidden="true" /></span>
+  <!-- Never read yet or the window unknown: keep the bar/figure slot hidden for alignment, while still showing the cache signal when enabled. -->
+  <span v-else-if="mode === 'row'" class="context-meter is-placeholder" :class="{ 'has-cache-slot': Boolean(slot_state) }" data-mode="row"><span class="cache-slot" :title="slot_text || undefined" :role="slot_state ? 'img' : undefined" :aria-label="slot_state ? slot_text : undefined" :aria-hidden="!slot_state || undefined"><CacheSignal v-if="slot_state" :state="slot_state" :bars="fresh_bars" /></span><svg :width="BAR.width" :height="BAR.height" aria-hidden="true" /><span class="context-meter-figure" aria-hidden="true" /></span>
 </template>
 
 <style>

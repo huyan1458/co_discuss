@@ -832,54 +832,25 @@ function session_settings(id, options) {
 
 function grok_efforts() { return adapter_profile('grok_cli').efforts; }
 
-/** Read the exact invocation's final token buckets (ACP `codiscuss.grok_end`, legacy `end`, or `grok usage <id>` fallback). */
-function session_usage(id, { log_path = '', profile, env } = {}) {
+/** Read the exact invocation's final token buckets (ACP `codiscuss.grok_end` or legacy `end`). */
+function session_usage(id, { log_path = '' } = {}) {
   const count = value => Number.isSafeInteger(value) && value >= 0 ? value : 0;
-  if (log_path && existsSync(log_path)) {
-    const end = readFileSync(log_path, 'utf8').trimEnd().split(/\r?\n/).map(json_line).filter(Boolean).at(-1);
-    if (end && (end.type === 'codiscuss.grok_end' || end.type === 'end')) {
-      if (end.sessionId !== id || end.stopReason !== 'end_turn' || end.error || end.usage_is_incomplete || !end.usage) return null;
-      const { input_tokens, cache_read_input_tokens, cache_creation_input_tokens, output_tokens } = end.usage;
-      const turn = {
-        input: count(input_tokens),
-        cache_read: count(cache_read_input_tokens),
-        cache_write: count(cache_creation_input_tokens),
-        output: count(output_tokens),
-      };
-      const calls = Object.values(end.modelUsage || {}).map(model => model?.modelCalls);
-      const used = turn.input + turn.cache_read + turn.cache_write;
-      const window = count(end.contextWindow);
-      return { turn, ...(calls.length === 1 && calls[0] === 1 && used ? { context: { used, window } } : {}) };
-    }
-  }
-  if (!UUID.test(id) || !profile?.executable) return null;
-  try {
-    const raw = execFileSync(profile.executable, [...START_FLAGS, 'usage', id], {
-      encoding: 'utf8',
-      env: { ...process.env, ...env },
-      timeout: 5000,
-      windowsHide: true,
-    });
-    const data = JSON.parse(raw);
-    if (data?.sessionId !== id) return null;
-    const latest = Array.isArray(data.turns) && data.turns.length ? data.turns.at(-1) : null;
-    if (!latest) return null;
-    const cache_read = count(latest.cachedReadTokens);
-    const cache_write = count(latest.cacheCreationTokens);
-    const full_input = count(latest.inputTokens);
-    const turn = {
-      input: Math.max(0, full_input - cache_read - cache_write),
-      cache_read,
-      cache_write,
-      output: count(latest.outputTokens),
-    };
-    if (!Object.values(turn).some(Boolean)) return null;
-    const calls = Object.values(latest.modelUsage || {}).map(model => model?.modelCalls);
-    const used = turn.input + turn.cache_read + turn.cache_write;
-    return { turn, ...(calls.length === 1 && calls[0] === 1 && used ? { context: { used, window: 0 } } : {}) };
-  } catch {
-    return null;
-  }
+  if (!log_path || !existsSync(log_path)) return null;
+  const entries = readFileSync(log_path, 'utf8').trimEnd().split(/\r?\n/).map(json_line).filter(Boolean);
+  const end = entries.at(-1);
+  if (!end || (end.type !== 'codiscuss.grok_end' && end.type !== 'end')) return null;
+  if (end.sessionId !== id || end.stopReason !== 'end_turn' || end.error || end.usage_is_incomplete || !end.usage) return null;
+  const { input_tokens, cache_read_input_tokens, cache_creation_input_tokens, output_tokens } = end.usage;
+  const turn = {
+    input: count(input_tokens),
+    cache_read: count(cache_read_input_tokens),
+    cache_write: count(cache_creation_input_tokens),
+    output: count(output_tokens),
+  };
+  const calls = Object.values(end.modelUsage || {}).map(model => model?.modelCalls);
+  const used = turn.input + turn.cache_read + turn.cache_write;
+  const window = count(end.contextWindow);
+  return { turn, ...(calls.length === 1 && calls[0] === 1 && used ? { context: { used, window } } : {}) };
 }
 
 /** Fork a latest session or make a fresh session for a historical room branch. Never copy later turns. */

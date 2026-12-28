@@ -345,24 +345,34 @@ async function models(profile, options = {}) {
 }
 
 /** Read per-step token usage and latest context footprint from a DSH headless JSON log. */
-function session_usage(_id, { log_path } = {}) {
+function session_usage(id, { log_path } = {}) {
   if (!log_path || !existsSync(log_path)) return null;
   let text = '';
   try { text = readFileSync(log_path, 'utf8'); } catch { return null; }
   const count = value => Number.isSafeInteger(value) && value >= 0 ? value : 0;
-  const steps = text.split(/\r?\n/).map(json_line).filter(entry => entry?.type === 'status' && entry.phase === 'step_end' && entry.usage);
-  if (!steps.length) return null;
   const turn = { input: 0, cache_read: 0, cache_write: 0, output: 0 };
-  for (const step of steps) {
-    turn.input += count(step.usage.inputTokens);
-    turn.cache_read += count(step.usage.cacheReadTokens);
-    turn.cache_write += count(step.usage.cacheWriteTokens);
-    turn.output += count(step.usage.outputTokens);
+  let step_count = 0;
+  let last_used = 0;
+  for (const line of text.split(/\r?\n/)) {
+    if (!line) continue;
+    const entry = json_line(line);
+    if (!entry) continue;
+    if (id && (entry.type === 'session' || entry.type === 'final') && entry.sessionId && entry.sessionId !== id) return null;
+    if (entry.type !== 'status' || entry.phase !== 'step_end' || !entry.usage || typeof entry.usage !== 'object') continue;
+    step_count += 1;
+    const input = count(entry.usage.inputTokens);
+    const cache_read = count(entry.usage.cacheReadTokens);
+    const cache_write = count(entry.usage.cacheWriteTokens);
+    const output = count(entry.usage.outputTokens);
+    turn.input += input;
+    turn.cache_read += cache_read;
+    turn.cache_write += cache_write;
+    turn.output += output;
+    const used = input + cache_read + cache_write + output;
+    if (used > 0) last_used = used;
   }
-  const last = steps.at(-1).usage;
-  const used = count(last.inputTokens) + count(last.cacheReadTokens) + count(last.cacheWriteTokens) + count(last.outputTokens);
-  const context = used > 0 ? { used, window: 0 } : null;
-  return { context, turn };
+  if (!step_count) return null;
+  return { context: last_used > 0 ? { used: last_used, window: 0 } : null, turn };
 }
 
 export const deepseek_harness = {

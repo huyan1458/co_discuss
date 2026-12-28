@@ -631,6 +631,7 @@
   "缓存使用中": "Cache in use",
   "缓存已过期": "Cache expired",
   "上下文低于 4k，不估算保鲜度": "Context under 4k; cache freshness not estimated",
+  "缺少最近请求时间，无法估算保鲜度": "Missing last request time; cache freshness unavailable",
   "未上报上下文用量，无法估算保鲜度": "No context usage reported; cache freshness unavailable",
   "缓存剩 {minutes} 分": "Cache: {minutes} min left",
   "{minutes}分": "{minutes}m",
