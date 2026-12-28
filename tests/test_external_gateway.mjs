@@ -295,6 +295,54 @@ test('a replayed request is not run twice', async t => {
   assert.match((await deliver(env, sealed)).body.error, /已执行过/);
 });
 
+test('external-api POST accepts only explicit action routes and refuses unlisted sub-paths before forwarding', async t => {
+  const { env } = await joined(t);
+  const allowed = ['expiry', 'claim', 'decline', 'executions/12', 'answer', 'ai', 'leave'];
+  for (const sub of allowed) {
+    if (sub === 'leave') continue;
+    const answer = await env.send('external-api', { method: 'POST', path: `/api/external/rooms/${ROOM}/${sub}`, token: env.token, body: {} });
+    assert.equal(answer.status, 200, `POST ${sub}: ${answer.body.error}`);
+  }
+  const before = env.website.calls.length;
+  for (const sub of ['view', 'messages', 'inbox', 'guest/messages', 'executions/abc', 'executions/12/extra', 'executions/12/proposal', 'expiry/extra', 'unknown']) {
+    const answer = await env.send('external-api', { method: 'POST', path: `/api/external/rooms/${ROOM}/${sub}`, token: env.token, body: {} });
+    assert.deepEqual([answer.status, answer.body.code], [403, 'action_forbidden'], `POST ${sub}`);
+  }
+  assert.equal(env.website.calls.length, before, 'unlisted POST routes are never forwarded');
+  const leave = await env.send('external-api', { method: 'POST', path: `/api/external/rooms/${ROOM}/leave`, token: env.token, body: {} });
+  assert.equal(leave.status, 200);
+});
+
+test('answer_external sanitizes unexpected non-GatewayError exceptions and keeps details local', async t => {
+  const { env } = await joined(t);
+  const secret = 'SECRET_INTERNAL_PATH C:\\users\\alice\\private.json';
+  const original = env.website.fetcher;
+  const logged = [];
+  const orig_error = console.error;
+  console.error = (...args) => logged.push(args);
+  t.after(() => { console.error = orig_error; });
+  env.website.fetcher = async () => { throw new Error(secret); };
+  const answer = await env.send('external-api', { method: 'GET', path: `/api/external/rooms/${ROOM}/view`, token: env.token });
+  env.website.fetcher = original;
+  assert.deepEqual([answer.status, answer.body.code, answer.body.error], [500, 'internal_error', '外部请求处理失败']);
+  assert.ok(!JSON.stringify(answer.body).includes(secret), 'raw error message is not returned to remote');
+  assert.ok(logged.length >= 1 && String(logged[0][1]?.message).includes(secret), 'raw error is logged locally');
+});
+
+test('answer_external handles malformed non-object payloads and guest_forbidden without throwing or leaking', async t => {
+  const { env } = await joined(t);
+  const { answer_external } = await import('../runner/external_gateway.mjs');
+  const logged = [];
+  const orig_error = console.error;
+  console.error = (...args) => logged.push(args);
+  t.after(() => { console.error = orig_error; });
+  const null_payload = await answer_external(env.home, { machine_id: env.link.id, link: env.link, fetcher: env.website.fetcher }, next_id(), { body: 'null' });
+  assert.deepEqual([null_payload.response.status, null_payload.response.body.code], [500, 'internal_error']);
+  assert.deepEqual(null_payload.request, {});
+  const bad_json = await answer_external(env.home, { machine_id: env.link.id, link: env.link, fetcher: env.website.fetcher }, next_id(), { body: '{bad' });
+  assert.deepEqual([bad_json.response.status, bad_json.response.body.code], [500, 'internal_error']);
+});
+
 test('external-repo returns content only after the read is recorded and charged; refusals are recorded too', async t => {
   const { env } = await joined(t);
   // An isolated Git root keeps the outer repository's .test-tmp exclusion out of the fixture.
@@ -618,6 +666,46 @@ test('the external client and Worker carry only a sealed lease request to the de
   const fetcher = (url, options) => worker.fetch(new Request(url, options), env);
   const result = await relay_send(target, identity, 'external-redeem', {}, { fetcher, retry_delays: [] });
   assert.equal(result.status, 200);
+});
+
+test('external_only records relay usage when lease_id carries a bound machine id', async () => {
+  const node = command_keys(), link = command_keys(), until = seconds() + 120;
+  const bound_machine = 'a'.repeat(32), lease_id = `${bound_machine}_${'b'.repeat(32)}`, token_hash = 'machine-secret';
+  const mac = createHmac('sha256', token_hash).update(`external_only\nrequest\n${lease_id}\n${until}`).digest('hex');
+  const recorded = [];
+  const env = {
+    DB: {
+      prepare(sql) {
+        return {
+          bind(...args) {
+            return {
+              first: async () => sql.includes('local_machines') && args[0] === bound_machine ? { token_hash } : null,
+              run: async () => { recorded.push({ sql, args }); return { meta: { changes: 1 } }; },
+            };
+          },
+        };
+      },
+    },
+    RELAY: {
+      idFromName: name => name,
+      get: name => ({
+        async fetch(_, options) {
+          assert.equal(name, `external_only/${lease_id}`);
+          assert.equal(options.headers['X-Relay-Role'], 'request');
+          const { id, envelope } = JSON.parse(options.body);
+          const key = await relay_cipher(link.private_key, envelope.key);
+          return Response.json({ status: 'done', response: await seal(key, { status: 200 }, id + ':response') });
+        },
+      }),
+    },
+  };
+  const fetcher = (url, options) => worker.fetch(new Request(url, options), env);
+  const target = { site: SITE, machine: lease_id, machine_key: link.public_key, relay_token: until + '.' + mac };
+  const result = await relay_send(target, { private_key: node.sign_private_key }, 'external-redeem', {}, { fetcher, retry_delays: [] });
+  assert.equal(result.status, 200);
+  assert.equal(recorded.length, 1);
+  assert.match(recorded[0].sql, /INSERT INTO machine_relay_usage/);
+  assert.equal(recorded[0].args[0], bound_machine);
 });
 
 test('Worker binds external_only tokens to the lease, role and expiry in a separate relay namespace', async () => {

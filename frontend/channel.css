@@ -404,6 +404,9 @@ html[data-theme^="channel"] .channel-directory-menu [data-slot="itemTrailingIcon
   /* A faint edge and inset keep the visual apart from the answer text around it without boxing it in. */
   padding: 10px 12px; border: 1px solid color-mix(in srgb, var(--ui-border) 55%, transparent); border-radius: var(--ui-radius); }
 .channel-inline-html > iframe { display: block; width: 100%; height: 100%; border: 0; background: transparent; }
+.channel-inline-html-slot { display: block; flex: 1; width: 100%; height: 100%; min-width: 0; min-height: 0; }
+.channel-inline-html-pool { position: fixed; inset: 0; pointer-events: none; }
+.channel-inline-html-pool-frame { position: fixed; flex: none; margin: 0; border: 0; background: transparent; }
 /* Until its document is in, the frame keeps its place but is not seen; the placeholder covers it. */
 .channel-inline-html { position: relative; }
 .share-dialog-kinds { display: flex; flex-direction: column; gap: 6px; margin: 4px 0; min-width: 0; }
@@ -969,7 +972,7 @@ button.channel-topic-bounds:hover { color: var(--ui-text-toned); text-decoration
 }
 @media (min-width: 701px) and (hover: hover) and (pointer: fine) {
   .channel-message-visual { --visual-action-gap: calc(var(--message-padding-inline) + var(--message-action-gap) + 2px); }
-  .channel-visual-tools { position: absolute; z-index: 1; top: 0;
+  .channel-visual-tools { position: absolute; z-index: 2; top: 0;
     left: calc(100% + var(--visual-action-gap)); width: var(--message-action-width);
     flex-direction: column; gap: 2px; padding: 3px; border-radius: 7px; opacity: 0; pointer-events: none; }
   /* The hit area bridges the frame and its rail without covering iframe content. */

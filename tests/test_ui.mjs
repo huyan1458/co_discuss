@@ -859,7 +859,7 @@ test("reopening a source tab as a multi-file preview keeps its shell and fallbac
   const loading_end = component.indexOf("// A project's text file can be edited", loading_start);
   const page_url = computed(() => tab.value.page.url || "");
   const loader = vm.runInNewContext(component.slice(loading_start, loading_end) + "\n({ html_loading, html_frame_waiting })",
-    { computed, tab, t, page_url, source: modes.source, preview: modes.preview, format: ref("html"), frame_ready: ref(false) });
+    { computed, tab, t, page_url, source: modes.source, preview: modes.preview, format: ref("html"), frame_ready: ref(false), active_html_ready: ref(false) });
   const body_start = component.indexOf('<PreviewLoading v-if="html_loading"');
   const body_end = component.indexOf('<MediaViewer v-else-if="media_kind', body_start);
   const body = render(component.slice(body_start, body_end));
@@ -874,8 +874,8 @@ test("reopening a source tab as a multi-file preview keeps its shell and fallbac
   assert.equal(modes.source.value, false);
   assert.equal(body(view(), []).children.find(node => node.type === "PreviewLoading").props.label, t("正在载入页面引用的文件…"));
   tab.value.page = { multi_file: true, url: "https://preview.test/__codiscuss_shell", tree: true, frame_ready: true };
-  const shell = body(view(), []).children.find(node => node.type === "iframe");
-  assert.equal(shell.props.src, tab.value.page.url);
+  const shell = body(view(), []).children.find(node => node.type === "div" && node.props?.class?.includes("project-html-slot"));
+  assert.ok(shell);
   tab.value.page = { multi_file: true };
   assert.equal(modes.source.value, false);
   assert.equal(modes.remote_multi.value, true);
@@ -1282,11 +1282,13 @@ test("closing a preview popup or all file tabs disposes their bindings", async (
   assert.equal(listeners.size + timers.size, 0);
 
   const file = readFileSync(new URL("../frontend/FilePreview.vue", import.meta.url), "utf8").replace(/\r\n/g, "\n");
-  const items = [{ request: 5, close_tree_preview: () => { closed++; } }];
+  const evicted = [];
+  const items = [{ id: "tab-1", request: 5, close_tree_preview: () => { closed++; } }];
   const begin = file.indexOf("function close_all()");
   Object.assign(context, { shown_tabs: { value: items }, tabs: { value: items }, active_id: {}, open: {},
-    stop_attachment_read() {}, release_media() {} });
+    stop_attachment_read() {}, release_media() {}, evict_html_tab: (id) => evicted.push(id) });
   vm.runInContext(file.slice(begin, file.indexOf("\n}", begin) + 2) + "\nclose_all()", context);
+  assert.deepEqual(evicted, ["tab-1"]);
   assert.equal(closed, 2);
   assert.equal(context.tabs.value.length, 0);
 });
@@ -2055,6 +2057,29 @@ test("analytics live room dots distinguish running rooms from idle rooms", () =>
   const classes = running => render({ room: { running } }, []).props.class;
   assert.equal(classes(false), "analytics-live-dot");
   assert.equal(classes(true), "analytics-live-dot is-running");
+});
+
+test("hidden_lamp includes blue unread dots and turns green when any hidden room runs", () => {
+  const directory = readFileSync(new URL("../frontend/ChannelDirectory.vue", import.meta.url), "utf8");
+  const rank = directory.match(/const ATTENTION_RANK = [^;]+;/)[0];
+  const context = vm.createContext({
+    children: { value: new Map() },
+    row_attention: room => room.attention || null,
+    room_running: room => Boolean(room.running),
+    t: text => text,
+  });
+  vm.runInContext(`${rank}\nconst attention_rank = (state) => ATTENTION_RANK[state?.kind] || 0;\n${directory.match(/function hidden_lamp\([\s\S]*?\n\}/)[0]}`, context);
+  assert.deepEqual({ ...context.hidden_lamp([{ id: "a", attention: { kind: "new", label: "有新结果" } }]) },
+    { kind: "new", label: "有新结果", running: false });
+  assert.deepEqual({ ...context.hidden_lamp([
+    { id: "a", attention: { kind: "new", label: "有新结果" } },
+    { id: "b", running: true, attention: { kind: "running", label: "进行中" } },
+  ]) }, { kind: "running", label: "进行中", running: true });
+  assert.deepEqual({ ...context.hidden_lamp([
+    { id: "a", attention: { kind: "new", label: "有新结果" } },
+    { id: "b", attention: { kind: "failed", label: "执行失败" } },
+  ]) }, { kind: "failed", label: "执行失败", running: false });
+  assert.equal(context.hidden_lamp([{ id: "a" }]), null);
 });
 
 test("a folder heading is stable across read sequences but changes with its name, lamp or waiting count", () => {
@@ -9210,4 +9235,142 @@ test("send lifecycle coalesces redundant publish_view flushes, defers during dat
   model_publishes = 0;
   await model_ctx.load_room_models(true);
   assert.equal(model_publishes, 2, "explicit force=true reload still publishes loading=true and completion");
+});
+
+test("HTML iframe keep-alive pool evicts hidden frames by TTL, LRU cap, and tab close", () => {
+  const file = readFileSync(new URL("../frontend/FilePreview.vue", import.meta.url), "utf8").replace(/\r\n/g, "\n");
+  const start = file.indexOf("const HTML_POOL_MAX_HIDDEN =");
+  const end = file.indexOf("function bind_pool_tree_preview(", start);
+  const hash_start = file.indexOf("function hash_html_text(");
+  const hash_end = file.indexOf("const active_html_spec =", hash_start);
+  const timers = new Map();
+  let next_timer = 1;
+  const ctx = vm.createContext({
+    reactive: value => value,
+    ref: value => ({ value }),
+    computed: fn => ({ get value() { return fn(); } }),
+    Math, Date, Boolean,
+    preview_visible: { value: true },
+    active_html_spec: { value: null },
+    window: {
+      setTimeout(fn, ms) { const id = next_timer++; timers.set(id, { fn, ms }); return id; },
+      clearTimeout(id) { timers.delete(id); },
+    },
+  });
+  vm.runInContext(
+    file.slice(start, file.indexOf("const html_frame =", start))
+    + file.slice(hash_start, hash_end)
+    + file.slice(file.indexOf("function clear_entry_timer("), end)
+    + "\n({ HTML_POOL_MAX_HIDDEN, HTML_POOL_IDLE_MS, html_pool, html_pool_active_key, hash_html_text, schedule_entry_evict, trim_hidden_html_pool, evict_html_tab, evict_all_html_entries })",
+    ctx
+  );
+  const pool = vm.runInContext("({ HTML_POOL_MAX_HIDDEN, HTML_POOL_IDLE_MS, html_pool, html_pool_active_key, hash_html_text, schedule_entry_evict, trim_hidden_html_pool, evict_html_tab, evict_all_html_entries })", ctx);
+  assert.equal(pool.HTML_POOL_MAX_HIDDEN, 4);
+  assert.equal(pool.HTML_POOL_IDLE_MS, 5 * 60 * 1000);
+  assert.equal(pool.hash_html_text("<h1>a</h1>"), pool.hash_html_text("<h1>a</h1>"));
+  assert.notEqual(pool.hash_html_text("<h1>a</h1>"), pool.hash_html_text("<h1>b</h1>"));
+
+  const closed = [];
+  const make = (key, tab_id, last_used, tree = false) => ({
+    key, tab_id, last_used, evict_timer: 0, el: {},
+    page_ref: tree ? { tree: true, frame_ready: true } : null,
+    close_tree: tree ? () => closed.push(key) : null,
+  });
+
+  // Push 5 hidden + 1 active: oldest hidden entry is evicted by LRU cap.
+  const e1 = make("k1", "t1", 100, true);
+  const e2 = make("k2", "t2", 200);
+  const e3 = make("k3", "t3", 300);
+  const e4 = make("k4", "t4", 400);
+  const e5 = make("k5", "t5", 500);
+  const active = make("k6", "t6", 600);
+  pool.html_pool.push(e1, e2, e3, e4, e5, active);
+  pool.html_pool_active_key.value = "k6";
+  pool.trim_hidden_html_pool();
+  assert.deepEqual([...pool.html_pool.map(item => item.key)], ["k2", "k3", "k4", "k5", "k6"]);
+  assert.deepEqual([...closed], ["k1"]);
+  assert.equal(e1.page_ref.frame_ready, false);
+
+  // Idle TTL schedules eviction after 5 minutes and removes entry when fired.
+  pool.schedule_entry_evict(e2);
+  assert.equal(timers.size, 1);
+  const [[fired_id, { fn, ms }]] = [...timers.entries()];
+  assert.equal(ms, 5 * 60 * 1000);
+  timers.delete(fired_id);
+  fn();
+  assert.equal(pool.html_pool.some(item => item.key === "k2"), false);
+
+  // Closing a tab clears its timer and disposes its entry immediately.
+  pool.schedule_entry_evict(e3);
+  assert.equal(timers.size, 1);
+  pool.evict_html_tab("t3");
+  assert.equal(timers.size, 0);
+  assert.equal(pool.html_pool.some(item => item.key === "k3"), false);
+
+  // Unmount cleanup disposes all remaining entries.
+  pool.evict_all_html_entries();
+  assert.equal(pool.html_pool.length, 0);
+  assert.equal(pool.html_pool_active_key.value, "");
+});
+
+test("inline visual iframe pool re-attaches warm frames and evicts hidden ones by TTL and LRU cap", async () => {
+  const prev_window = globalThis.window;
+  const timers = new Map();
+  let next_timer = 1;
+  globalThis.window = {
+    setTimeout(fn, ms) { const id = next_timer++; timers.set(id, { fn, ms }); return id; },
+    clearTimeout(id) { timers.delete(id); },
+  };
+  try {
+    const mod = await import("../frontend/inline-visual-pool.js");
+    mod.clear_inline_visual_pool();
+    assert.equal(mod.INLINE_VISUAL_POOL_MAX_HIDDEN, 8);
+    assert.equal(mod.INLINE_VISUAL_POOL_IDLE_MS, 5 * 60 * 1000);
+
+    // Attach & detach keeps frame warm; re-attach cancels timer and notifies ready immediately.
+    let loads = 0;
+    const owner1 = { on_load() { loads++; } };
+    const entry = mod.attach_inline_visual({ key: "v1:a", visual_id: "v1", srcdoc: "<p>a</p>", title: "a", sandbox: "" }, owner1);
+    entry.ready = true;
+    mod.detach_inline_visual("v1:a", owner1);
+    assert.equal(mod.inline_visual_pool.length, 1);
+    assert.equal(timers.size, 1);
+
+    const owner2 = { on_load() { loads++; } };
+    const reused = mod.attach_inline_visual({ key: "v1:a", visual_id: "v1", srcdoc: "<p>a</p>", title: "a", sandbox: "" }, owner2);
+    assert.equal(reused, entry);
+    assert.equal(timers.size, 0);
+    assert.equal(loads, 1);
+
+    // Same visual_id with changed content key evicts previous entry immediately.
+    mod.detach_inline_visual("v1:a", owner2);
+    mod.attach_inline_visual({ key: "v1:b", visual_id: "v1", srcdoc: "<p>b</p>", title: "b", sandbox: "" }, owner2);
+    assert.equal(mod.find_inline_visual_entry("v1:a"), null);
+    assert.ok(mod.find_inline_visual_entry("v1:b"));
+
+    // LRU cap: keep at most 8 hidden entries.
+    mod.detach_inline_visual("v1:b", owner2);
+    for (let i = 1; i <= 9; i++) {
+      const o = { on_load() {} };
+      mod.attach_inline_visual({ key: `k${i}:x`, visual_id: `k${i}`, srcdoc: `<p>${i}</p>`, title: `${i}`, sandbox: "" }, o);
+      mod.detach_inline_visual(`k${i}:x`, o);
+    }
+    assert.equal(mod.inline_visual_pool.length, 8);
+    assert.equal(mod.find_inline_visual_entry("v1:b"), null);
+    assert.equal(mod.find_inline_visual_entry("k1:x"), null);
+    assert.ok(mod.find_inline_visual_entry("k9:x"));
+
+    // TTL firing evicts idle hidden entry.
+    const [[first_id, { fn, ms }]] = [...timers.entries()];
+    assert.equal(ms, 5 * 60 * 1000);
+    timers.delete(first_id);
+    fn();
+    assert.equal(mod.inline_visual_pool.length, 7);
+
+    mod.clear_inline_visual_pool();
+    assert.equal(mod.inline_visual_pool.length, 0);
+    assert.equal(timers.size, 0);
+  } finally {
+    globalThis.window = prev_window;
+  }
 });

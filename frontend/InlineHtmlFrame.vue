@@ -1,7 +1,8 @@
 <script setup>
-import { computed, inject, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { file_preview, put_visual_result } from "./file-preview.js";
 import { INLINE_VISUAL_SANDBOX, VISUAL_RESULT_LIMIT, inline_visual_document, inline_visual_height, inline_visual_input, inline_visual_theme, observe_inline_visual, observe_visual_theme, remember_visual_height, remembered_visual_height, send_visual_theme, visual_result } from "./inline-visual.js";
+import { attach_inline_visual, detach_inline_visual, find_inline_visual_entry, hash_inline_visual } from "./inline-visual-pool.js";
 import PreviewLoading from "./loading/PreviewLoading.vue";
 import { t } from "./i18n.js";
 
@@ -10,7 +11,9 @@ const notify = inject("discussion", null)?.bridge?.notify;
 // A panel that submits in a loop only keeps replacing its own quote; the notice is shown at most this often.
 const RESULT_NOTICE_INTERVAL_MS = 1500;
 let last_result_notice = 0;
-const panel = ref(null), frame = ref(null);
+const panel = ref(null), slot = ref(null);
+const pool_entry = ref(null);
+const frame = computed(() => pool_entry.value?.el || null);
 const visible = ref(false);
 const hovered = ref(false);
 // The opaque frame may not get a leave when the pointer moves directly into the parent.
@@ -21,6 +24,7 @@ watch(hovered, (inside, previous, on_cleanup) => {
   on_cleanup(() => document.removeEventListener("pointerover", clear, true));
 });
 const srcdoc = computed(() => inline_visual_document(props.visual.source, true, { submit: file_preview.visual_results }));
+const entry_key = computed(() => `${props.visual.id}:${hash_inline_visual(srcdoc.value)}`);
 
 /** Take a panel's result into the composer as a quote; the reader still reviews and sends it. */
 function receive_result(event) {
@@ -39,13 +43,35 @@ function receive_result(event) {
 const height = ref(remembered_visual_height(props.visual));
 // The frame stays hidden behind the loading placeholder until its document is in: an empty frame shows as a white box.
 const shown = ref(false);
-watch(srcdoc, () => { shown.value = false; });
-let stop_observing, transcript, pending_height = null;
+let stop_observing, transcript, pending_height = null, active_key = "";
 
-function frame_loaded() {
-  shown.value = true;
-  send_theme();
+const owner = {
+  get_slot: () => slot.value,
+  get_transcript: () => transcript,
+  on_load: () => {
+    shown.value = true;
+    nextTick(send_theme);
+  },
+};
+
+function attach_entry(key) {
+  if (active_key === key && pool_entry.value) return;
+  if (active_key) detach_inline_visual(active_key, owner);
+  active_key = key;
+  shown.value = false;
+  pool_entry.value = attach_inline_visual({
+    key,
+    visual_id: props.visual.id,
+    srcdoc: srcdoc.value,
+    title: props.visual.name,
+    sandbox: INLINE_VISUAL_SANDBOX,
+    height: height.value,
+  }, owner);
 }
+
+watch(entry_key, (next_key) => {
+  if (visible.value && next_key !== active_key) attach_entry(next_key);
+});
 
 function send_theme() {
   if (frame.value && panel.value) send_visual_theme(frame.value.contentWindow, inline_visual_theme(panel.value));
@@ -83,16 +109,28 @@ onMounted(() => {
   transcript = panel.value.closest(".channel-transcript");
   transcript?.addEventListener("reader-settled", apply_height);
   window.addEventListener("message", receive_height);
+  // If this visual is still warm in the pool (e.g. switching back to a room), re-attach immediately without waiting.
+  if (find_inline_visual_entry(entry_key.value)) {
+    visible.value = true;
+    attach_entry(entry_key.value);
+    return;
+  }
   // Once shown the frame stays mounted: a remounted frame paints blank until its document renders, which flickers while scrolling.
   stop_observing = observe_inline_visual(panel.value, (in_view) => {
     if (!in_view) return;
     visible.value = true;
+    attach_entry(entry_key.value);
     stop_observing?.();
     stop_observing = null;
   });
 });
 onBeforeUnmount(() => {
   stop_observing?.();
+  if (active_key) {
+    detach_inline_visual(active_key, owner);
+    active_key = "";
+  }
+  pool_entry.value = null;
   transcript?.removeEventListener("reader-settled", apply_height);
   window.removeEventListener("message", receive_height);
 });
@@ -100,8 +138,7 @@ onBeforeUnmount(() => {
 
 <template>
   <div ref="panel" class="channel-inline-html" :class="{ 'is-hovered': hovered }" :style="{ '--inline-html-height': height + 'px' }">
-    <iframe v-if="visible" ref="frame" :class="{ 'is-waiting': !shown }" :sandbox="INLINE_VISUAL_SANDBOX" referrerpolicy="no-referrer"
-      :srcdoc="srcdoc" :title="visual.name" @load="frame_loaded"></iframe>
+    <div ref="slot" class="channel-inline-html-slot"></div>
     <PreviewLoading v-if="visible && !shown" class="channel-inline-html-loading" :label="t('正在加载交互式可视化…')" />
   </div>
 </template>

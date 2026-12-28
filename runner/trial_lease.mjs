@@ -31,47 +31,79 @@ const MASTER_SHOWCASE_DIR = resolve(dirname(fileURLToPath(import.meta.url)), '..
 const LEASE_ID_PATTERN = /^trial-[a-f0-9]{12}$/;
 
 /**
- * Management-only routes hidden/blocked for trial visitors.
- * Core room, discussion, workflow, and real CLI operations stay untouched.
+ * Explicit allowlist for trial visitors (deny by default).
+ * Every management, local-machine, workflow, directory-browse, key-reveal, and cross-room route
+ * stays blocked unless explicitly listed here.
  */
-export const BLOCKED_TRIAL_PREFIXES = [
-  // Management panel
-  '/_panel',
-  '/api/panel',
-  '/api/admin',
-  '/api/local/admin',
-  // Keys & credentials
-  '/api/keys',
-  '/api/local/keys',
-  '/api/credentials',
-  '/api/secrets',
-  // Account login / account administration
-  '/api/accounts',
-  '/api/local/accounts',
-  '/api/login',
-  '/api/auth',
-  // Browsing other drives / filesystem
-  '/api/fs',
-  '/api/local/fs',
-  '/api/local/browse',
-  // Git clone / remote repo management
-  '/api/git',
-  '/api/local/git',
-  // MOSS / steward
-  '/api/moss',
-  '/api/steward',
-  // Experience
-  '/api/experience',
-  '/api/local/experience',
-  // Service listings / orders
-  '/api/services',
-  '/api/local/services',
-  '/api/orders',
-  // Analytics / stats
-  '/api/analytics',
-  '/api/stats',
-  '/api/local/stats',
+export const TRIAL_ALLOWED_STATIC_PATHS = new Set([
+  '/',
+  '/app.js',
+  '/modern.js',
+  '/modern.css',
+  '/markdown.js',
+  '/markdown.css',
+  '/backup.js',
+  '/i18n.js',
+  '/video-compress.js',
+  '/robots.txt',
+]);
+
+export const TRIAL_ALLOWED_ASSET_PREFIXES = [
+  '/icons/',
+  '/pdfjs/',
+  '/office/',
+  '/katex/',
 ];
+
+export const TRIAL_ALLOWED_API_GET_PATHS = new Set([
+  '/api/health',
+  '/api/attachment-limit',
+  '/api/updates',
+  '/api/revisions',
+]);
+
+export const TRIAL_ALLOWED_ROOM_GET_SECTIONS = new Set([
+  'messages',
+  'discussion',
+  'state',
+  'goal',
+  'turns',
+  'requests',
+  'executions',
+  'events',
+  'attachments',
+  'questions',
+  'sequences',
+  'reviews',
+  'members',
+  'chains',
+  'search',
+  'progress',
+  'summary',
+  'mode',
+  'dispatches',
+  'chats',
+]);
+
+export const TRIAL_ALLOWED_ROOM_POST_SECTIONS = new Set([
+  'messages',
+  'discussion',
+  'questions',
+  'attachments',
+  'chains',
+  'sequences',
+]);
+
+const RESERVED_ROOM_SEGMENTS = new Set(['import', 'last', 'cloud-attachments']);
+const ROOM_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
+const NUMERIC_ID_PATTERN = /^\d+$/;
+const SAFE_ID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
+const SAFE_METHODS = new Set(['GET']);
+const ALLOWED_TRIAL_METHODS = new Set(['GET', 'POST']);
+const DEFAULT_KILL_TIMEOUT_MS = 2000;
+const KILL_POLL_INTERVAL_MS = 50;
+// Track in-flight restores per root+lease so two callers never restore the same lease concurrently.
+const ACTIVE_RESTORES = new Set();
 
 const HELP = `用法：
   node runner/trial_lease.mjs status [--root DIR]
@@ -82,14 +114,119 @@ const HELP = `用法：
   node runner/trial_lease.mjs restore-all [--root DIR] [--master DIR]
 `;
 
-/** Return whether a request pathname belongs to a blocked management route. */
-export function is_trial_path_blocked(pathname) {
-  let normalized = String(pathname || '').split('?', 1)[0];
-  if (!normalized.startsWith('/')) normalized = `/${normalized}`;
-  // Collapse repeated slashes and trim trailing slash (except root).
-  normalized = normalized.replace(/\/+/g, '/');
-  if (normalized.length > 1 && normalized.endsWith('/')) normalized = normalized.slice(0, -1);
-  return BLOCKED_TRIAL_PREFIXES.some(prefix => normalized === prefix || normalized.startsWith(`${prefix}/`));
+/** Safely normalize a request pathname; returns null for malformed or traversal paths. */
+function normalize_trial_path(pathname) {
+  let raw = String(pathname || '').split('#', 1)[0].split('?', 1)[0];
+  if (!raw) return null;
+  let decoded;
+  try {
+    decoded = decodeURIComponent(raw);
+  } catch {
+    return null;
+  }
+  if (raw.includes('\0') || decoded.includes('\0') || raw.includes('\\') || decoded.includes('\\')) {
+    return null;
+  }
+  if (!decoded.startsWith('/')) decoded = `/${decoded}`;
+  const collapsed = decoded.replace(/\/+/g, '/');
+  const trimmed = collapsed.length > 1 && collapsed.endsWith('/') ? collapsed.slice(0, -1) : collapsed;
+  const segments = trimmed.split('/').slice(1);
+  if (segments.some(seg => seg === '.' || seg === '..')) return null;
+  return trimmed;
+}
+
+/** Extract the room ID from `/r/<room_id>` or `/api/rooms/<room_id>/...`, else ''. */
+export function extract_trial_room_id(pathname) {
+  const normalized = normalize_trial_path(pathname);
+  if (!normalized) return '';
+  const parts = normalized.slice(1).split('/');
+  if (parts[0] === 'r' && parts.length >= 2 && ROOM_ID_PATTERN.test(parts[1])) {
+    return parts[1];
+  }
+  if (parts[0] === 'api' && parts[1] === 'rooms' && parts.length >= 3) {
+    const candidate = parts[2];
+    if (!RESERVED_ROOM_SEGMENTS.has(candidate) && ROOM_ID_PATTERN.test(candidate)) {
+      return candidate;
+    }
+  }
+  return '';
+}
+
+/** Return whether a room sub-route matches an explicit method + full path shape. */
+function is_trial_room_route_allowed(method, rest) {
+  if (rest.length === 0) return method === 'GET';
+  const [section, arg1, arg2] = rest;
+  if (method === 'GET') {
+    if (rest.length === 1) return TRIAL_ALLOWED_ROOM_GET_SECTIONS.has(section);
+    if (rest.length === 2) {
+      if (section === 'messages' || section === 'executions' || section === 'sequences') {
+        return NUMERIC_ID_PATTERN.test(arg1);
+      }
+      if (section === 'attachments') return SAFE_ID_PATTERN.test(arg1);
+      return false;
+    }
+    if (rest.length === 3) {
+      if (section === 'attachments' && arg2 === 'download') return SAFE_ID_PATTERN.test(arg1);
+      if (section === 'executions' && NUMERIC_ID_PATTERN.test(arg1)) {
+        return ['notes', 'changes', 'diff', 'late-answer'].includes(arg2);
+      }
+      if (section === 'reviews' && arg2 === 'ready') return SAFE_ID_PATTERN.test(arg1);
+      if (section === 'members' && arg2 === 'chat') return SAFE_ID_PATTERN.test(arg1);
+      if (section === 'rewind' && arg2 === 'files') return NUMERIC_ID_PATTERN.test(arg1);
+      return false;
+    }
+    return false;
+  }
+  if (method === 'POST') {
+    if (rest.length === 1) return TRIAL_ALLOWED_ROOM_POST_SECTIONS.has(section);
+    if (rest.length === 2) {
+      if (section === 'chats') return SAFE_ID_PATTERN.test(arg1);
+      return false;
+    }
+    if (rest.length === 3) {
+      if (section === 'messages' && NUMERIC_ID_PATTERN.test(arg1)) {
+        return arg2 === 'interject' || arg2 === 'retract';
+      }
+      if (section === 'dispatches' && NUMERIC_ID_PATTERN.test(arg1)) return arg2 === 'withdraw';
+      if (section === 'members' && SAFE_ID_PATTERN.test(arg1)) {
+        return arg2 === 'chat' || arg2 === 'interrupt';
+      }
+      if (section === 'chats' && SAFE_ID_PATTERN.test(arg1)) return arg2 === 'approval';
+      if (section === 'executions' && NUMERIC_ID_PATTERN.test(arg1)) return arg2 === 'approval';
+      return false;
+    }
+    return false;
+  }
+  return false;
+}
+
+/** Return whether a request pathname and method match the explicit trial allowlist. */
+export function is_trial_path_allowed(pathname, method = 'GET') {
+  const normalized = normalize_trial_path(pathname);
+  if (!normalized) return false;
+  const upper = String(method || 'GET').toUpperCase();
+  if (!ALLOWED_TRIAL_METHODS.has(upper)) return false;
+
+  if (SAFE_METHODS.has(upper)) {
+    if (TRIAL_ALLOWED_STATIC_PATHS.has(normalized)) return true;
+    if (TRIAL_ALLOWED_ASSET_PREFIXES.some(prefix => normalized.startsWith(prefix))) return true;
+    if (TRIAL_ALLOWED_API_GET_PATHS.has(normalized)) return true;
+    const parts = normalized.slice(1).split('/');
+    if (parts[0] === 'r' && parts.length === 2 && ROOM_ID_PATTERN.test(parts[1])) return true;
+  }
+
+  const parts = normalized.slice(1).split('/');
+  if (parts[0] === 'api' && parts[1] === 'rooms' && parts.length >= 3) {
+    const room_id = parts[2];
+    if (RESERVED_ROOM_SEGMENTS.has(room_id) || !ROOM_ID_PATTERN.test(room_id)) return false;
+    return is_trial_room_route_allowed(upper, parts.slice(3));
+  }
+  return false;
+}
+
+/** Return whether a request pathname is blocked under the trial allowlist (deny by default). */
+export function is_trial_path_blocked(pathname, method = 'GET') {
+  return !is_trial_path_allowed(pathname, method);
 }
 
 /** Resolve trial storage paths from config or environment. */
@@ -195,14 +332,22 @@ export function is_lease_active(lease, now = Date.now()) {
   return active_status(lease, now).allowed;
 }
 
-/** Gate a trial visitor request against both lease expiry/state and blocked management paths. */
-export function check_lease_request(config, lease_id, pathname, now = Date.now()) {
+/** Gate a trial visitor request against lease state/expiry, explicit route allowlist, and bound room scope. */
+export function check_lease_request(config, lease_id, pathname, now = Date.now(), method = 'GET') {
+  if (!config?.root || !lease_id) {
+    return { allowed: false, status: 403, error: 'trial_config_missing' };
+  }
   const { root } = resolve_trial_config(config);
   const lease = read_leases(root)[lease_id];
   const state = active_status(lease, now);
   if (!state.allowed) return state;
-  if (is_trial_path_blocked(pathname)) {
+  if (!is_trial_path_allowed(pathname, method)) {
     return { allowed: false, status: 403, error: 'trial_route_forbidden' };
+  }
+  const target_room = extract_trial_room_id(pathname);
+  if (target_room) {
+    if (!lease.room_id) return { allowed: false, status: 403, error: 'trial_room_unbound' };
+    if (target_room !== lease.room_id) return { allowed: false, status: 403, error: 'trial_room_forbidden' };
   }
   return { allowed: true, status: 200, lease };
 }
@@ -278,6 +423,7 @@ export function register_lease_runtime(config, lease_id, { room_id, cli_session,
   const leases = read_leases(root);
   const lease = leases[lease_id];
   if (!lease) throw new Error(`租约不存在：${lease_id}`);
+  if (lease.status === 'restoring') throw new Error(`租约正在回收，禁止继续登记运行资源：${lease_id}`);
   if (room_id) lease.room_id = String(room_id);
   if (cli_session) {
     const raw = String(cli_session);
@@ -294,122 +440,222 @@ export function register_lease_runtime(config, lease_id, { room_id, cli_session,
   return lease;
 }
 
-function default_kill_pid(pid) {
+function default_is_pid_alive(pid) {
   try {
-    process.kill(pid, 'SIGTERM');
+    process.kill(pid, 0);
     return true;
   } catch (error) {
     if (error.code === 'ESRCH') return false;
+    // EPERM means the process still exists even if we lack permission to inspect it.
+    if (error.code === 'EPERM') return true;
     throw error;
   }
 }
 
+async function wait_for_pid_exit(pid, is_pid_alive, timeout_ms) {
+  const deadline = Date.now() + timeout_ms;
+  while (true) {
+    if (!(await is_pid_alive(pid))) return true;
+    if (Date.now() >= deadline) return false;
+    await new Promise(done => setTimeout(done, KILL_POLL_INTERVAL_MS));
+  }
+}
+
+async function default_kill_pid(pid, _lease, { is_pid_alive = default_is_pid_alive, timeout_ms = DEFAULT_KILL_TIMEOUT_MS } = {}) {
+  try {
+    process.kill(pid, 'SIGTERM');
+  } catch (error) {
+    if (error.code === 'ESRCH') return false;
+    throw error;
+  }
+  const exited = await wait_for_pid_exit(pid, is_pid_alive, timeout_ms);
+  if (!exited) return { ok: false, stopped: false, alive: true };
+  return true;
+}
+
 /**
  * One-click restore pipeline for one trial lease:
- * 1) mark restoring (immediately rejects new requests);
- * 2) cancel in-flight and queued room tasks;
- * 3) terminate residual trial processes;
+ * 1) mark restoring (immediately rejects new requests & runtime registration);
+ * 2) confirm cancellation of in-flight and queued room tasks;
+ * 3) terminate residual trial processes and confirm exit;
  * 4) delete CLI history sessions created for this trial room;
- * 5) wipe trial workspace & room data and restore a fresh coupon-ledger copy from master;
+ * 5) ONLY after steps 2-4 are confirmed, wipe workspace & room data and restore a fresh copy;
  * 6) restore pinned showcase room (via optional callback).
+ *
+ * Writes merge only the current lease after re-reading leases.json so concurrent creates or
+ * restores on other leases are never overwritten.
  */
 export async function restore_lease(config, lease_id, deps = {}) {
   const cfg = resolve_trial_config(config);
   const now = deps.now ?? Date.now();
-  const leases = read_leases(cfg.root);
-  const lease = leases[lease_id];
-  if (!lease) throw new Error(`租约不存在：${lease_id}`);
-
-  // Step 1: reject new requests immediately.
-  lease.status = 'restoring';
-  save_leases(cfg.root, leases);
-
-  const report = {
-    lease_id,
-    status: 'restored',
-    cancelled: false,
-    killed_pids: [],
-    removed_sessions: [],
-    skipped_sessions: [],
-    restored_workspace: false,
-    showcase_restored: false,
-  };
-
-  // Step 2: cancel in-flight and queued tasks for the lease's room.
-  if (lease.room_id && typeof deps.cancel_room === 'function') {
-    await deps.cancel_room(lease.room_id, lease);
-    report.cancelled = true;
+  const lock_key = `${cfg.root}::${lease_id}`;
+  if (ACTIVE_RESTORES.has(lock_key)) {
+    throw new Error(`租约正在回收中：${lease_id}`);
   }
+  ACTIVE_RESTORES.add(lock_key);
+  try {
+    // Phase A (synchronous atomic read-modify-write): mark restoring immediately.
+    const initial_leases = read_leases(cfg.root);
+    const lease = initial_leases[lease_id];
+    if (!lease) throw new Error(`租约不存在：${lease_id}`);
+    const snapshot = structuredClone(lease);
+    snapshot.status = 'restoring';
+    initial_leases[lease_id] = snapshot;
+    save_leases(cfg.root, initial_leases);
 
-  // Step 3: stop residual processes tracked by this lease.
-  const kill_pid = deps.kill_pid || default_kill_pid;
-  for (const pid of lease.pids || []) {
-    if (await kill_pid(pid, lease)) report.killed_pids.push(pid);
+    const report = {
+      lease_id,
+      status: 'restoring',
+      incomplete_reasons: [],
+      cancelled: false,
+      killed_pids: [],
+      failed_pids: [],
+      removed_sessions: [],
+      skipped_sessions: [],
+      restored_workspace: false,
+      showcase_restored: false,
+    };
+    const reasons = new Set();
+
+    // Step 2: confirm cancellation of in-flight and queued tasks for the lease's room.
+    if (snapshot.room_id) {
+      if (typeof deps.cancel_room === 'function') {
+        try {
+          const result = await deps.cancel_room(snapshot.room_id, snapshot);
+          const confirmed = result === true
+            || (result && typeof result === 'object' && (result.ok === true || result.cancelled === true));
+          if (confirmed) report.cancelled = true;
+          else reasons.add('room_cancel_unconfirmed');
+        } catch {
+          reasons.add('room_cancel_failed');
+        }
+      } else {
+        reasons.add('room_cancel_missing');
+      }
+    }
+
+    // Step 3: stop residual processes tracked by this lease and confirm exit.
+    const is_pid_alive = typeof deps.is_pid_alive === 'function' ? deps.is_pid_alive : default_is_pid_alive;
+    const kill_timeout_ms = Number.isFinite(deps.kill_timeout_ms) && deps.kill_timeout_ms >= 0
+      ? deps.kill_timeout_ms
+      : DEFAULT_KILL_TIMEOUT_MS;
+    const kill_pid = deps.kill_pid
+      || ((pid, target_lease) => default_kill_pid(pid, target_lease, { is_pid_alive, timeout_ms: kill_timeout_ms }));
+    const remaining_pids = [];
+    for (const pid of snapshot.pids || []) {
+      try {
+        const outcome = await kill_pid(pid, snapshot);
+        const explicit_unstopped = outcome && typeof outcome === 'object'
+          && (outcome.ok === false || outcome.stopped === false || outcome.alive === true);
+        if (explicit_unstopped) {
+          report.failed_pids.push(pid);
+          remaining_pids.push(pid);
+          reasons.add('pid_stop_unconfirmed');
+          continue;
+        }
+        if (typeof deps.is_pid_alive === 'function' && await deps.is_pid_alive(pid)) {
+          report.failed_pids.push(pid);
+          remaining_pids.push(pid);
+          reasons.add('pid_stop_unconfirmed');
+          continue;
+        }
+        if (outcome === true || (outcome && typeof outcome === 'object' && (outcome.stopped === true || outcome.ok === true))) {
+          report.killed_pids.push(pid);
+        }
+      } catch {
+        report.failed_pids.push(pid);
+        remaining_pids.push(pid);
+        reasons.add('pid_stop_failed');
+      }
+    }
+
+    // Step 4: delete recorded CLI history session files/directories.
+    // Never allow an empty session_roots whitelist to delete arbitrary paths.
+    const session_roots = Array.isArray(deps.session_roots)
+      ? deps.session_roots.filter(p => typeof p === 'string' && p.trim() && !is_unc_path(p)).map(p => resolve(p))
+      : [];
+    const remaining_sessions = [];
+    for (const session_path of snapshot.cli_sessions || []) {
+      if (is_unc_path(session_path) || session_roots.length === 0) {
+        report.skipped_sessions.push(session_path);
+        remaining_sessions.push(session_path);
+        reasons.add('sessions_skipped');
+        continue;
+      }
+      const resolved = resolve(session_path);
+      const stat = lstatSync(resolved, { throwIfNoEntry: false });
+      if (stat?.isSymbolicLink()) {
+        report.skipped_sessions.push(resolved);
+        remaining_sessions.push(resolved);
+        reasons.add('sessions_skipped');
+        continue;
+      }
+      const allowed = session_roots.some(base => strictly_inside(base, resolved));
+      if (!allowed) {
+        report.skipped_sessions.push(resolved);
+        remaining_sessions.push(resolved);
+        reasons.add('sessions_skipped');
+        continue;
+      }
+      if (existsSync(resolved)) {
+        rmSync(resolved, { recursive: true, force: true });
+        report.removed_sessions.push(resolved);
+      }
+    }
+
+    // Step 5 & 6: wipe workspace & room data ONLY after cancellation, process exit, and session cleanup succeed.
+    if (reasons.size === 0) {
+      const leases_root = join(cfg.root, 'leases');
+      assert_safe_lease_dir(leases_root, snapshot.base_dir, 'lease.base_dir');
+      assert_safe_lease_dir(snapshot.base_dir, snapshot.workspace_dir, 'lease.workspace_dir');
+      assert_safe_lease_dir(snapshot.base_dir, snapshot.rooms_dir, 'lease.rooms_dir');
+      rmSync(snapshot.workspace_dir, { recursive: true, force: true });
+      rmSync(snapshot.rooms_dir, { recursive: true, force: true });
+      mkdirSync(snapshot.rooms_dir, { recursive: true });
+      copy_master_demo(cfg.master_demo, snapshot.demo_dir);
+      report.restored_workspace = true;
+
+      if (typeof deps.restore_showcase === 'function') {
+        await deps.restore_showcase({ master_showcase: cfg.master_showcase, lease: snapshot });
+        report.showcase_restored = true;
+      }
+    }
+
+    report.incomplete_reasons = [...reasons];
+    // Phase C (synchronous atomic re-read + merge only this lease): never clobber concurrent leases.
+    const latest_leases = read_leases(cfg.root);
+    const merged = { ...(latest_leases[lease_id] || snapshot) };
+    if (report.incomplete_reasons.length === 0 && report.restored_workspace) {
+      report.status = 'restored';
+      merged.status = 'restored';
+      merged.restored_at = now;
+      merged.pids = [];
+      merged.cli_sessions = [];
+      delete merged.incomplete_reasons;
+    } else {
+      report.status = 'restoring';
+      merged.status = 'restoring';
+      merged.pids = remaining_pids;
+      merged.cli_sessions = remaining_sessions;
+      merged.incomplete_reasons = report.incomplete_reasons;
+    }
+    write_json(join(merged.base_dir, 'meta.json'), merged);
+    latest_leases[lease_id] = merged;
+    save_leases(cfg.root, latest_leases);
+    return report;
+  } finally {
+    ACTIVE_RESTORES.delete(lock_key);
   }
-
-  // Step 4: delete recorded CLI history session files/directories.
-  // Never allow an empty session_roots whitelist to delete arbitrary paths.
-  const session_roots = Array.isArray(deps.session_roots)
-    ? deps.session_roots.filter(p => typeof p === 'string' && p.trim() && !is_unc_path(p)).map(p => resolve(p))
-    : [];
-  for (const session_path of lease.cli_sessions || []) {
-    if (is_unc_path(session_path) || session_roots.length === 0) {
-      report.skipped_sessions.push(session_path);
-      continue;
-    }
-    const resolved = resolve(session_path);
-    const stat = lstatSync(resolved, { throwIfNoEntry: false });
-    if (stat?.isSymbolicLink()) {
-      report.skipped_sessions.push(resolved);
-      continue;
-    }
-    const allowed = session_roots.some(base => strictly_inside(base, resolved));
-    if (!allowed) {
-      report.skipped_sessions.push(resolved);
-      continue;
-    }
-    if (existsSync(resolved)) {
-      rmSync(resolved, { recursive: true, force: true });
-      report.removed_sessions.push(resolved);
-    }
-  }
-
-  // Step 5: verify real parent directory ownership before wiping workspace & room data,
-  // then restore a fresh coupon-ledger copy from master.
-  const leases_root = join(cfg.root, 'leases');
-  assert_safe_lease_dir(leases_root, lease.base_dir, 'lease.base_dir');
-  assert_safe_lease_dir(lease.base_dir, lease.workspace_dir, 'lease.workspace_dir');
-  assert_safe_lease_dir(lease.base_dir, lease.rooms_dir, 'lease.rooms_dir');
-  rmSync(lease.workspace_dir, { recursive: true, force: true });
-  rmSync(lease.rooms_dir, { recursive: true, force: true });
-  mkdirSync(lease.rooms_dir, { recursive: true });
-  copy_master_demo(cfg.master_demo, lease.demo_dir);
-  report.restored_workspace = true;
-
-  // Step 6: restore pinned showcase room state.
-  if (typeof deps.restore_showcase === 'function') {
-    await deps.restore_showcase({ master_showcase: cfg.master_showcase, lease });
-    report.showcase_restored = true;
-  }
-
-  lease.status = 'restored';
-  lease.restored_at = now;
-  lease.pids = [];
-  lease.cli_sessions = [];
-  write_json(join(lease.base_dir, 'meta.json'), lease);
-  leases[lease_id] = lease;
-  save_leases(cfg.root, leases);
-  return report;
 }
 
-/** Restore every expired active lease; active non-expired leases stay untouched. */
+/** Restore every expired active lease and retry any lease stuck in 'restoring'. */
 export async function restore_all_expired(config, deps = {}) {
   const cfg = resolve_trial_config(config);
   const now = deps.now ?? Date.now();
   const leases = Object.values(read_leases(cfg.root));
-  const expired = leases.filter(item => item.status === 'active' && now >= item.expires_at);
+  const targets = leases.filter(item => item.status === 'restoring' || (item.status === 'active' && now >= item.expires_at));
   const reports = [];
-  for (const lease of expired) {
+  for (const lease of targets) {
     reports.push(await restore_lease(cfg, lease.id, { ...deps, now }));
   }
   return reports;
@@ -461,7 +707,10 @@ async function main(args) {
       max_leases: cfg.max_leases,
       active: leases.filter(item => is_lease_active(item, now)).length,
       total: leases.length,
-      blocked_prefixes: BLOCKED_TRIAL_PREFIXES.length,
+      allowlist_mode: true,
+      allowed_static_paths: TRIAL_ALLOWED_STATIC_PATHS.size,
+      allowed_room_get_sections: TRIAL_ALLOWED_ROOM_GET_SECTIONS.size,
+      allowed_room_post_sections: TRIAL_ALLOWED_ROOM_POST_SECTIONS.size,
     });
   }
   if (command === 'create') {

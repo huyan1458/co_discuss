@@ -293,9 +293,9 @@ const awaiting_page = computed(() => format.value === "html" && !source.value &&
   && !tab.value?.page && !tab.value?.page_error);
 const showing_source = computed(() => preview.value?.text != null && !tab.value?.page?.tree_opening && (!can_render.value || source.value) && !awaiting_page.value);
 // Whether the HTML frame has drawn the current page; until then the loading view covers its blank white.
-const frame_ready = ref(false);
-watch(() => [html_preview.value, page_url.value], () => { frame_ready.value = Boolean(RELAY_FRAME); });
-const html_frame_waiting = computed(() => !(tab.value?.page?.tree ? tab.value.page.frame_ready : frame_ready.value));
+const active_html_ready = computed(() => Boolean(active_html_entry.value?.ready));
+const frame_ready = computed(() => active_html_ready.value);
+const html_frame_waiting = computed(() => !(tab.value?.page?.tree ? tab.value.page.frame_ready : active_html_ready.value));
 const file_loading_label = computed(() => {
   const item = tab.value, percent = Math.round((item?.read_progress || 0) * 100);
   if (item?.loading_cloud) return percent ? t('正在通过云盘加速打开… {percent}%', { percent }) : t('正在通过云盘加速打开…');
@@ -374,7 +374,291 @@ const COMMENT_WIDTH = 440;
 const COMMENT_HEIGHT = 92;
 const OFFER_GAP = 6;
 const FOLLOW_KEYS = ["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "];
-const editor_body = ref(null), markdown_scroll = ref(null), markdown_body = ref(null), code_scroll = ref(null), comment_input = ref(null), crumbs_nav = ref(null), code_text = ref(null), html_frame = ref(null);
+const editor_body = ref(null), markdown_scroll = ref(null), markdown_body = ref(null), code_scroll = ref(null), comment_input = ref(null), crumbs_nav = ref(null), code_text = ref(null), html_slot = ref(null);
+
+// Keep HTML iframes alive across room switches and minimizations so returning doesn't reload the page.
+// Hidden entries are evicted after 5 minutes idle or when more than 4 hidden frames are kept (LRU).
+const HTML_POOL_MAX_HIDDEN = 4;
+const HTML_POOL_IDLE_MS = 5 * 60 * 1000;
+const html_pool = reactive([]);
+const html_pool_active_key = ref("");
+const html_pool_rect = ref(null);
+const html_frame = computed(() => active_html_entry.value?.el || null);
+
+function hash_html_text(text) {
+  let hash = 2166136261;
+  for (let index = 0; index < text.length; index++) {
+    hash ^= text.charCodeAt(index);
+    hash = Math.imul(hash, 16777619);
+  }
+  return `${text.length}:${(hash >>> 0).toString(36)}`;
+}
+
+const active_html_spec = computed(() => {
+  const item = tab.value;
+  if (!item || format.value !== "html" || source.value) return null;
+  if (page_url.value && !item.page?.tree_opening) {
+    const src = preview_frame_url();
+    return {
+      key: `url:${item.id}:${page_url.value}`,
+      tab_id: item.id,
+      room_id: item.room_id,
+      kind: "url",
+      src,
+      raw_url: page_url.value,
+      srcdoc: undefined,
+      relay: false,
+      relay_doc: "",
+      sandbox: undefined,
+      allow: "fullscreen",
+      visual: false,
+      page_ref: item.page || null,
+    };
+  }
+  if (preview.value && can_render.value && !item.page?.tree_opening) {
+    const doc = html_preview.value;
+    return {
+      key: `doc:${item.id}:${hash_html_text(doc)}`,
+      tab_id: item.id,
+      room_id: item.room_id,
+      kind: "srcdoc",
+      src: RELAY_FRAME || undefined,
+      raw_url: "",
+      srcdoc: RELAY_FRAME ? undefined : doc,
+      relay: Boolean(RELAY_FRAME),
+      relay_doc: RELAY_FRAME ? doc : "",
+      sandbox: item.visual ? INLINE_VISUAL_SANDBOX : HTML_SANDBOX,
+      allow: undefined,
+      visual: Boolean(item.visual),
+      page_ref: null,
+    };
+  }
+  return null;
+});
+
+const active_html_entry = computed(() => {
+  const spec = active_html_spec.value;
+  if (!spec) return null;
+  return html_pool.find(entry => entry.key === spec.key) || null;
+});
+
+const pool_showing = computed(() => Boolean(preview_visible.value && active_html_spec.value && active_html_entry.value));
+
+function clear_entry_timer(entry) {
+  if (entry?.evict_timer) {
+    window.clearTimeout(entry.evict_timer);
+    entry.evict_timer = 0;
+  }
+}
+
+function dispose_html_entry(entry) {
+  clear_entry_timer(entry);
+  if (entry.close_tree) {
+    const close = entry.close_tree;
+    entry.close_tree = null;
+    close();
+  }
+  if (entry.page_ref && entry.page_ref.tree) entry.page_ref.frame_ready = false;
+  entry.el = null;
+}
+
+function evict_html_entry(key) {
+  const index = html_pool.findIndex(entry => entry.key === key);
+  if (index < 0) return;
+  const [entry] = html_pool.splice(index, 1);
+  dispose_html_entry(entry);
+  if (html_pool_active_key.value === key) html_pool_active_key.value = "";
+}
+
+function evict_html_tab(tab_id) {
+  for (let index = html_pool.length - 1; index >= 0; index--) {
+    if (html_pool[index].tab_id === tab_id) {
+      const [entry] = html_pool.splice(index, 1);
+      dispose_html_entry(entry);
+      if (html_pool_active_key.value === entry.key) html_pool_active_key.value = "";
+    }
+  }
+}
+
+function evict_all_html_entries() {
+  for (const entry of html_pool.splice(0)) dispose_html_entry(entry);
+  html_pool_active_key.value = "";
+}
+
+function schedule_entry_evict(entry) {
+  if (!entry || entry.evict_timer) return;
+  entry.evict_timer = window.setTimeout(() => {
+    entry.evict_timer = 0;
+    if (html_pool_active_key.value !== entry.key || !preview_visible.value) evict_html_entry(entry.key);
+  }, HTML_POOL_IDLE_MS);
+}
+
+function trim_hidden_html_pool() {
+  const hidden = html_pool.filter(entry => entry.key !== html_pool_active_key.value || !preview_visible.value);
+  if (hidden.length <= HTML_POOL_MAX_HIDDEN) return;
+  hidden.sort((a, b) => a.last_used - b.last_used);
+  const remove = hidden.length - HTML_POOL_MAX_HIDDEN;
+  for (let index = 0; index < remove; index++) evict_html_entry(hidden[index].key);
+}
+
+function bind_pool_tree_preview(entry) {
+  const item = tabs.value.find(candidate => candidate.id === entry.tab_id);
+  const page = entry.page_ref;
+  if (!item || !page?.tree || !entry.el || entry.close_tree) return;
+  if (item.page !== page) return;
+  const cleanup = mount_tree_preview(item, entry.el);
+  if (cleanup) {
+    entry.close_tree = () => {
+      cleanup();
+      entry.close_tree = null;
+    };
+  }
+}
+
+function pool_frame_ref(entry, el) {
+  if (entry.el === el) return;
+  if (!el) {
+    entry.el = null;
+    return;
+  }
+  entry.el = el;
+  if (entry.page_ref?.tree && !entry.close_tree) bind_pool_tree_preview(entry);
+}
+
+function pool_frame_loaded(entry) {
+  if (entry.kind === "url" && entry.raw_url) {
+    const page = entry.page_ref;
+    if (page?.local && page.url) {
+      redeemed_preview_urls.add(page.url);
+      if (redeemed_preview_urls.size > 32) redeemed_preview_urls.delete(redeemed_preview_urls.values().next().value);
+    }
+  }
+  entry.ready = true;
+  if (entry.relay && entry.el) {
+    if (relay_frame_loaded(entry.el, entry.relay_doc) && entry.visual) {
+      send_visual_theme(entry.el.contentWindow, inline_visual_theme(entry.el));
+    }
+  }
+}
+
+function pool_frame_waiting(entry) {
+  return !(entry.page_ref?.tree ? entry.page_ref.frame_ready : entry.ready);
+}
+
+function pool_frame_style(entry) {
+  const active = pool_showing.value && entry.key === html_pool_active_key.value && html_pool_rect.value;
+  if (active) {
+    const rect = html_pool_rect.value;
+    const waiting = pool_frame_waiting(entry);
+    return {
+      left: `${rect.left}px`,
+      top: `${rect.top}px`,
+      width: `${rect.width}px`,
+      height: `${rect.height}px`,
+      visibility: waiting ? "hidden" : "visible",
+      pointerEvents: waiting ? "none" : "auto",
+      zIndex: in_pane.value ? "2" : "50",
+    };
+  }
+  return {
+    left: "-99999px",
+    top: "0px",
+    width: `${entry.width || 640}px`,
+    height: `${entry.height || 480}px`,
+    visibility: "hidden",
+    pointerEvents: "none",
+    zIndex: "-1",
+  };
+}
+
+let pool_raf = 0;
+function sync_html_pool_rect() {
+  const slot = html_slot.value;
+  const entry = active_html_entry.value;
+  if (!pool_showing.value || !slot || !entry) {
+    html_pool_rect.value = null;
+    return;
+  }
+  const rect = slot.getBoundingClientRect();
+  if (rect.width <= 0 || rect.height <= 0) {
+    html_pool_rect.value = null;
+    return;
+  }
+  const next = { left: Math.round(rect.left), top: Math.round(rect.top), width: Math.round(rect.width), height: Math.round(rect.height) };
+  entry.width = next.width;
+  entry.height = next.height;
+  const prev = html_pool_rect.value;
+  if (!prev || prev.left !== next.left || prev.top !== next.top || prev.width !== next.width || prev.height !== next.height) {
+    html_pool_rect.value = next;
+  }
+}
+
+function tick_html_pool_rect() {
+  sync_html_pool_rect();
+  if (pool_showing.value) pool_raf = window.requestAnimationFrame(tick_html_pool_rect);
+  else pool_raf = 0;
+}
+
+watch(pool_showing, (showing) => {
+  if (showing) {
+    nextTick(() => {
+      sync_html_pool_rect();
+      if (!pool_raf && pool_showing.value) pool_raf = window.requestAnimationFrame(tick_html_pool_rect);
+    });
+  } else {
+    if (pool_raf) { window.cancelAnimationFrame(pool_raf); pool_raf = 0; }
+    html_pool_rect.value = null;
+  }
+}, { flush: "post" });
+
+watch([active_html_spec, preview_visible], ([spec, visible]) => {
+  const prev_key = html_pool_active_key.value;
+  if (spec && visible) {
+    // Evict older entries belonging to the same tab if its document or URL changed.
+    for (let index = html_pool.length - 1; index >= 0; index--) {
+      const candidate = html_pool[index];
+      if (candidate.tab_id === spec.tab_id && candidate.key !== spec.key) {
+        const [removed] = html_pool.splice(index, 1);
+        dispose_html_entry(removed);
+      }
+    }
+    let entry = html_pool.find(candidate => candidate.key === spec.key);
+    if (!entry) {
+      entry = reactive({
+        ...spec,
+        ready: spec.relay,
+        last_used: Date.now(),
+        evict_timer: 0,
+        close_tree: null,
+        el: null,
+        width: html_pool_rect.value?.width || 640,
+        height: html_pool_rect.value?.height || 480,
+      });
+      html_pool.push(entry);
+    } else {
+      clear_entry_timer(entry);
+      entry.last_used = Date.now();
+      entry.page_ref = spec.page_ref;
+      if (entry.visual && entry.el) nextTick(() => send_visual_theme(entry.el.contentWindow, inline_visual_theme(entry.el)));
+    }
+    html_pool_active_key.value = entry.key;
+    if (prev_key && prev_key !== entry.key) {
+      const previous = html_pool.find(candidate => candidate.key === prev_key);
+      if (previous) schedule_entry_evict(previous);
+    }
+    trim_hidden_html_pool();
+  } else {
+    if (prev_key) {
+      const previous = html_pool.find(candidate => candidate.key === prev_key);
+      if (previous) {
+        previous.last_used = Date.now();
+        schedule_entry_evict(previous);
+      }
+    }
+    html_pool_active_key.value = "";
+    trim_hidden_html_pool();
+  }
+}, { immediate: true });
 
 /** The HTML frame's load: on the share site the first load is the empty relay page, which is sent the document first. */
 function local_preview_message(event) {
@@ -391,16 +675,6 @@ const redeemed_preview_urls = new Set();
 function preview_frame_url() {
   const page = tab.value?.page;
   return page?.local && redeemed_preview_urls.has(page.url) ? page.view_url : page_url.value;
-}
-
-function html_frame_loaded() {
-  const page = tab.value?.page;
-  if (page?.local && page.url) {
-    redeemed_preview_urls.add(page.url);
-    if (redeemed_preview_urls.size > 32) redeemed_preview_urls.delete(redeemed_preview_urls.values().next().value);
-  }
-  frame_ready.value = true;
-  if (relay_frame_loaded(html_frame.value, html_preview.value)) apply_attachment_theme();
 }
 
 function apply_attachment_theme() {
@@ -968,13 +1242,7 @@ function mount_tree_preview(item, frame) {
   };
 }
 
-watch([html_frame, active_id, preview_visible, source], ([frame, , visible, show_source], _previous, on_cleanup) => {
-  const item = tab.value;
-  if (frame && visible && !show_source && item?.page?.tree) {
-    const cleanup = mount_tree_preview(item, frame);
-    if (cleanup) on_cleanup(cleanup);
-  }
-}, { flush: "post" });
+// Tree preview handshakes are bound per pooled iframe entry in pool_frame_ref so switching rooms keeps them alive.
 
 /** Give a media tab its playable address: a stream of the computer's website, or the whole file through the relay. */
 async function show_original() {
@@ -1211,6 +1479,7 @@ function close_tab(id) {
   const shown_index = shown_tabs.value.findIndex(item => item.id === id);
   stop_attachment_read(tabs.value[index]);
   stop_page_read(tabs.value[index]);
+  evict_html_tab(id);
   tabs.value[index].close_tree_preview?.();
   tabs.value[index].request++;
   release_media(tabs.value[index]);
@@ -1697,6 +1966,7 @@ function close_all() {
   const closing = new Set(shown_tabs.value);
   for (const item of closing) {
     stop_attachment_read(item);
+    evict_html_tab(item.id);
     item.close_tree_preview?.();
     item.request++;
     release_media(item);
@@ -2063,6 +2333,8 @@ onBeforeUnmount(() => {
   if (file_preview.open_diff === open_diff) file_preview.open_diff = null;
   window.removeEventListener("message", frame_selection);
   window.removeEventListener("message", local_preview_message);
+  if (pool_raf) { window.cancelAnimationFrame(pool_raf); pool_raf = 0; }
+  evict_all_html_entries();
   for (const item of tabs.value) item.close_tree_preview?.();
   bridge.set_text_preview(null);
   bridge.set_image_viewer(null);
@@ -2180,8 +2452,7 @@ onBeforeUnmount(() => {
       <div ref="editor_body" class="project-editor-body" :style="{ '--file-font-scale': font_scale }">
         <PreviewLoading v-if="html_loading" :key="tab.id" class="project-html-loading" :cloud="html_loading.cloud" :label="html_loading.label" :progress="html_loading.progress || 0" />
         <DiffViewer v-if="tab?.diff" :key="tab.id" :diff="tab.diff" />
-        <iframe v-else-if="page_url && !source && !tab?.page?.tree_opening" ref="html_frame" class="project-html-preview" :class="{ 'is-drawing': html_frame_waiting }"
-          :key="page_url" allow="fullscreen" referrerpolicy="no-referrer" :src="preview_frame_url()" :title="t('HTML 文件预览')" @load="html_frame_loaded"></iframe>
+        <div v-else-if="page_url && !source && !tab?.page?.tree_opening" ref="html_slot" class="project-html-slot" :class="{ 'is-drawing': html_frame_waiting }"></div>
         <MediaViewer v-else-if="media_kind === 'image' && !source" key="image-preview" kind="image" :url="tab.media?.url || ''" :name="preview_name"
           :request="tab.request" :read-error="tab.media_error || tab.error" :progress="tab.media_progress" :retry-read="() => load(tab)"
           :save-original="tab.media?.preview ? download_current_file : null" :cloud-load="can_cloud_load_tab ? load_tab_via_cloud : null"
@@ -2237,9 +2508,7 @@ onBeforeUnmount(() => {
             <tr v-for="(cue, index) in cues" :key="index"><td class="project-table-number">{{ index + 1 }}</td><td>{{ cue.start }}</td><td>{{ cue.end }}</td><td class="is-text">{{ cue.text }}</td></tr>
           </tbody></table>
         </div>
-        <iframe v-else-if="preview && format === 'html' && can_render" ref="html_frame" class="project-html-preview"
-          :class="{ 'is-themed-attachment': tab.visual, 'is-visual': tab.visual, 'is-drawing': !frame_ready }"
-          :key="RELAY_FRAME ? html_preview : tab.id" :sandbox="tab.visual ? INLINE_VISUAL_SANDBOX : HTML_SANDBOX" referrerpolicy="no-referrer" :src="RELAY_FRAME || undefined" :srcdoc="RELAY_FRAME ? undefined : html_preview" :title="t('HTML 文件预览')" @load="html_frame_loaded"></iframe>
+        <div v-else-if="preview && format === 'html' && can_render" ref="html_slot" class="project-html-slot" :class="{ 'is-drawing': html_frame_waiting }"></div>
         <div v-else-if="preview" ref="markdown_scroll" v-keep-reading class="project-markdown-scroll" tabindex="0" @scroll.passive="schedule_offer" @scroll.capture.passive="follow_inner_scroll" @click="open_mark_at"
           @wheel.passive="stop_following" @touchmove.passive="stop_following" @keydown="stop_following" @pointerdown="stop_following"><div ref="markdown_body" class="markdown-body project-markdown-preview" @click="open_markdown_image" v-html="rendered"></div>
           <button v-for="mark in file_marks" :key="mark.id" type="button" class="excerpt-mark" :style="{ left: `${mark.left}px`, top: `${mark.top}px` }" :title="t('注释 {value1}：点击修改批注', { value1: mark.number })" :aria-label="t('修改注释 {value1} 的批注', { value1: mark.number })" @click="open_mark(mark.id)">{{ mark.number }}</button></div>
@@ -2288,6 +2557,25 @@ onBeforeUnmount(() => {
      </div>
     </template>
   </UModal>
+
+  <!-- Persistent HTML iframe pool: kept alive outside UModal so switching rooms or minimizing doesn't reload pages. -->
+  <Teleport to="body">
+    <div v-if="html_pool.length" class="project-html-pool">
+      <iframe v-for="entry in html_pool" :key="entry.key" :ref="el => pool_frame_ref(entry, el)"
+        class="project-html-preview project-html-pool-frame"
+        :class="{ 'is-themed-attachment': entry.visual, 'is-visual': entry.visual }"
+        :style="pool_frame_style(entry)"
+        :aria-hidden="!(pool_showing && entry.key === html_pool_active_key)"
+        :tabindex="pool_showing && entry.key === html_pool_active_key ? undefined : -1"
+        :allow="entry.allow"
+        :sandbox="entry.sandbox"
+        referrerpolicy="no-referrer"
+        :src="entry.src"
+        :srcdoc="entry.srcdoc"
+        :title="t('HTML 文件预览')"
+        @load="pool_frame_loaded(entry)"></iframe>
+    </div>
+  </Teleport>
 
   <!-- Folded: a floating button on a screen edge, over every channel and room, until the files are closed. -->
   <Teleport to="body">
@@ -2413,6 +2701,9 @@ onBeforeUnmount(() => {
 .file-listen-dock { flex-wrap: wrap; padding-inline: 8px; }
 .project-html-loading { position: absolute; inset: 0; pointer-events: none; }
 .project-html-preview { display: block; flex: 1; width: 100%; min-width: 0; border: 0; background: white; }
+.project-html-slot { display: block; flex: 1; width: 100%; min-width: 0; min-height: 0; background: transparent; }
+.project-html-pool { position: fixed; inset: 0; pointer-events: none; }
+.project-html-pool-frame { position: fixed; flex: none; margin: 0; border: 0; }
 /* Keep the rendering viewport at its final size without showing its blank first paint. */
 .project-html-preview.is-drawing { visibility: hidden; }
 .project-html-preview.is-themed-attachment { box-sizing: border-box; padding: 16px 20px; background: var(--ui-bg-elevated); }

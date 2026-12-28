@@ -8522,6 +8522,7 @@ class DiscussionHandler(BaseHTTPRequestHandler):
             if method == "POST" and self.external_entry_request(parts):
                 return self.handle_external_entry(parts)
             self.bridged = self.relay_bridge(parts)
+            self.guard_trial_request(parts)
             if parts[:3] == ["api", "local", "media"] and len(parts) == 4 and method == "GET":
                 return self.serve_media_ticket(parts[3])
             if parts[:2] == ["api", "local"]:
@@ -9872,6 +9873,48 @@ class DiscussionHandler(BaseHTTPRequestHandler):
         elif self.server.entry_policy.enabled and not self.local_visitor():
             raise PermissionError(Text('需要本房间的控制凭据'))
 
+    def trial_lease_id(self):
+        """Return the validated trial lease ID injected by the gateway on loopback, or ''."""
+        raw = self.headers.get("X-CoDiscuss-Trial-Lease")
+        if raw is None:
+            return ""
+        if not self.server.local_site or self.client_address[0] != "127.0.0.1":
+            raise PermissionError(Text("试用请求头仅允许来自本机网关"))
+        value = raw.strip()
+        if not re.fullmatch(r"trial-[a-f0-9]{12}", value):
+            raise PermissionError(Text("试用租约凭据无效"))
+        return value
+
+    def trial_request(self):
+        """Whether this request is scoped to a visitor trial lease."""
+        return bool(self.trial_lease_id())
+
+    def trial_room_id(self):
+        """Return the room ID bound to the current trial lease, or ''."""
+        if not self.trial_request():
+            return ""
+        return (self.headers.get("X-CoDiscuss-Trial-Room") or "").strip()
+
+    def guard_trial_request(self, parts):
+        """Deny local-management, admin, and cross-room routes for trial-scoped requests."""
+        if not self.trial_request():
+            return
+        if parts[:2] == ["api", "local"] or parts[:2] == ["api", "admin"]:
+            raise PermissionError(Text("试用模式不允许访问管理或本机接口"))
+        bound_room = self.trial_room_id()
+        if parts[:2] == ["api", "rooms"] and len(parts) >= 3:
+            if parts[2] in ("import", "last", "cloud-attachments"):
+                raise PermissionError(Text("试用模式不允许访问该房间接口"))
+            if not bound_room:
+                raise PermissionError(Text("试用租约尚未绑定房间"))
+            if parts[2] != bound_room:
+                raise PermissionError(Text("试用模式仅限访问当前租约绑定的房间"))
+        elif parts[:1] == ["r"] and len(parts) >= 2:
+            if not bound_room:
+                raise PermissionError(Text("试用租约尚未绑定房间"))
+            if parts[1] != bound_room:
+                raise PermissionError(Text("试用模式仅限访问当前租约绑定的房间"))
+
     def local_visitor(self, *, creating_room=False):
         """Whether this request may act as the loopback-only site's implicit administrator.
 
@@ -9879,7 +9922,7 @@ class DiscussionHandler(BaseHTTPRequestHandler):
         itself rather than another page. Programs on this computer can still send these headers; this guards browsers only.
         During creation the caller supplies a new room capability; it is not an existing room credential.
         """
-        if not self.server.local_site or (self.entry_member_request() and not creating_room):
+        if not self.server.local_site or self.trial_request() or (self.entry_member_request() and not creating_room):
             return False
         host = self.headers.get("Host", "")
         if host not in (f"127.0.0.1:{self.server.server_port}", f"localhost:{self.server.server_port}"):
@@ -9891,6 +9934,8 @@ class DiscussionHandler(BaseHTTPRequestHandler):
 
     def admin_session(self, connection):
         """Whether the request is from the administrator: a visitor of the loopback-only site itself, else a valid session."""
+        if self.trial_request():
+            return False
         return self.local_visitor() or session_valid(connection, self.admin_token())
 
     def loopback_name(self):
@@ -9903,7 +9948,7 @@ class DiscussionHandler(BaseHTTPRequestHandler):
 
     def exposed_request(self):
         """Whether reading needs a credential: the site listens beyond loopback, or is addressed by another name."""
-        return not self.server.loopback_bound or not self.loopback_name()
+        return self.trial_request() or not self.server.loopback_bound or not self.loopback_name()
 
     def secure_transport(self):
         """Whether a password sent on this request stays private: HTTPS at the proxy, else a loopback address.
@@ -9916,6 +9961,8 @@ class DiscussionHandler(BaseHTTPRequestHandler):
 
     def unrestricted(self, connection):
         """Whether this request needs no room credential: not exposed, relayed by the runner, or the administrator."""
+        if self.trial_request():
+            return False
         return not self.exposed_request() or self.bridged or session_valid(connection, self.admin_token())
 
     def listed_tokens(self):
@@ -9927,6 +9974,9 @@ class DiscussionHandler(BaseHTTPRequestHandler):
 
         `listed` also takes the runner's list of room credentials, which only the change feeds accept.
         """
+        if self.trial_request():
+            bound = self.trial_room_id()
+            return {bound} if bound else set()
         if self.unrestricted(connection):
             return None
         tokens = [self.headers.get("X-Discussion-Token", "")]
@@ -10093,7 +10143,7 @@ class DiscussionHandler(BaseHTTPRequestHandler):
     def admin_as_owner(self, connection, room_id):
         """Let a logged-in administrator, a relayed device, or a visitor of the loopback-only local site write as owner without
         the room credential: the local site already treats its visitors as the administrator. The remote entry is never local."""
-        if self.headers.get("X-Discussion-Token") or not (self.bridged or self.local_visitor() or session_valid(connection, self.admin_token())):
+        if self.trial_request() or self.headers.get("X-Discussion-Token") or not (self.bridged or self.local_visitor() or session_valid(connection, self.admin_token())):
             return
         row = connection.execute("SELECT control_hash FROM room_modes WHERE room_id=?", (room_id,)).fetchone()
         if row and row[0]:

@@ -40,6 +40,7 @@ import { use_workflow_library } from "./workflow-library.js";
 import PrivateChat from "./PrivateChat.vue";
 import SchedulerLog from "./SchedulerLog.vue";
 import FilePreview from "./FilePreview.vue";
+import InlineHtmlPool from "./InlineHtmlPool.vue";
 import { annotation_excerpts, file_preview, quote_in_room } from "./file-preview.js";
 import RoomWelcome from "./RoomWelcome.vue";
 import { busy } from "./member-actions.js";
@@ -1338,6 +1339,7 @@ function resize_nav_by_key(event) {
       <template #body><MossWindowList drawer @open-room="moss_windows_open = false; choose_room($event)" @notify-settings="moss_windows_open = false; open_settings('notify')" /></template>
     </USlideover>
     <FilePreview :split-host="preview_host" @show-files="open_split('files')" />
+    <InlineHtmlPool />
     <JoinInvitedDialog />
     <WorkspaceDialogs v-model="modal" v-model:settings-section="settings_section" v-model:reading-width="reading_width" v-model:effects="effects" v-model:fold-level="fold_level" v-model:fold-keep="fold_keep" v-model:card-text="card_text" v-model:room-archive="room_archive" :room-archive-options="ROOM_ARCHIVE_OPTIONS" :fold-options="FOLD_OPTIONS" :fold-keep-options="FOLD_KEEP_OPTIONS" :card-text-options="CARD_TEXT_OPTIONS" :reading-options="width_options" :effect-options="EFFECT_OPTIONS" :target-room="managed_room" :target-folder="target_folder" />
     <TrialTourOverlay />

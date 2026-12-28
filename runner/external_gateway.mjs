@@ -45,6 +45,13 @@ const LEVELS = new Set(['discuss', 'read']);
 // The only actions an external signer has; redeeming an invite is the one that goes without a registered key.
 export const EXTERNAL_SIGNED_ACTIONS = new Set(['external-api', 'external-repo', 'external-leave']);
 export const EXTERNAL_ACTIONS = new Set(['external-redeem', ...EXTERNAL_SIGNED_ACTIONS]);
+export const EXTERNAL_API_POST_ROUTES = new Set(['expiry', 'claim', 'decline', 'answer', 'ai', 'leave']);
+const EXTERNAL_API_POST_EXECUTION = /^executions\/[0-9]+$/;
+const CLAIM_ERRORS = new Set([
+  '远程命令缺少编号',
+  '远程命令已过期或设备时间偏差过大，请核对手机时间后重试',
+  '远程命令已执行过，不再重复执行',
+]);
 export const INVITE_COMMANDS = new Set(['guest-invite', 'room-invite', 'room-invites', 'room-invite-revoke']);
 const QUERY = /^(\?[A-Za-z0-9_.~%=&,:+-]*)?$/;
 const SUB_PATH = /^[A-Za-z0-9_.~-]+(\/[A-Za-z0-9_.~-]+)*$/;
@@ -423,7 +430,13 @@ async function drop_external(home, ctx, external_id, reason) {
 }
 
 function claim_external(home, ctx, id, sent_at) {
-  if (!ctx.lease) return claim_relayed_command(home, id, sent_at);
+  if (!ctx.lease) {
+    try { return claim_relayed_command(home, id, sent_at); }
+    catch (error) {
+      if (CLAIM_ERRORS.has(error?.message)) throw new GatewayError(400, error.message);
+      throw error;
+    }
+  }
   const now = Date.now(), seen = ctx.lease.registry?.seen;
   if (!ctx.lease.live() || !id || !Number.isFinite(sent_at) || Math.abs(now - sent_at) > COMMAND_MAX_AGE_MS
       || seen.has(id)) throw new GatewayError(403, '外部租约验证失败');
@@ -568,6 +581,11 @@ async function keep_key(home, ctx, external_id) {
   if (extended) await ctx.on_change?.();
 }
 
+/** Explicit allowlist for `external-api` POST sub-routes (mirrors `backend/external_members.py`). */
+function allows_external_post(sub) {
+  return EXTERNAL_API_POST_ROUTES.has(sub) || EXTERNAL_API_POST_EXECUTION.test(sub);
+}
+
 /** `external-api`: one member-scope request to the local website with the member's own credential. */
 async function external_api(home, ctx, external_id, entry, room, payload) {
   const { method = 'GET', path, body, token, etag } = payload || {};
@@ -579,6 +597,7 @@ async function external_api(home, ctx, external_id, entry, room, payload) {
   if (!['GET', 'POST'].includes(method) || rest === null || sub?.includes('..') || !SUB_PATH.test(sub || '') || !QUERY.test(query)) {
     throw new GatewayError(400, '外部成员请求地址无效', {}, 'bad_path');
   }
+  if (method === 'POST' && !allows_external_post(sub)) throw new GatewayError(403, '该操作不对外部成员开放', {}, 'action_forbidden');
   if (ctx.lease && sub === 'expiry') throw new GatewayError(403, '该操作不对外部成员开放', {}, 'action_forbidden');
   check_token(entry, token);
   const answer = await local_call(room, method, path, { token, external: true, fetcher: ctx.fetcher, body: method === 'POST' ? (body ?? {}) : undefined,
@@ -724,17 +743,30 @@ export async function answer_external(home, ctx, id, sealed) {
       response = await handler(home, ctx, sealed.external_id, opened.entry, room, request.payload);
     }
   } catch (error) {
-    response = { status: error instanceof GatewayError || error.code === 'guest_forbidden' ? error.status : 400,
-      body: { error: error.message, ...(error.error_text ? { error_text: error.error_text } : {}), ...(error.code ? { code: error.code } : {}) } };
+    if (error instanceof GatewayError) {
+      response = { status: error.status,
+        body: { error: error.message, ...(error.error_text ? { error_text: error.error_text } : {}), ...(error.code ? { code: error.code } : {}) } };
+    } else if (error?.code === 'guest_forbidden') {
+      response = { status: 403, body: { error: 'guest_forbidden', code: 'guest_forbidden' } };
+    } else {
+      console.error('[external_gateway]', error);
+      response = { status: 500, body: { ...text_of('外部请求处理失败'), code: 'internal_error' } };
+    }
   }
-  audit(home, { event: 'external', action: typeof request.action === 'string' ? request.action.slice(0, 40) : '',
-    route: typeof request.payload?.path === 'string' ? request.payload.path.split('?')[0].slice(0, 200) : '',
-    external: typeof sealed.external_id === 'string' ? sealed.external_id.slice(0, 32) : null, status: response.status });
-  if (request.action?.startsWith('guest-') && response.status >= 400) {
-    const code = response.body?.code || 'guest_forbidden';
+  const safe_request = request && typeof request === 'object' ? request : {};
+  const action = typeof safe_request.action === 'string' ? safe_request.action : '';
+  const route = typeof safe_request.payload?.path === 'string' ? safe_request.payload.path.split('?')[0].slice(0, 200) : '';
+  try {
+    audit(home, { event: 'external', action: action.slice(0, 40), route,
+      external: typeof sealed?.external_id === 'string' ? sealed.external_id.slice(0, 32) : null, status: response.status });
+  } catch (error) {
+    console.error('[external_gateway] audit failed', error);
+  }
+  if (action.startsWith('guest-') && response.status >= 400) {
+    const code = typeof response.body?.code === 'string' && response.body.code ? response.body.code : 'guest_forbidden';
     response.body = { ...response.body, ok: false, code, error: { message: code } };
   }
-  return { request, response };
+  return { request: safe_request, response };
 }
 
 const guest_error = () => Object.assign(new Error('guest_forbidden'), { code: 'guest_forbidden', status: 403 });

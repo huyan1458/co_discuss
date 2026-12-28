@@ -509,8 +509,7 @@ function hidden_waiting(folder) {
 }
 /**
  * The lamp for rooms a closed folder or "show more" hides, children included: the most pressing state among them, as on a
- * folded parent, breathing while any of them runs. Blue is left out: a room never opened on this device would keep the
- * lamp lit (user #17028).
+ * folded parent, green rather than blue while any of them runs.
  */
 function hidden_lamp(list) {
   let best = null;
@@ -518,11 +517,12 @@ function hidden_lamp(list) {
   const visit = (room) => {
     const state = row_attention(room);
     running ||= room_running(room);
-    if (state && state.kind !== "new" && attention_rank(state) > attention_rank(best)) best = state;
+    if (state && attention_rank(state) > attention_rank(best)) best = state;
     (children.value.get(room.id) || []).forEach(visit);
   };
   list.forEach(visit);
   if (!best) return running ? { kind: "running", label: t("进行中"), running } : null;
+  if (best.kind === "new" && running) return { kind: "running", label: t("进行中"), running: true };
   return { ...best, running };
 }
 /** The lamp on a show-more control, null when nothing is folded behind it. */

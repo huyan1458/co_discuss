@@ -16,6 +16,7 @@
 | 单独加载首页，退出后再启动旧脚本搜索 | Windows 仍收到验证页；仅保留 Profile 不足以解决本次问题 |
 | 首页加载后，从同一页面正常请求搜索接口（有头，2026-11-10） | 两端均成功返回 50 条，全程无人工点击 |
 | 首页加载后，从同一页面正常请求（无头 `linuxdo_headful: false`，2026-12-15 Windows） | `feed latest`、`search`（50 条）、`topic`（10 楼）均成功返回，无弹窗 |
+| `preflight`/`status` 返回 `ready` 后立即 `search`（2026-12-28 Windows，`headful`） | `search` 仍触发 `challenge`；用户运行 `login` 在专用窗口过验证后，复测 `search` 返回 50 条、3 帖 `topic --all`（98 楼）全部 `complete: true` |
 
 **后续排查**：先检查客户端是否仍走这条请求链，是否复用本工具的固定 Profile 和既有代理配置，再按下文的失败分类处理；不为排查反复请求受阻接口。账号登录凭据和 Cloudflare 验证状态是两回事，收到验证页时无法据此判断账号是否退出登录。`cf-mitigated: challenge` 可识别验证响应，但不能证明一定需要人工点击；Cloudflare 也有无需交互的验证类型。真正要求用户交互时再由用户处理。[响应识别](https://developers.cloudflare.com/cloudflare-challenges/challenge-types/challenge-pages/detect-response/)、[验证类型](https://developers.cloudflare.com/cloudflare-challenges/challenge-types/challenge-pages/)
 
@@ -85,7 +86,7 @@ uv run scripts/linuxdo.py <命令>   # 路径相对于本 Skill 目录
 - 会话保存在 `~/.forum-browsing/linux-do`，所有宿主共用同一份登录、锁和限流状态。
 - Windows 桌面默认启用 `linuxdo_headful: true`。每条命令后台启动专用 Chrome，创建一个最小化、不置顶的窗口。`status`、`search`、`topic`、`feed` 直接在初始页面内发起同源请求。命令成功或报错后均通过 CDP 正常关闭 Chrome，等待 10 秒仍未退出才终止本次进程。
 - 登录和匿名分别使用 `chrome-profile`、`anonymous-profile`。会话目录跨命令保留。调试端口仅监听 127.0.0.1，PID 和端口临时记在同级 `<目录名>.cdp.json`，进程退出后删除该文件。不要转发或共享调试端口。
-- 遇验证停止本轮。需要恢复时运行 `login`（匿名用 `login --anonymous`），从任务栏打开对应窗口，亲自完成验证。终端核实成功后清除验证冷却，不解除 429 冷却。脚本不自动处理验证。
+- 遇验证停止本轮。`status`/`preflight` 返回 `ready`、或用户日常浏览器已登录能正常浏览，均不代表脚本独立的 `chrome-profile` 已持有有效 `cf_clearance`；向用户解释时直接点明两个浏览器相互独立（不复制 Cookie），请其运行 `login`（匿名用 `login --anonymous`），从任务栏打开**脚本弹出的专用窗口**亲自完成验证。终端核实成功后清除验证冷却（不解除 429 冷却），随即用 `search` 复测验收。脚本不自动处理验证。
 - 保持原代理配置。显式设置 `linuxdo_headful: false` 可用无头读取；非 Windows 沿用原有启动方式。交互登录始终使用可见窗口，核验成功后自动关闭。
 - 登录凭据只存在会话目录下的 `chrome-profile` 里，由 Chrome 自动轮换。不要从日常浏览器或旧文件复制 `_t`，也不要复制整个 profile：两份副本共用同一个服务端会话，轮换后会互相顶掉。需要换位置时，整体移动这个目录。
 - 用户明确要求用自己日常的 Chrome profile 时，改用浏览器扩展连接那个 profile，在页面上核对账号后再搜索。扩展方式和脚本方式的登录状态互不证明。

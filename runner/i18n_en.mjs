@@ -1674,6 +1674,7 @@ export default {
   "外部专家暂时满员": "No external expert slots available",
   "外部成员签名无效": "Invalid external member signature",
   "外部成员请求地址无效": "Invalid external member request path",
+  "外部请求处理失败": "External request failed",
   "外部成员资格已结束": "This external membership has ended",
   "建立外部成员失败": "Could not add the external member",
   "开放目录须为本房间项目目录的序号": "Open folders must be indexes of this room's project folders",

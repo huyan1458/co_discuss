@@ -21,7 +21,7 @@ import { parseArgs } from 'node:util';
 import { ENTRY_KEY_PATTERN, verified_connection } from '../runner/entry_client.mjs';
 import { clear_instance_flag, read_os_users, secure_project_root } from '../runner/os_users.mjs';
 import { t } from '../runner/i18n.mjs';
-import { check_lease_request, is_trial_path_blocked } from '../runner/trial_lease.mjs';
+import { check_lease_request } from '../runner/trial_lease.mjs';
 import { create_direct } from './direct.mjs';
 import { login_page } from './login_page.mjs';
 import { hosted_cloud_base } from './cloud_share.mjs';
@@ -422,14 +422,16 @@ function cross_origin(request) {
  * that took the port of a stopped instance gets nothing of the request. Protection is that mark, never inferred from the
  * key: a protected account whose key is missing, malformed or unreadable is not forwarded at all.
  */
-async function forward(request, response, port, { protected: guarded = false, key = '', cloud_base = '', share_path = '' } = {}) {
+async function forward(request, response, port, { protected: guarded = false, key = '', cloud_base = '', share_path = '', trial_headers = null } = {}) {
   const target = `127.0.0.1:${port}`;
   const headers = { ...request.headers, host: target };
   if (headers.origin) headers.origin = `http://${target}`;
   delete headers.referer;
   delete headers.cookie;
-  // Only the entry speaks the handshake; a browser's own attempt is dropped.
-  for (const name of ['x-codiscuss-entry', 'x-codiscuss-nonce', 'x-codiscuss-proof']) delete headers[name];
+  // Only the entry speaks the handshake or binds trial scope; a browser's own attempt is dropped.
+  for (const name of ['x-codiscuss-entry', 'x-codiscuss-nonce', 'x-codiscuss-proof',
+    'x-codiscuss-trial-lease', 'x-codiscuss-trial-room', 'x-codiscuss-trial-workspace']) delete headers[name];
+  if (trial_headers) Object.assign(headers, trial_headers);
   delete headers[CLOUD_SHARE_BASE_HEADER];
   if (cloud_base) headers[CLOUD_SHARE_BASE_HEADER] = cloud_base;
   const unavailable = () => {
@@ -572,17 +574,23 @@ export function create_gateway({ data, now = Date.now, max_failure_entries = MAX
     // It also names the account, so the site shows who is signed in when no display name was set (#5688).
     if (path === SESSION_PATH && request.method === 'GET') return account ? send_json(response, 200, { signed_in: true, account: account.name }) : send_json(response, 401, { error: '请先登录', code: 'entry_login' });
     if (account) {
+      let trial_headers = null;
       if (account.trial === true) {
-        if (account.trial_lease_id && trial_root) {
-          const gate = check_lease_request({ root: trial_root }, account.trial_lease_id, path, now());
-          if (!gate.allowed) return send_json(response, gate.status, { error: gate.error });
-        } else if (is_trial_path_blocked(path)) {
-          return send_json(response, 403, { error: 'trial_route_forbidden' });
+        if (!account.trial_lease_id || !trial_root) {
+          return send_json(response, 403, { error: 'trial_config_missing' });
         }
+        const gate = check_lease_request({ root: trial_root }, account.trial_lease_id, path, now(), request.method);
+        if (!gate.allowed) return send_json(response, gate.status, { error: gate.error });
+        trial_headers = {
+          'x-codiscuss-trial-lease': gate.lease.id,
+          ...(gate.lease.room_id ? { 'x-codiscuss-trial-room': gate.lease.room_id } : {}),
+          ...(gate.lease.workspace_dir ? { 'x-codiscuss-trial-workspace': gate.lease.workspace_dir } : {}),
+        };
       }
       return forward(request, response, account.port, { protected: account.protected === true,
       key: account.protected === true ? instance_key(data, account.name) : '',
-      cloud_base: /^\/api\/rooms\/cloud-attachments\/[0-9a-f]{32}\/shares$/.test(path) && request.method === 'POST'
+      trial_headers,
+      cloud_base: !trial_headers && /^\/api\/rooms\/cloud-attachments\/[0-9a-f]{32}\/shares$/.test(path) && request.method === 'POST'
         ? hosted_cloud_base(data, entry_settings(data), account.name) : '' });
     }
     const page = request.method === 'GET' && String(request.headers.accept || '').includes('text/html');

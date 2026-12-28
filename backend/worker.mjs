@@ -634,7 +634,7 @@ async function handle_external_only(env, request, lease_id) {
   if (!await crypto.subtle.verify("HMAC", key, signature, encoder.encode(message))) throw forbidden;
   // Formal relay names always contain a region suffix separated by a colon.
   const target = env.RELAY.get(env.RELAY.idFromName("external_only/" + lease_id));
-  if (!socket) return forward_relay(target, await read_payload(request), undefined, undefined, undefined, undefined, env, machine_id);
+  if (!socket) return forward_relay(target, await read_payload(request), undefined, undefined, undefined, undefined, env, machine?.[1]);
   const forwarded = new Request(request);
   forwarded.headers.set("X-Relay-Role", "machine");
   forwarded.headers.set("Sec-WebSocket-Protocol", RELAY_PROTOCOL);
