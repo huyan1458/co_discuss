@@ -864,7 +864,7 @@ test("reopening a source tab as a multi-file preview keeps its shell and fallbac
   const body_end = component.indexOf('<MediaViewer v-else-if="media_kind', body_start);
   const body = render(component.slice(body_start, body_end));
   const notices = render(component.match(/<div v-if="tab\?\.edit" class="project-editor-banner[\s\S]*?(?=<div ref="editor_body")/)[0]);
-  const view = () => ({ t, tab: tab.value, source: modes.source.value, preview: modes.preview.value, remote_multi: modes.remote_multi.value,
+  const view = (in_pane = false) => ({ t, tab: tab.value, in_pane, source: modes.source.value, preview: modes.preview.value, remote_multi: modes.remote_multi.value,
     page_url: page_url.value, html_loading: loader.html_loading.value, html_frame_waiting: loader.html_frame_waiting.value,
     preview_frame_url: () => tab.value.page.url, html_frame_loaded() {},
     multi_page_notice: () => "preview unavailable", deploy_preview() {} });
@@ -874,8 +874,10 @@ test("reopening a source tab as a multi-file preview keeps its shell and fallbac
   assert.equal(modes.source.value, false);
   assert.equal(body(view(), []).children.find(node => node.type === "PreviewLoading").props.label, t("正在载入页面引用的文件…"));
   tab.value.page = { multi_file: true, url: "https://preview.test/__codiscuss_shell", tree: true, frame_ready: true };
-  const shell = body(view(), []).children.find(node => node.type === "div" && node.props?.class?.includes("project-html-slot"));
-  assert.ok(shell);
+  const shell = body(view(false), []).children.find(node => node.type === "iframe");
+  assert.equal(shell.props.src, tab.value.page.url);
+  const pooled_slot = body(view(true), []).children.find(node => node.type === "div" && node.props?.class?.includes("project-html-slot"));
+  assert.ok(pooled_slot);
   tab.value.page = { multi_file: true };
   assert.equal(modes.source.value, false);
   assert.equal(modes.remote_multi.value, true);
@@ -9370,6 +9372,38 @@ test("inline visual iframe pool re-attaches warm frames and evicts hidden ones b
     mod.clear_inline_visual_pool();
     assert.equal(mod.inline_visual_pool.length, 0);
     assert.equal(timers.size, 0);
+
+    // Ancestor overflow: hidden (e.g. a folded long answer) clips the pooled iframe inside the card.
+    const transcript = {
+      parentElement: null,
+      style: { overflowX: "hidden", overflowY: "auto" },
+      getBoundingClientRect: () => ({ left: 200, top: 80, right: 900, bottom: 700 }),
+    };
+    const folded = {
+      parentElement: transcript,
+      style: { overflowX: "hidden", overflowY: "hidden" },
+      getBoundingClientRect: () => ({ left: 220, top: 100, right: 860, bottom: 450 }),
+    };
+    const slot = { parentElement: folded };
+    const get_style = el => el.style || {};
+    const clipped = mod.compute_visual_clip(slot, transcript, { left: 220, top: 400, width: 640, height: 320 }, get_style);
+    assert.deepEqual(clipped, { hidden: false, inset: "0px 0px 270px 0px", interactive: true, mask: "" });
+    const masked_folded = {
+      parentElement: transcript,
+      style: { overflowX: "hidden", overflowY: "hidden", pointerEvents: "none", maskImage: "linear-gradient(to bottom, #000 calc(100% - 48px), transparent)" },
+      getBoundingClientRect: () => ({ left: 220, top: 100, right: 860, bottom: 450 }),
+    };
+    const masked_clip = mod.compute_visual_clip({ parentElement: masked_folded }, transcript, { left: 220, top: 360, width: 640, height: 320 }, get_style);
+    assert.deepEqual(masked_clip, { hidden: false, inset: "0px 0px 230px 0px", interactive: false, mask: "linear-gradient(to bottom, #000 42px, transparent 90px)" });
+    const completely_below = mod.compute_visual_clip(slot, transcript, { left: 220, top: 460, width: 640, height: 320 }, get_style);
+    assert.deepEqual(completely_below, { hidden: true });
+    folded.style = { overflowX: "hidden", overflowY: "hidden", visibility: "hidden" };
+    assert.deepEqual(mod.compute_visual_clip(slot, transcript, { left: 220, top: 200, width: 640, height: 100 }, get_style), { hidden: true });
+    // Pool must stay inside .channel-shell's isolated stacking context so header/composer/toolbars remain above it.
+    const pool_vue = readFileSync(new URL("../frontend/InlineHtmlPool.vue", import.meta.url), "utf8");
+    assert.equal(pool_vue.includes("<Teleport"), false);
+    const preview_vue = readFileSync(new URL("../frontend/FilePreview.vue", import.meta.url), "utf8");
+    assert.equal(/<Teleport[^>]*>[\s\S]{0,120}project-html-pool/.test(preview_vue), false);
   } finally {
     globalThis.window = prev_window;
   }

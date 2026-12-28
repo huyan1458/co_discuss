@@ -6197,8 +6197,8 @@ def append_steward_trigger(connection, room, payload, actor):
 
 
 def moss_bot_room_visible(connection, room_id):
-    """Limit Bot cross-room reads to the ordinary rooms in the MOSS directory."""
-    return connection.execute("SELECT 1 FROM room_directory WHERE room_id=? AND system_kind=''", (room_id,)).fetchone() is not None
+    """Allow Bot cross-room access to ordinary project rooms and the MOSS steward window."""
+    return connection.execute("SELECT 1 FROM room_directory WHERE room_id=? AND system_kind IN ('', 'steward')", (room_id,)).fetchone() is not None
 
 
 def moss_relay_setting(home):
@@ -10472,8 +10472,11 @@ class DiscussionHandler(BaseHTTPRequestHandler):
 
             def room_tools(name, ticket, link, args):
                 def rooms(db):
+                    rows = [row for row in list_rooms(db)["rooms"] if row.get("system_kind") in ("", "steward")]
+                    rows.sort(key=lambda row: (bool(row.get("archived")), row.get("system_kind") != "steward", -(row.get("latest_id") or 0)))
                     return [{key: row[key] for key in ("id", "title", "archived")}
-                            for row in list_rooms(db, project_only=True)["rooms"]]
+                            | ({"kind": "steward"} if row.get("system_kind") == "steward" else {})
+                            for row in rows]
 
                 hooks = {"list": query_messages, "message": get_message, "execution": execution_detail,
                          "rooms": rooms, "visible": moss_bot_room_visible, "send": post_host_relay,

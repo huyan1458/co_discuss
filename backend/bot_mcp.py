@@ -79,7 +79,12 @@ IDENTIFIER = {"type": "integer", "minimum": 1}
 ROOM_ARGUMENT = {"room_id": {"type": "string", "maxLength": 100}}
 REQUEST_IDS = {"type": "array", "items": IDENTIFIER, "maxItems": 50, "uniqueItems": True}
 TOOL_ARGUMENTS.update({
-    "codiscuss_list_rooms": (("ticket",), {}, "List same-site collaboration rooms visible from this Bot window."),
+    "codiscuss_list_rooms": (("ticket",), {
+        "query": {"type": "string", "maxLength": 256},
+        "include_archived": {"type": "boolean", "default": False},
+        "limit": {"type": "integer", "minimum": 1, "maximum": 100, "default": 50},
+        "offset": {"type": "integer", "minimum": 0, "default": 0},
+    }, "List same-site collaboration rooms visible from this Bot window. Excludes archived rooms by default; use query, offset and limit to page."),
     "codiscuss_room_view": (("ticket",), ROOM_ARGUMENT, "Read the room and member display names; defaults to the task room."),
     "codiscuss_message_view": (("ticket", "message_id"), {**ROOM_ARGUMENT, "message_id": IDENTIFIER},
                               "Read the exact numbered message within the discussion boundary."),

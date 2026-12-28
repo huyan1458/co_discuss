@@ -216,12 +216,12 @@ def remind_child(connection, row, host):
 
 
 def bot_relay_recipient(connection, receipt_id, source):
-    """Resolve the live dedicated Bot tied to this relay, if the destination remains a project room."""
+    """Resolve the live dedicated Bot tied to this relay, if the destination remains a project room or the MOSS steward window."""
     return connection.execute("""SELECT active.id FROM bot_relay_seats relay
         JOIN room_relay_sends sent ON sent.message_id=relay.message_id
         LEFT JOIN room_directory source ON source.room_id=sent.room_id AND source.archived=0 AND source.system_kind='steward_bot'
         LEFT JOIN moss_external_bots window ON window.room_id=source.room_id
-        LEFT JOIN room_directory target ON target.room_id=sent.target_room_id AND target.system_kind=''
+        LEFT JOIN room_directory target ON target.room_id=sent.target_room_id AND target.system_kind IN ('', 'steward')
         LEFT JOIN room_members active ON active.id=relay.member_id AND active.status='active'
         AND active.role='host' AND active.access='runner' AND active.room_id=window.room_id
         AND active.adapter=window.adapter AND target.room_id IS NOT NULL

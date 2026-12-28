@@ -1,6 +1,6 @@
 <script setup>
 import { onBeforeUnmount, watch } from "vue";
-import { clear_inline_visual_pool, inline_visual_pool } from "./inline-visual-pool.js";
+import { clear_inline_visual_pool, compute_visual_clip, inline_visual_pool } from "./inline-visual-pool.js";
 
 function frame_ref(entry, el) {
   entry.el = el || null;
@@ -21,8 +21,10 @@ function frame_style(entry) {
       width: `${rect.width}px`,
       height: `${rect.height}px`,
       clipPath: clip?.inset ? `inset(${clip.inset})` : undefined,
+      maskImage: clip?.mask || undefined,
+      WebkitMaskImage: clip?.mask || undefined,
       visibility: "visible",
-      pointerEvents: "auto",
+      pointerEvents: clip?.interactive === false ? "none" : "auto",
       zIndex: "1",
     };
   }
@@ -32,6 +34,8 @@ function frame_style(entry) {
     width: `${entry.width || 480}px`,
     height: `${entry.height || 220}px`,
     clipPath: undefined,
+    maskImage: undefined,
+    WebkitMaskImage: undefined,
     visibility: "hidden",
     pointerEvents: "none",
     zIndex: "-1",
@@ -69,27 +73,21 @@ function sync_rects() {
     };
     entry.width = next.width;
     entry.height = next.height;
+    // Fast-path: skip ancestor style walks when completely outside the viewport.
+    if (next.top + next.height <= 0 || next.top >= window.innerHeight || next.left + next.width <= 0 || next.left >= window.innerWidth) {
+      entry.rect = null;
+      if (!entry.clip?.hidden) entry.clip = { hidden: true };
+      continue;
+    }
     const prev = entry.rect;
     if (!prev || prev.left !== next.left || prev.top !== next.top || prev.width !== next.width || prev.height !== next.height) {
       entry.rect = next;
     }
     const transcript = owner.get_transcript?.();
-    if (transcript) {
-      const bounds = transcript.getBoundingClientRect();
-      const top = Math.max(0, Math.round(bounds.top - next.top));
-      const right = Math.max(0, Math.round(next.left + next.width - bounds.right));
-      const bottom = Math.max(0, Math.round(next.top + next.height - bounds.bottom));
-      const left = Math.max(0, Math.round(bounds.left - next.left));
-      if (top + bottom >= next.height || left + right >= next.width) {
-        entry.clip = { hidden: true };
-      } else {
-        const inset = (top || right || bottom || left) ? `${top}px ${right}px ${bottom}px ${left}px` : "";
-        if (!entry.clip || entry.clip.hidden || entry.clip.inset !== inset) {
-          entry.clip = { hidden: false, inset };
-        }
-      }
-    } else if (!entry.clip || entry.clip.hidden || entry.clip.inset) {
-      entry.clip = { hidden: false, inset: "" };
+    const next_clip = compute_visual_clip(slot, transcript, next);
+    if (!entry.clip || entry.clip.hidden !== next_clip.hidden || entry.clip.inset !== next_clip.inset
+        || entry.clip.interactive !== next_clip.interactive || entry.clip.mask !== next_clip.mask) {
+      entry.clip = next_clip;
     }
   }
   if (has_active) raf = window.requestAnimationFrame(sync_rects);
@@ -110,18 +108,16 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <Teleport to="body">
-    <div v-if="inline_visual_pool.length" class="channel-inline-html-pool">
-      <iframe v-for="entry in inline_visual_pool" :key="entry.key" :ref="el => frame_ref(entry, el)"
-        class="channel-inline-html-pool-frame"
-        :style="frame_style(entry)"
-        :aria-hidden="!(entry.owner && entry.ready && !entry.clip?.hidden)"
-        :tabindex="entry.owner && entry.ready && !entry.clip?.hidden ? undefined : -1"
-        :sandbox="entry.sandbox"
-        referrerpolicy="no-referrer"
-        :srcdoc="entry.srcdoc"
-        :title="entry.title"
-        @load="frame_loaded(entry)"></iframe>
-    </div>
-  </Teleport>
+  <div v-if="inline_visual_pool.length" class="channel-inline-html-pool">
+    <iframe v-for="entry in inline_visual_pool" :key="entry.key" :ref="el => frame_ref(entry, el)"
+      class="channel-inline-html-pool-frame"
+      :style="frame_style(entry)"
+      :aria-hidden="!(entry.owner && entry.ready && !entry.clip?.hidden)"
+      :tabindex="entry.owner && entry.ready && !entry.clip?.hidden ? undefined : -1"
+      :sandbox="entry.sandbox"
+      referrerpolicy="no-referrer"
+      :srcdoc="entry.srcdoc"
+      :title="entry.title"
+      @load="frame_loaded(entry)"></iframe>
+  </div>
 </template>

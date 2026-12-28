@@ -293,7 +293,7 @@ const awaiting_page = computed(() => format.value === "html" && !source.value &&
   && !tab.value?.page && !tab.value?.page_error);
 const showing_source = computed(() => preview.value?.text != null && !tab.value?.page?.tree_opening && (!can_render.value || source.value) && !awaiting_page.value);
 // Whether the HTML frame has drawn the current page; until then the loading view covers its blank white.
-const active_html_ready = computed(() => Boolean(active_html_entry.value?.ready));
+const active_html_ready = computed(() => Boolean(in_pane.value ? active_html_entry.value?.ready : inline_frame_ready.value));
 const frame_ready = computed(() => active_html_ready.value);
 const html_frame_waiting = computed(() => !(tab.value?.page?.tree ? tab.value.page.frame_ready : active_html_ready.value));
 const file_loading_label = computed(() => {
@@ -383,7 +383,10 @@ const HTML_POOL_IDLE_MS = 5 * 60 * 1000;
 const html_pool = reactive([]);
 const html_pool_active_key = ref("");
 const html_pool_rect = ref(null);
-const html_frame = computed(() => active_html_entry.value?.el || null);
+const html_frame = computed(() => in_pane.value ? (active_html_entry.value?.el || null) : inline_html_frame.value);
+const inline_html_frame = ref(null);
+const inline_frame_ready = ref(false);
+watch(() => [html_preview.value, page_url.value], () => { inline_frame_ready.value = Boolean(RELAY_FRAME); });
 
 function hash_html_text(text) {
   let hash = 2166136261;
@@ -442,7 +445,7 @@ const active_html_entry = computed(() => {
   return html_pool.find(entry => entry.key === spec.key) || null;
 });
 
-const pool_showing = computed(() => Boolean(preview_visible.value && active_html_spec.value && active_html_entry.value));
+const pool_showing = computed(() => Boolean(in_pane.value && preview_visible.value && active_html_spec.value && active_html_entry.value));
 
 function clear_entry_timer(entry) {
   if (entry?.evict_timer) {
@@ -557,7 +560,7 @@ function pool_frame_style(entry) {
       height: `${rect.height}px`,
       visibility: waiting ? "hidden" : "visible",
       pointerEvents: waiting ? "none" : "auto",
-      zIndex: in_pane.value ? "2" : "50",
+      zIndex: "3",
     };
   }
   return {
@@ -611,9 +614,9 @@ watch(pool_showing, (showing) => {
   }
 }, { flush: "post" });
 
-watch([active_html_spec, preview_visible], ([spec, visible]) => {
+watch([active_html_spec, preview_visible, in_pane], ([spec, visible, split]) => {
   const prev_key = html_pool_active_key.value;
-  if (spec && visible) {
+  if (spec && visible && split) {
     // Evict older entries belonging to the same tab if its document or URL changed.
     for (let index = html_pool.length - 1; index >= 0; index--) {
       const candidate = html_pool[index];
@@ -675,6 +678,16 @@ const redeemed_preview_urls = new Set();
 function preview_frame_url() {
   const page = tab.value?.page;
   return page?.local && redeemed_preview_urls.has(page.url) ? page.view_url : page_url.value;
+}
+
+function html_frame_loaded() {
+  const page = tab.value?.page;
+  if (page?.local && page.url) {
+    redeemed_preview_urls.add(page.url);
+    if (redeemed_preview_urls.size > 32) redeemed_preview_urls.delete(redeemed_preview_urls.values().next().value);
+  }
+  inline_frame_ready.value = true;
+  if (relay_frame_loaded(inline_html_frame.value, html_preview.value)) apply_attachment_theme();
 }
 
 function apply_attachment_theme() {
@@ -1242,7 +1255,15 @@ function mount_tree_preview(item, frame) {
   };
 }
 
-// Tree preview handshakes are bound per pooled iframe entry in pool_frame_ref so switching rooms keeps them alive.
+// Tree preview handshakes are bound per pooled iframe entry in pool_frame_ref when in_pane,
+// and on the inline modal iframe when !in_pane.
+watch([inline_html_frame, active_id, preview_visible, source, in_pane], ([frame, , visible, show_source, split], _previous, on_cleanup) => {
+  const item = tab.value;
+  if (!split && frame && visible && !show_source && item?.page?.tree) {
+    const cleanup = mount_tree_preview(item, frame);
+    if (cleanup) on_cleanup(cleanup);
+  }
+}, { flush: "post" });
 
 /** Give a media tab its playable address: a stream of the computer's website, or the whole file through the relay. */
 async function show_original() {
@@ -2452,7 +2473,9 @@ onBeforeUnmount(() => {
       <div ref="editor_body" class="project-editor-body" :style="{ '--file-font-scale': font_scale }">
         <PreviewLoading v-if="html_loading" :key="tab.id" class="project-html-loading" :cloud="html_loading.cloud" :label="html_loading.label" :progress="html_loading.progress || 0" />
         <DiffViewer v-if="tab?.diff" :key="tab.id" :diff="tab.diff" />
-        <div v-else-if="page_url && !source && !tab?.page?.tree_opening" ref="html_slot" class="project-html-slot" :class="{ 'is-drawing': html_frame_waiting }"></div>
+        <div v-else-if="in_pane && page_url && !source && !tab?.page?.tree_opening" ref="html_slot" class="project-html-slot" :class="{ 'is-drawing': html_frame_waiting }"></div>
+        <iframe v-else-if="page_url && !source && !tab?.page?.tree_opening" ref="inline_html_frame" class="project-html-preview" :class="{ 'is-drawing': html_frame_waiting }"
+          :key="page_url" allow="fullscreen" referrerpolicy="no-referrer" :src="preview_frame_url()" :title="t('HTML 文件预览')" @load="html_frame_loaded"></iframe>
         <MediaViewer v-else-if="media_kind === 'image' && !source" key="image-preview" kind="image" :url="tab.media?.url || ''" :name="preview_name"
           :request="tab.request" :read-error="tab.media_error || tab.error" :progress="tab.media_progress" :retry-read="() => load(tab)"
           :save-original="tab.media?.preview ? download_current_file : null" :cloud-load="can_cloud_load_tab ? load_tab_via_cloud : null"
@@ -2508,7 +2531,10 @@ onBeforeUnmount(() => {
             <tr v-for="(cue, index) in cues" :key="index"><td class="project-table-number">{{ index + 1 }}</td><td>{{ cue.start }}</td><td>{{ cue.end }}</td><td class="is-text">{{ cue.text }}</td></tr>
           </tbody></table>
         </div>
-        <div v-else-if="preview && format === 'html' && can_render" ref="html_slot" class="project-html-slot" :class="{ 'is-drawing': html_frame_waiting }"></div>
+        <div v-else-if="in_pane && preview && format === 'html' && can_render" ref="html_slot" class="project-html-slot" :class="{ 'is-drawing': html_frame_waiting }"></div>
+        <iframe v-else-if="preview && format === 'html' && can_render" ref="inline_html_frame" class="project-html-preview"
+          :class="{ 'is-themed-attachment': tab.visual, 'is-visual': tab.visual, 'is-drawing': !frame_ready }"
+          :key="RELAY_FRAME ? html_preview : tab.id" :sandbox="tab.visual ? INLINE_VISUAL_SANDBOX : HTML_SANDBOX" referrerpolicy="no-referrer" :src="RELAY_FRAME || undefined" :srcdoc="RELAY_FRAME ? undefined : html_preview" :title="t('HTML 文件预览')" @load="html_frame_loaded"></iframe>
         <div v-else-if="preview" ref="markdown_scroll" v-keep-reading class="project-markdown-scroll" tabindex="0" @scroll.passive="schedule_offer" @scroll.capture.passive="follow_inner_scroll" @click="open_mark_at"
           @wheel.passive="stop_following" @touchmove.passive="stop_following" @keydown="stop_following" @pointerdown="stop_following"><div ref="markdown_body" class="markdown-body project-markdown-preview" @click="open_markdown_image" v-html="rendered"></div>
           <button v-for="mark in file_marks" :key="mark.id" type="button" class="excerpt-mark" :style="{ left: `${mark.left}px`, top: `${mark.top}px` }" :title="t('注释 {value1}：点击修改批注', { value1: mark.number })" :aria-label="t('修改注释 {value1} 的批注', { value1: mark.number })" @click="open_mark(mark.id)">{{ mark.number }}</button></div>
@@ -2558,24 +2584,22 @@ onBeforeUnmount(() => {
     </template>
   </UModal>
 
-  <!-- Persistent HTML iframe pool: kept alive outside UModal so switching rooms or minimizing doesn't reload pages. -->
-  <Teleport to="body">
-    <div v-if="html_pool.length" class="project-html-pool">
-      <iframe v-for="entry in html_pool" :key="entry.key" :ref="el => pool_frame_ref(entry, el)"
-        class="project-html-preview project-html-pool-frame"
-        :class="{ 'is-themed-attachment': entry.visual, 'is-visual': entry.visual }"
-        :style="pool_frame_style(entry)"
-        :aria-hidden="!(pool_showing && entry.key === html_pool_active_key)"
-        :tabindex="pool_showing && entry.key === html_pool_active_key ? undefined : -1"
-        :allow="entry.allow"
-        :sandbox="entry.sandbox"
-        referrerpolicy="no-referrer"
-        :src="entry.src"
-        :srcdoc="entry.srcdoc"
-        :title="t('HTML 文件预览')"
-        @load="pool_frame_loaded(entry)"></iframe>
-    </div>
-  </Teleport>
+  <!-- Persistent HTML iframe pool inside .channel-shell: kept alive across room switches without breaking isolation. -->
+  <div v-if="html_pool.length" class="project-html-pool">
+    <iframe v-for="entry in html_pool" :key="entry.key" :ref="el => pool_frame_ref(entry, el)"
+      class="project-html-preview project-html-pool-frame"
+      :class="{ 'is-themed-attachment': entry.visual, 'is-visual': entry.visual }"
+      :style="pool_frame_style(entry)"
+      :aria-hidden="!(pool_showing && entry.key === html_pool_active_key)"
+      :tabindex="pool_showing && entry.key === html_pool_active_key ? undefined : -1"
+      :allow="entry.allow"
+      :sandbox="entry.sandbox"
+      referrerpolicy="no-referrer"
+      :src="entry.src"
+      :srcdoc="entry.srcdoc"
+      :title="t('HTML 文件预览')"
+      @load="pool_frame_loaded(entry)"></iframe>
+  </div>
 
   <!-- Folded: a floating button on a screen edge, over every channel and room, until the files are closed. -->
   <Teleport to="body">

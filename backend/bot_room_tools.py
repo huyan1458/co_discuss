@@ -159,6 +159,30 @@ def read_reply(connection, ticket, member, receipt_id, hooks):
     return bot_mcp.tool_result(result)
 
 
+def list_rooms_page(connection, args, hooks):
+    """Return a bounded page of visible rooms, active and filtered before slicing."""
+    query = args.get("query", "")
+    include_archived = args.get("include_archived", False)
+    limit = args.get("limit", 50)
+    offset = args.get("offset", 0)
+    if (not isinstance(query, str) or len(query) > 256 or type(include_archived) is not bool
+            or type(limit) is not int or not 1 <= limit <= 100
+            or type(offset) is not int or offset < 0):
+        return bot_mcp.tool_error("invalid_arguments")
+    rows = hooks["rooms"](connection)
+    needle = query.strip().lower()
+    matched = [row for row in rows
+               if (include_archived or not row.get("archived"))
+               and (not needle or needle in (row.get("title") or "").lower() or needle in row["id"].lower()
+                    or (row.get("kind") == "steward" and any(needle in alias for alias in ("moss", "steward", "主理人", "moss主理人"))))]
+    page = matched[offset:offset + limit]
+    has_more = offset + len(page) < len(matched)
+    return bot_mcp.tool_result({
+        "rooms": page, "total": len(matched), "offset": offset, "has_more": has_more,
+        **({"next_offset": offset + len(page)} if has_more else {}),
+    })
+
+
 def dispatch(connection, name, ticket, link, args, hooks):
     """Route allowlisted operations without accepting credentials or actor IDs from Grok."""
     source = ticket["room_id"]
@@ -170,7 +194,7 @@ def dispatch(connection, name, ticket, link, args, hooks):
             return bot_mcp.tool_result(decline_requests(connection, source, member,
                                                        {"request_ids": args["request_ids"], "outcome": "declined"}))
         if name == "codiscuss_list_rooms":
-            return bot_mcp.tool_result({"rooms": hooks["rooms"](connection)})
+            return list_rooms_page(connection, args, hooks)
         if name == "codiscuss_room_reply":
             return read_reply(connection, ticket, member, args["receipt_id"], hooks)
         target = args.get("room_id", source)

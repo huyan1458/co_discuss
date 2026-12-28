@@ -430,13 +430,13 @@
       "type": "text/javascript; charset=utf-8"
     },
     "/modern.css": {
-      "sha256": "b61f73cb27bb8796da5262ddd1f810d88ae487562f23a5f646a542fed4214c5d",
+      "sha256": "04bcddb5adaa0f9e723b66dc208b9efe3061a4d241712a259c16f6a3d512b633",
       "size": 1159962,
       "type": "text/css; charset=utf-8"
     },
     "/modern.js": {
-      "sha256": "a3e8d341d34771ab80e0abd10dcad5416a4c2429316c8c37af51ae735baeac24",
-      "size": 5107439,
+      "sha256": "dd3e2c09a662d4948991b944258ec54e7eb20b92d258848b0da4b8385e6b216f",
+      "size": 5109603,
       "type": "text/javascript; charset=utf-8"
     },
     "/office/assets/pptx-source-worker-559Vl2R3.mjs": {
@@ -1960,5 +1960,5 @@
       "type": "text/javascript; charset=utf-8"
     }
   },
-  "signature": "n910eOT6KSY_ToPpUKvS60qoVzWkSOZ1oI0QnN-Gy7N0AblGuHybQmCWsm1sL7SW9rnGafh_c2tPX22EckgLBA"
+  "signature": "rRP1HxdOuuvENG6P0wY1oXOapr3iwfSSCAupzN8HZtkOxl3LHHa9s4G_RGXgLK9XE951wCz2ZxKiNbeK4U9tBw"
 }

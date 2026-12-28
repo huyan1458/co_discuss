@@ -288,8 +288,14 @@ class BotMCPTests(unittest.TestCase):
         host = next(row for row in client.room(f"/{target}")[1]["free"]["members"] if row["role"] == "host")
         self._answer_host(client, target, host, "finished earlier task")
         _, ticket, _ = client.start(source, "Look up Target and ask the host")
-        rooms = client.tool("list_rooms", ticket=ticket)["structuredContent"]["rooms"]
-        self.assertEqual({room["id"] for room in rooms}, {target, next_room})
+        rooms_page = client.tool("list_rooms", ticket=ticket)["structuredContent"]
+        self.assertEqual({room["id"] for room in rooms_page["rooms"]}, {target, next_room})
+        self.assertEqual((rooms_page["total"], rooms_page["offset"], rooms_page["has_more"]), (2, 0, False))
+        filtered = client.tool("list_rooms", ticket=ticket, query="targ")["structuredContent"]
+        self.assertEqual([room["id"] for room in filtered["rooms"]], [target])
+        paged = client.tool("list_rooms", ticket=ticket, limit=1, offset=0)["structuredContent"]
+        self.assertEqual((len(paged["rooms"]), paged["has_more"], paged["next_offset"]), (1, True, 1))
+        self.assertTrue(client.tool("list_rooms", ticket=ticket, limit=0)["isError"])
         message = client.tool("message_view", ticket=ticket, room_id=target, message_id=target_message)
         self.assertEqual(message["structuredContent"]["message"]["text"], "readable target message")
         denied = client.tool("message_view", ticket=ticket, room_id=hidden, message_id=hidden_message)
@@ -322,6 +328,30 @@ class BotMCPTests(unittest.TestCase):
         history = client.tool("message_list", ticket=next_ticket, room_id=next_room, author="Claude",
                               query="Next status confirmed")["structuredContent"]["messages"]
         self.assertEqual([row["id"] for row in history], [reply["message"]["id"]])
+
+    def test_bot_window_can_ask_steward_and_receive_reply(self):
+        client = self._start_client()
+        source = client.create()["id"]
+        steward_id = self._steward_room(client)
+        steward_host = next(row for row in client.room(f"/{steward_id}")[1]["free"]["members"] if row["role"] == "host")
+        project = self._project_room(client, "Project")
+        _, ticket, _ = client.start(source, "Forward to MOSS steward")
+        rooms = client.tool("list_rooms", ticket=ticket)["structuredContent"]["rooms"]
+        self.assertEqual(rooms[0]["id"], steward_id)
+        self.assertEqual(rooms[0].get("kind"), "steward")
+        found = client.tool("list_rooms", ticket=ticket, query="主理人")["structuredContent"]["rooms"]
+        self.assertEqual([room["id"] for room in found], [steward_id])
+        self.assertEqual({room["id"] for room in rooms}, {steward_id, project})
+        ask = client.tool("room_ask", ticket=ticket, room_id=steward_id, text="Daily digest ready",
+                          submission_id="window-ask-steward-1")
+        self.assertFalse(ask.get("isError"), ask)
+        receipt_id = ask["structuredContent"]["receipt_id"]
+        self.assertTrue(client.tool("submit_answer", ticket=ticket, answer="Forwarded to MOSS")["structuredContent"]["ok"])
+        self._answer_host(client, steward_id, steward_host, "Received digest")
+        followup, followup_ticket = client.claim_bot(source)
+        self.assertEqual([(row["purpose"], row["message_id"]) for row in followup["requests"]], [("notice", receipt_id)])
+        reply = client.tool("room_reply", ticket=followup_ticket, receipt_id=receipt_id)["structuredContent"]
+        self.assertEqual((reply["state"], reply["message"]["text"]), ("completed", "Received digest"))
 
     def test_bot_window_cannot_create_rooms_or_bypass_moss_send_setting(self):
         client = self._start_client()
@@ -568,9 +598,9 @@ class BotMCPTests(unittest.TestCase):
         settings = self._schedule_handoff(room, "steward", instruction="请按热点建房")
         _, ticket = self._scheduled_run(client, room, "e")
         hot = self._upload(client, ticket, "hot.txt", b"hot")
-        # The Bot's own room_ask never reaches the steward, whatever the owner set.
-        ask = dict(ticket=ticket, room_id=steward, text="派活", submission_id="window-ask-steward")
-        self.assertTrue(client.tool("room_ask", **ask)["isError"])
+        # The steward window is now visible for two-way Bot <-> steward calls; scheduled handoff still expects no reply.
+        rooms = client.tool("list_rooms", ticket=ticket)["structuredContent"]["rooms"]
+        self.assertEqual(rooms[0]["id"], steward)
         self.assertEqual(client.room(f"/{steward}/messages")[1]["messages"], [])
         self.assertTrue(client.tool("submit_answer", ticket=ticket, answer="今日热点 " + hot["placeholder"],
                                     attachment_ids=[hot["attachment_id"]])["structuredContent"]["ok"])

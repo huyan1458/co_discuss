@@ -113,3 +113,62 @@ export function clear_inline_visual_pool() {
     entry.el = null;
   }
 }
+
+/**
+ * Compute clip-path inset, interactivity, and optional bottom fade mask for a pooled iframe
+ * relative to `rect`, intersecting every clipping ancestor (e.g. folded answer cards with
+ * overflow: hidden) up to `transcript`.
+ */
+export function compute_visual_clip(slot, transcript, rect, get_style = el => window.getComputedStyle(el)) {
+  let visible_top = rect.top;
+  let visible_right = rect.left + rect.width;
+  let visible_bottom = rect.top + rect.height;
+  let visible_left = rect.left;
+  let interactive = true;
+  let mask_bottom = null;
+
+  let current = slot?.parentElement || null;
+  while (current) {
+    const style = get_style(current);
+    if (style.visibility === "hidden" || style.display === "none" || style.opacity === "0") {
+      return { hidden: true };
+    }
+    if (style.pointerEvents === "none") interactive = false;
+    const is_transcript = current === transcript;
+    const clip_x = is_transcript || (style.overflowX && style.overflowX !== "visible");
+    const clip_y = is_transcript || (style.overflowY && style.overflowY !== "visible");
+    if (clip_x || clip_y) {
+      const bounds = current.getBoundingClientRect();
+      if (clip_y) {
+        visible_top = Math.max(visible_top, bounds.top);
+        if (bounds.bottom < visible_bottom) {
+          visible_bottom = bounds.bottom;
+          const has_mask = (style.maskImage && style.maskImage !== "none") || (style.webkitMaskImage && style.webkitMaskImage !== "none");
+          if (has_mask) mask_bottom = bounds.bottom - rect.top;
+        }
+      }
+      if (clip_x) {
+        visible_left = Math.max(visible_left, bounds.left);
+        visible_right = Math.min(visible_right, bounds.right);
+      }
+      if (visible_bottom <= visible_top || visible_right <= visible_left) {
+        return { hidden: true };
+      }
+    }
+    if (is_transcript) break;
+    current = current.parentElement;
+  }
+
+  const top = Math.max(0, Math.round(visible_top - rect.top));
+  const right = Math.max(0, Math.round(rect.left + rect.width - visible_right));
+  const bottom = Math.max(0, Math.round(rect.top + rect.height - visible_bottom));
+  const left = Math.max(0, Math.round(visible_left - rect.left));
+  if (top + bottom >= rect.height || left + right >= rect.width) {
+    return { hidden: true };
+  }
+  const inset = (top || right || bottom || left) ? `${top}px ${right}px ${bottom}px ${left}px` : "";
+  const mask = mask_bottom !== null
+    ? `linear-gradient(to bottom, #000 ${Math.max(0, Math.round(mask_bottom - 48))}px, transparent ${Math.round(mask_bottom)}px)`
+    : "";
+  return { hidden: false, inset, interactive, mask };
+}
