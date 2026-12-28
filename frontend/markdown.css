@@ -74,7 +74,7 @@ html[data-theme="channel-light"] .markdown-body {
 .markdown-body th { background: var(--markdown-panel); font-weight: 650; }
 /* Rows a folded message does not show: they take no height but still set the column widths, so expanding keeps the table's width.
    The zero line height and padding hold the row flat where a browser treats `collapse` as `hidden`. */
-.markdown-body tr.markdown-folded-row { visibility: collapse; }
+.markdown-body tr.markdown-folded-row { visibility: collapse; user-select: none; }
 .markdown-body tr.markdown-folded-row > :is(th, td) { padding-block: 0; border-block-width: 0; line-height: 0; }
 .markdown-body tr.markdown-folded-row * { line-height: 0; }
 .markdown-body img { max-width: 100%; height: auto; }

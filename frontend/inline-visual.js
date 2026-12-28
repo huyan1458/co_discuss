@@ -283,17 +283,34 @@ function start_visual_frame(measure, submit) {
     // Opaque-origin frames do not bubble wheel, touch or key events out to the transcript, so forward unconsumed scroll
     // inputs to the parent; otherwise room-settle snaps upward scrolls back and reader-scroll tracking misses them.
     const post_input = (input) => parent.postMessage({ codiscuss_visual_input: input }, "*");
+    // Keep touch selection inside the frame from driving transcript scroll tracking.
+    const has_selection = () => {
+      const sel = globalThis.getSelection?.();
+      return Boolean(sel && !sel.isCollapsed);
+    };
+    let selecting_touch = false;
+    let started_selecting = false;
     addEventListener("wheel", (event) => {
       if (!event.defaultPrevented) post_input({ type: "wheel", deltaY: event.deltaY });
     }, { passive: true });
     addEventListener("touchstart", (event) => {
-      if (!event.defaultPrevented) post_input({ type: "touchstart", y: event.touches?.[0]?.screenY ?? null });
+      if (event.defaultPrevented) return;
+      started_selecting = has_selection();
+      selecting_touch = started_selecting;
+      if (!started_selecting) post_input({ type: "touchstart", y: event.touches?.[0]?.screenY ?? null });
     }, { passive: true });
     addEventListener("touchmove", (event) => {
-      if (!event.defaultPrevented && event.touches?.length === 1) post_input({ type: "touchmove", y: event.touches[0].screenY });
+      if (event.defaultPrevented || event.touches?.length !== 1) return;
+      if (selecting_touch || has_selection()) { selecting_touch = true; return; }
+      post_input({ type: "touchmove", y: event.touches[0].screenY });
     }, { passive: true });
     for (const type of ["touchend", "touchcancel"]) {
-      addEventListener(type, () => post_input({ type }), { passive: true });
+      addEventListener(type, () => {
+        const suppress = started_selecting;
+        started_selecting = false;
+        selecting_touch = false;
+        if (!suppress) post_input({ type });
+      }, { passive: true });
     }
     const SCROLL_KEYS = new Set(["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "]);
     addEventListener("keydown", (event) => {

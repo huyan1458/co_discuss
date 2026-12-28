@@ -8205,11 +8205,13 @@ test("only an inline visual offers submit, and a panel's result replaces its own
 
 test("an inline visual forwards unconsumed scroll input to its parent and ignores other frames or prevented events", () => {
   const listeners = new Map(), posted = [];
+  let selection_collapsed = true;
   const window_stub = {
     addEventListener(type, handler) {
       if (!listeners.has(type)) listeners.set(type, []);
       listeners.get(type).push(handler);
     },
+    getSelection: () => ({ isCollapsed: selection_collapsed }),
     document: { documentElement: { addEventListener() {}, style: {} } },
     parent: { postMessage: (data) => posted.push(data) },
   };
@@ -8223,6 +8225,18 @@ test("an inline visual forwards unconsumed scroll input to its parent and ignore
   emit("touchmove", { defaultPrevented: false, touches: [{ screenY: 360 }] });
   emit("touchmove", { defaultPrevented: false, touches: [{ screenY: 360 }, { screenY: 400 }] });
   emit("touchend", {});
+  // Active text selection suppresses touch forwarding so long-press selection handles do not drive transcript scroll.
+  selection_collapsed = false;
+  emit("touchstart", { defaultPrevented: false, touches: [{ screenY: 300 }] });
+  emit("touchmove", { defaultPrevented: false, touches: [{ screenY: 340 }] });
+  emit("touchend", {});
+  // Long-press starting selection mid-gesture suppresses subsequent moves, but still closes touchstart with touchend.
+  selection_collapsed = true;
+  emit("touchstart", { defaultPrevented: false, touches: [{ screenY: 300 }] });
+  selection_collapsed = false;
+  emit("touchmove", { defaultPrevented: false, touches: [{ screenY: 350 }] });
+  emit("touchend", {});
+  selection_collapsed = true;
   emit("keydown", { key: "PageUp", defaultPrevented: false, target: { tagName: "BODY" } });
   emit("keydown", { key: "ArrowUp", defaultPrevented: false, target: { tagName: "INPUT" } });
   emit("keydown", { key: " ", defaultPrevented: false, target: { tagName: "BUTTON" } });
@@ -8233,6 +8247,8 @@ test("an inline visual forwards unconsumed scroll input to its parent and ignore
     { type: "wheel", deltaY: -120 },
     { type: "touchstart", y: 300 },
     { type: "touchmove", y: 360 },
+    { type: "touchend" },
+    { type: "touchstart", y: 300 },
     { type: "touchend" },
     { type: "keydown", key: "PageUp" },
   ]);
@@ -9315,97 +9331,14 @@ test("HTML iframe keep-alive pool evicts hidden frames by TTL, LRU cap, and tab 
   assert.equal(pool.html_pool_active_key.value, "");
 });
 
-test("inline visual iframe pool re-attaches warm frames and evicts hidden ones by TTL and LRU cap", async () => {
-  const prev_window = globalThis.window;
-  const timers = new Map();
-  let next_timer = 1;
-  globalThis.window = {
-    setTimeout(fn, ms) { const id = next_timer++; timers.set(id, { fn, ms }); return id; },
-    clearTimeout(id) { timers.delete(id); },
-  };
-  try {
-    const mod = await import("../frontend/inline-visual-pool.js");
-    mod.clear_inline_visual_pool();
-    assert.equal(mod.INLINE_VISUAL_POOL_MAX_HIDDEN, 8);
-    assert.equal(mod.INLINE_VISUAL_POOL_IDLE_MS, 5 * 60 * 1000);
+test("InlineHtmlFrame stays in normal transcript flow and FilePreview pool avoids Teleport and TDZ", () => {
+  const inline_vue = readFileSync(new URL("../frontend/InlineHtmlFrame.vue", import.meta.url), "utf8");
+  assert.equal(inline_vue.includes("inline-visual-pool"), false);
+  assert.ok(inline_vue.includes("<iframe v-if=\"visible\""));
+  assert.ok(inline_vue.includes("measured <= 1"));
 
-    // Attach & detach keeps frame warm; re-attach cancels timer and notifies ready immediately.
-    let loads = 0;
-    const owner1 = { on_load() { loads++; } };
-    const entry = mod.attach_inline_visual({ key: "v1:a", visual_id: "v1", srcdoc: "<p>a</p>", title: "a", sandbox: "" }, owner1);
-    entry.ready = true;
-    mod.detach_inline_visual("v1:a", owner1);
-    assert.equal(mod.inline_visual_pool.length, 1);
-    assert.equal(timers.size, 1);
-
-    const owner2 = { on_load() { loads++; } };
-    const reused = mod.attach_inline_visual({ key: "v1:a", visual_id: "v1", srcdoc: "<p>a</p>", title: "a", sandbox: "" }, owner2);
-    assert.equal(reused, entry);
-    assert.equal(timers.size, 0);
-    assert.equal(loads, 1);
-
-    // Same visual_id with changed content key evicts previous entry immediately.
-    mod.detach_inline_visual("v1:a", owner2);
-    mod.attach_inline_visual({ key: "v1:b", visual_id: "v1", srcdoc: "<p>b</p>", title: "b", sandbox: "" }, owner2);
-    assert.equal(mod.find_inline_visual_entry("v1:a"), null);
-    assert.ok(mod.find_inline_visual_entry("v1:b"));
-
-    // LRU cap: keep at most 8 hidden entries.
-    mod.detach_inline_visual("v1:b", owner2);
-    for (let i = 1; i <= 9; i++) {
-      const o = { on_load() {} };
-      mod.attach_inline_visual({ key: `k${i}:x`, visual_id: `k${i}`, srcdoc: `<p>${i}</p>`, title: `${i}`, sandbox: "" }, o);
-      mod.detach_inline_visual(`k${i}:x`, o);
-    }
-    assert.equal(mod.inline_visual_pool.length, 8);
-    assert.equal(mod.find_inline_visual_entry("v1:b"), null);
-    assert.equal(mod.find_inline_visual_entry("k1:x"), null);
-    assert.ok(mod.find_inline_visual_entry("k9:x"));
-
-    // TTL firing evicts idle hidden entry.
-    const [[first_id, { fn, ms }]] = [...timers.entries()];
-    assert.equal(ms, 5 * 60 * 1000);
-    timers.delete(first_id);
-    fn();
-    assert.equal(mod.inline_visual_pool.length, 7);
-
-    mod.clear_inline_visual_pool();
-    assert.equal(mod.inline_visual_pool.length, 0);
-    assert.equal(timers.size, 0);
-
-    // Ancestor overflow: hidden (e.g. a folded long answer) clips the pooled iframe inside the card.
-    const transcript = {
-      parentElement: null,
-      style: { overflowX: "hidden", overflowY: "auto" },
-      getBoundingClientRect: () => ({ left: 200, top: 80, right: 900, bottom: 700 }),
-    };
-    const folded = {
-      parentElement: transcript,
-      style: { overflowX: "hidden", overflowY: "hidden" },
-      getBoundingClientRect: () => ({ left: 220, top: 100, right: 860, bottom: 450 }),
-    };
-    const slot = { parentElement: folded };
-    const get_style = el => el.style || {};
-    const clipped = mod.compute_visual_clip(slot, transcript, { left: 220, top: 400, width: 640, height: 320 }, get_style);
-    assert.deepEqual(clipped, { hidden: false, inset: "0px 0px 270px 0px", interactive: true, mask: "" });
-    const masked_folded = {
-      parentElement: transcript,
-      style: { overflowX: "hidden", overflowY: "hidden", pointerEvents: "none", maskImage: "linear-gradient(to bottom, #000 calc(100% - 48px), transparent)" },
-      getBoundingClientRect: () => ({ left: 220, top: 100, right: 860, bottom: 450 }),
-    };
-    const masked_clip = mod.compute_visual_clip({ parentElement: masked_folded }, transcript, { left: 220, top: 360, width: 640, height: 320 }, get_style);
-    assert.deepEqual(masked_clip, { hidden: false, inset: "0px 0px 230px 0px", interactive: false, mask: "linear-gradient(to bottom, #000 42px, transparent 90px)" });
-    const completely_below = mod.compute_visual_clip(slot, transcript, { left: 220, top: 460, width: 640, height: 320 }, get_style);
-    assert.deepEqual(completely_below, { hidden: true });
-    folded.style = { overflowX: "hidden", overflowY: "hidden", visibility: "hidden" };
-    assert.deepEqual(mod.compute_visual_clip(slot, transcript, { left: 220, top: 200, width: 640, height: 100 }, get_style), { hidden: true });
-    // Pool must stay inside .channel-shell's isolated stacking context so header/composer/toolbars remain above it.
-    const pool_vue = readFileSync(new URL("../frontend/InlineHtmlPool.vue", import.meta.url), "utf8");
-    assert.equal(pool_vue.includes("<Teleport"), false);
-    const preview_vue = readFileSync(new URL("../frontend/FilePreview.vue", import.meta.url), "utf8");
-    assert.equal(/<Teleport[^>]*>[\s\S]{0,120}project-html-pool/.test(preview_vue), false);
-    assert.ok(preview_vue.indexOf("watch([active_html_spec, preview_visible, in_pane]") > preview_vue.indexOf("const in_pane = computed("));
-  } finally {
-    globalThis.window = prev_window;
-  }
+  const preview_vue = readFileSync(new URL("../frontend/FilePreview.vue", import.meta.url), "utf8");
+  assert.equal(/<Teleport[^>]*>[\s\S]{0,120}project-html-pool/.test(preview_vue), false);
+  assert.ok(preview_vue.indexOf("watch([active_html_spec, preview_visible, in_pane]") > preview_vue.indexOf("const in_pane = computed("));
+  assert.ok(preview_vue.includes(".project-html-pool { position: fixed; inset: 0; z-index: 3; pointer-events: none; }"));
 });
