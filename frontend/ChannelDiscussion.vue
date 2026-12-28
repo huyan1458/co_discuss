@@ -5301,20 +5301,18 @@ function resend_failed(report) {
   prompt.value?.textareaRef?.focus();
 }
 
-/** Reuse the existing original-record actions in the message overflow menu; where retract and edit take the toolbar, reply moves here. */
+/** Reuse the existing original-record actions in the message overflow menu; private chat and read-aloud live here on every screen size. */
 function message_actions(message) {
   return [[
-    // First, since the open menu covers the toolbar pencil; same condition and flow as that pencil.
+    // First, since the open menu covers the toolbar button; same condition and flow as that button.
     ...(can_take_back(message) && editing.value.id !== message.id ? [{ label: t('从这里回退'), icon: "i-lucide-history", onSelect: () => { edit_from_menu = true; start_edit(message); } }] : []),
     ...(intervention_note(message) !== undefined ? [{ label: t('补充撤回或改派原因'), icon: "i-lucide-pencil", onSelect: () => open_intervention(message) }] : []),
-    ...(can_take_back(message) || has_private_chat(message) ? [{ label: t('回复'), icon: "i-lucide-corner-up-left", onSelect: () => reply_to(message) }] : []),
-    ...(narrow.value && speech_ready.value && !view.value.share && message.kind !== "receipt" && editing.value.id !== message.id ? [reader.state.message_id === message.id
+    ...(has_private_chat(message) ? [{ label: t('私聊：查看这次执行的过程'), icon: "i-lucide-message-square", onSelect: () => open_private_chat(act, message.author, answer_execution(message)?.id) }] : []),
+    ...(speech_ready.value && !view.value.share && message.kind !== "receipt" && editing.value.id !== message.id ? [reader.state.message_id === message.id
       ? { label: t('停止朗读'), icon: "i-lucide-square", onSelect: () => reader.stop() }
       : { label: t('朗读'), icon: "i-lucide-volume-2", onSelect: () => reader.start(message.id) }] : []),
-    ...(message.text && !message.withdrawn ? [{ label: t('复制正文'), icon: "i-lucide-copy", onSelect: () => act("copy", message.text) }] : []),
     // A share page has no address for one message.
     ...(view.value.share ? [] : [{ label: t('复制原文链接'), icon: "i-lucide-link", onSelect: () => copy_message(message) }]),
-    ...(can_branch(message) && message.author !== "用户" ? [{ label: t('从这里分支'), icon: "i-lucide-git-branch", onSelect: () => act("fork_room", message.id) }] : []),
   ]];
 }
 
@@ -6559,12 +6557,12 @@ function copy_message(message) { act("copy", `${view.value.room_site}/r/${room.v
             <div v-if="card.locate" class="channel-locate"><UButton :label="t('在原文中定位')" icon="i-lucide-locate" size="xs" color="neutral" variant="link" @click="locate(message)" /></div>
           </template>
           <template #header><div class="channel-message-actions"><div class="channel-message-stack"><div class="channel-message-toolbar">
-            <!-- Private chat joins the toolbar group at the end opposite "…": the bottom of the column with a mouse, the left end on touch screens. -->
-            <component v-if="card.private_chat" :is="card.armed ? UTooltip : BareSlot" disable-hoverable-content :ui="KEY_TIP_UI" :text="t('私聊：查看这次执行的过程')"><UButton icon="i-lucide-message-square" class="channel-private-chat-key" size="xs" color="neutral" variant="ghost" :aria-label="t('查看 #{value1} 的执行过程', { value1: message.id })" @click="open_private_chat(act, message.author, card.execution_id)" /></component>
-            <component :is="card.armed ? UTooltip : BareSlot" disable-hoverable-content :ui="KEY_TIP_UI" v-if="!card.private_chat && !card.can_take_back && !is_share" :text="t('回复')"><UButton icon="i-lucide-corner-up-left" size="xs" color="neutral" variant="ghost" :aria-label="t('回复 #{value1}', { value1: message.id })" @click="reply_to(message)" /></component>
-            <component :is="card.armed ? UTooltip : BareSlot" disable-hoverable-content :ui="KEY_TIP_UI" v-if="card.can_retract && !card.editing" :text="t('撤回')"><UButton icon="i-lucide-undo-2" class="channel-retract-key" size="xs" color="neutral" variant="ghost" :aria-label="t('撤回 #{value1}', { value1: message.id })" @click="retract(message.id)" :loading="card.retracting" /></component>
+            <!-- "…" heads the column on desktop (order: -1) and closes the row on touch/narrow screens; retract closes the desktop column (order: 1). -->
+            <component :is="card.armed ? UTooltip : BareSlot" disable-hoverable-content :ui="KEY_TIP_UI" v-if="message.text && !message.withdrawn" :text="t('复制正文')"><UButton icon="i-lucide-copy" size="xs" color="neutral" variant="ghost" :aria-label="t('复制正文')" @click="act('copy', message.text)" /></component>
+            <component :is="card.armed ? UTooltip : BareSlot" disable-hoverable-content :ui="KEY_TIP_UI" v-if="!is_share" :text="t('回复')"><UButton icon="i-lucide-corner-up-left" size="xs" color="neutral" variant="ghost" :aria-label="t('回复 #{value1}', { value1: message.id })" @click="reply_to(message)" /></component>
+            <component :is="card.armed ? UTooltip : BareSlot" disable-hoverable-content :ui="KEY_TIP_UI" v-if="card.can_branch && message.author !== '用户'" :text="t('从这里分支')"><UButton icon="i-lucide-git-branch" size="xs" color="neutral" variant="ghost" :aria-label="t('从这里分支')" @click="act('fork_room', message.id)" /></component>
             <component :is="card.armed ? UTooltip : BareSlot" disable-hoverable-content :ui="KEY_TIP_UI" v-if="card.can_take_back && !card.editing" :text="t('从这里回退')"><UButton icon="i-lucide-history" size="xs" color="neutral" variant="ghost" :aria-label="t('从消息 #{value1} 回退', { value1: message.id })" aria-expanded="false" @click="start_edit(message)" /></component>
-            <component :is="card.armed ? UTooltip : BareSlot" disable-hoverable-content :ui="KEY_TIP_UI" v-if="!card.narrow && speech_ready && !is_share && message.kind !== 'receipt' && !card.editing" :text="card.reading ? t('停止朗读') : t('朗读')"><UButton :icon="card.reading ? 'i-lucide-square' : 'i-lucide-volume-2'" size="xs" color="neutral" variant="ghost" :aria-label="card.reading ? t('停止朗读') : t('从 #{value1} 开始朗读', { value1: message.id })" @click="card.reading ? reader.stop() : reader.start(message.id)" /></component>
+            <component :is="card.armed ? UTooltip : BareSlot" disable-hoverable-content :ui="KEY_TIP_UI" v-if="card.can_retract && !card.editing" :text="t('撤回')"><UButton icon="i-lucide-undo-2" class="channel-retract-key" size="xs" color="neutral" variant="ghost" :aria-label="t('撤回 #{value1}', { value1: message.id })" @click="retract(message.id)" :loading="card.retracting" /></component>
             <UDropdownMenu v-if="card.armed" :open="card.menu_open" :items="card.actions" :content="{ align: 'start', sideOffset: 5, onCloseAutoFocus: menu_close_focus }" :ui="{ content: 'channel-menu' }" @update:open="(open) => menu_open_id = open ? message.id : 0"><UButton icon="i-lucide-ellipsis" size="xs" color="neutral" variant="ghost" :aria-label="t('消息 #{value1} 的更多操作', { value1: message.id })" /></UDropdownMenu>
             <UButton v-else icon="i-lucide-ellipsis" size="xs" color="neutral" variant="ghost" :aria-label="t('消息 #{value1} 的更多操作', { value1: message.id })" aria-haspopup="menu" @click="open_card_menu(message.id)" />
           </div></div></div></template>

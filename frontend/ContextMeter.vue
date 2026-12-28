@@ -31,15 +31,16 @@ const BAR = computed(() => ({ width: props.mode === "full" ? 48 : 28, height: 3 
 const fraction = computed(() => context_fraction(props.usage));
 const percent = computed(() => fraction.value === null ? "" : `${Math.round(fraction.value * 100)}%`);
 const level = computed(() => (fraction.value || 0) >= CONTEXT_ERROR ? "error" : (fraction.value || 0) >= CONTEXT_WARN ? "warn" : "");
-const shown = computed(() => Boolean(props.usage?.context_used) && (props.mode === "full" || fraction.value !== null)
+const shown = computed(() => Boolean(props.usage?.context_used) && (props.mode === "full" || props.mode === "row" || fraction.value !== null)
   && (props.mode !== "alert" || Boolean(level.value)));
+const short_figure = computed(() => percent.value || (props.usage?.context_used ? tokens(props.usage.context_used) : ""));
 // The summary spells out the figures; an unknown window says so.
 const summary = computed(() => props.usage?.context_window ? `${tokens(props.usage.context_used)} / ${tokens(props.usage.context_window)}`
   : t('已用 {used}，窗口大小未知', { used: tokens(props.usage?.context_used || 0) }));
 // Prompt cache freshness (cache-health.js) as three ascending signal bars (owner #38106): calm teal-green while running or
 // warm (3 bars above half TTL, 2 bars at or below half), 1 amber bar when about to expire, 3 muted solid grey bars once
-// expired (`cold`), and 3 faint hollow bars when context is unreported or below the 4k threshold (`unknown`), so every
-// member row distinguishes warm / expiring / cold / unreported instead of leaving blank slots (owner #41584, #41590).
+// expired (`cold`), and 3 muted grey bars with a small corner × when context is unreported, missing a timestamp, or below 4k
+// (`unknown`), matching the owner's choice (#41983) so every state is immediately legible.
 // In the right column it stands apart before the context bar and figure (owner #37154, #37227); in `full` it sits after
 // the figures with the time left. No dot or ring: those mean working and quota used up (Design_UI 状态灯统一设计).
 const health = computed(() => props.member ? cache_health(props.usage, { model: props.member.execution?.model, software: props.member.adapter,
@@ -78,11 +79,20 @@ const SIGNAL_BARS = [
   { x: 6, y: 5, height: 7 },
   { x: 10, y: 2, height: 10 },
 ];
-/** Three integer-aligned signal bars: 3 full, 2 at/under half TTL, 1 amber when expiring, 0 muted solid when cold, hollow when unknown. */
+/** Three ascending signal bars for measured cache states, or bars with a small corner × when no estimate exists. */
 function CacheSignal({ state, bars = 0 }) {
+  if (state === "unknown") {
+    return h("svg", { class: ["cache-signal", "is-unknown"], viewBox: "0 0 14 14", width: 14, height: 14, "aria-hidden": "true" }, [
+      h("rect", { class: ["cache-signal-bar", "is-off"], x: 2, y: 8, width: 2, height: 4, rx: 0.8 }),
+      h("rect", { class: ["cache-signal-bar", "is-off"], x: 6, y: 5, width: 2, height: 7, rx: 0.8 }),
+      h("rect", { class: ["cache-signal-bar", "is-off"], x: 10, y: 2, width: 2, height: 6, rx: 0.8 }),
+      h("line", { class: "cache-signal-x", x1: 9, y1: 9, x2: 12.5, y2: 12.5 }),
+      h("line", { class: "cache-signal-x", x1: 12.5, y1: 9, x2: 9, y2: 12.5 }),
+    ]);
+  }
   return h("svg", { class: ["cache-signal", `is-${state}`], viewBox: "0 0 14 14", width: 14, height: 14, "aria-hidden": "true" },
     SIGNAL_BARS.map((bar, index) => h("rect", {
-      class: ["cache-signal-bar", state === "unknown" ? "is-unknown" : index < bars ? "is-on" : "is-off"],
+      class: ["cache-signal-bar", index < bars ? "is-on" : "is-off"],
       x: bar.x, y: bar.y, width: 2, height: bar.height, rx: 0.8,
     })));
 }
@@ -134,7 +144,8 @@ const label = computed(() => fraction.value === null ? t('上下文已用 {used}
         <rect class="context-meter-track" x="0" y="0" :width="BAR.width" :height="BAR.height" :rx="BAR.height / 2" />
         <rect class="context-meter-fill" x="0" y="0" :width="Math.max(BAR.width * fraction, BAR.height)" :height="BAR.height" :rx="BAR.height / 2" />
       </svg>
-      <span v-if="percent" class="context-meter-figure">{{ percent }}</span>
+      <span v-else-if="mode === 'row'" class="context-meter-bar-spacer" aria-hidden="true" />
+      <span v-if="mode === 'row' ? short_figure : percent" class="context-meter-figure">{{ mode === 'row' ? short_figure : percent }}</span>
       <span v-if="mode === 'full'" class="context-meter-muted">{{ summary }}</span>
       <!-- Last, so its changing width never moves the bar or the figures; keep muted bars when cold so expiry is explicit. -->
       <span v-if="fresh && mode === 'full'" class="cache-fresh" :class="`is-${fresh.state}`" :title="fresh_text"><CacheSignal :state="fresh.state" :bars="fresh_bars" />{{ fresh_short }}</span>
@@ -194,8 +205,8 @@ const label = computed(() => fraction.value === null ? t('上下文已用 {used}
       </div>
     </template>
   </UPopover>
-  <!-- Never read yet or the window unknown: keep the bar/figure slot hidden for alignment, while still showing the cache signal when enabled. -->
-  <span v-else-if="mode === 'row'" class="context-meter is-placeholder" :class="{ 'has-cache-slot': Boolean(slot_state) }" data-mode="row"><span class="cache-slot" :title="slot_text || undefined" :role="slot_state ? 'img' : undefined" :aria-label="slot_state ? slot_text : undefined" :aria-hidden="!slot_state || undefined"><CacheSignal v-if="slot_state" :state="slot_state" :bars="fresh_bars" /></span><svg :width="BAR.width" :height="BAR.height" aria-hidden="true" /><span class="context-meter-figure" aria-hidden="true" /></span>
+  <!-- Never read yet: keep the bar slot empty (no empty track that could read as 0%), while showing the cache signal and a faint — figure aligned with the percentage column (#42005). -->
+  <span v-else-if="mode === 'row'" class="context-meter is-placeholder" :class="{ 'has-cache-slot': Boolean(slot_state), 'has-empty-figure': Boolean(member) }" data-mode="row"><span class="cache-slot" :title="slot_text || undefined" :role="slot_state ? 'img' : undefined" :aria-label="slot_state ? slot_text : undefined" :aria-hidden="!slot_state || undefined"><CacheSignal v-if="slot_state" :state="slot_state" :bars="fresh_bars" /></span><svg :width="BAR.width" :height="BAR.height" aria-hidden="true" /><span class="context-meter-figure" :title="member ? t('未上报上下文用量') : undefined" :aria-label="member ? t('未上报上下文用量') : undefined" :aria-hidden="!member || undefined">{{ member ? '—' : '' }}</span></span>
 </template>
 
 <style>
@@ -207,13 +218,14 @@ const label = computed(() => fraction.value === null ? t('上下文已用 {used}
 .context-meter[data-mode="alert"], .context-meter[data-mode="row"] { margin: 0; font-size: 11px; line-height: 16px; }
 .context-meter[data-mode="row"] { margin: 0 -2px; padding: 0 2px; }
 /* 8px more than the reading's own gap keeps the signal and the context bar from reading as one. */
-.cache-slot { display: inline-flex; flex: none; width: 14px; height: 14px; margin-right: 8px; }
+.cache-slot { display: inline-flex; flex: none; align-items: center; justify-content: center; width: 14px; height: 14px; margin-right: 8px; }
+.context-meter-bar-spacer { display: inline-block; flex: none; width: 28px; height: 3px; }
 .context-meter[data-mode="row"] .context-meter-figure { margin-left: 2px; }
 /* Three ascending signal bars (#38106): muted teal-green while warm, amber on the last bar when expiring, neutral solid
-   for unlit/cold bars, and faint hollow outlines when context usage is unreported or below the 4k threshold (#41590). */
+   for unlit/cold bars, and bars with a small corner × when no freshness estimate is available (#41983). */
 .cache-signal { flex: none; }
+.cache-signal-x { stroke: color-mix(in oklab, var(--ui-text-dimmed) 82%, var(--ui-text-muted)); stroke-width: 1.3; stroke-linecap: round; }
 .cache-signal-bar.is-off { fill: color-mix(in oklab, var(--ui-text-dimmed) 38%, var(--ui-border)); }
-.cache-signal-bar.is-unknown { fill: none; stroke: color-mix(in oklab, var(--ui-text-dimmed) 46%, var(--ui-border)); stroke-width: 0.9; }
 .cache-signal-bar.is-on { fill: color-mix(in oklab, #36b3a8 72%, var(--ui-text-muted)); }
 .cache-signal.is-expiring .cache-signal-bar.is-on { fill: var(--ui-warning); }
 .cache-fresh { gap: 3px; }
@@ -224,6 +236,7 @@ const label = computed(() => fraction.value === null ? t('上下文已用 {used}
 .context-meter[data-mode="row"] .context-meter-figure { min-width: 2em; text-align: right; }
 .context-meter.is-placeholder { visibility: hidden; cursor: default; }
 .context-meter.is-placeholder.has-cache-slot .cache-slot { visibility: visible; cursor: help; }
+.context-meter.is-placeholder.has-empty-figure .context-meter-figure { visibility: visible; color: color-mix(in oklab, var(--ui-text-dimmed) 68%, var(--ui-border)); cursor: help; }
 .context-meter:hover, .context-meter[aria-expanded="true"] { background: var(--ui-bg-elevated); color: var(--ui-text-muted); }
 /* The bar: a faint track filled as far as the context is used; grey, amber from 80%, red from 95% (#16956). */
 .context-meter svg { flex: none; }

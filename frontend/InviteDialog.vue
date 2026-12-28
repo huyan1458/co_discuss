@@ -4,16 +4,13 @@ import { short_clock_time } from "./timezone.js";
  * Invite dialog shared by the room boards and workflow quick start: the new-room panel's full-screen picker (RosterPicker) in one step,
  * with the outside entries (external expert, external user, use code) under the roster; invites the picks one by one (#36076).
  */
-import { computed, inject, nextTick, onBeforeUnmount, ref, watch } from "vue";
+import { computed, inject, onBeforeUnmount, ref, useId, watch } from "vue";
 import { renderSVG } from "uqr";
-import ExternalExpertCard from "./ExternalExpertCard.vue";
-import ExternalGuestCard from "./ExternalGuestCard.vue";
-import HireCodeCard from "./HireCodeCard.vue";
 import PlatformConfigDialog from "./PlatformConfigDialog.vue";
 import RosterPicker from "./RosterPicker.vue";
 import { access_unoffered, member_default_access, ordered_roster_platforms, reorder_roster_platforms, roster_platform_group } from "./member-actions.js";
-import { HIRE_STEPS, accept_hire_preview, copy_seat_link, external_of, hire_error, hire_preview_ready, hire_step, room_operations, runner_text, seat_options, time_ms } from "./external-members.js";
-import { guest_error, use_guest_state } from "./external-guests.js";
+import { HIRE_STEPS, LEVELS, READ_EXCLUDED, accept_hire_preview, copy_seat_link, external_of, full_text, hire_error, hire_preview_ready, hire_step, invite_relay, parse_hire_text, room_operations, runner_text, seat_options, time_ms } from "./external-members.js";
+import { DEFAULT_DURATION_S, DEFAULT_LABEL, DURATIONS, MODES, SCOPES, guest_error, use_guest_state } from "./external-guests.js";
 import { t } from "./i18n.js";
 import { workflow_card_unavailable, workflow_key } from "./workflow-library.js";
 import catalog from "../bundled/catalog.json";
@@ -85,7 +82,107 @@ const invited_external = ref([]);
 // row turns into its seat when it exists (user 2026-11-19); a failure puts the unadded cards back.
 const adding_seats = ref([]);
 const seat_record = (id) => (room.value.members || []).find((member) => member.id === id);
-const invited_any_seat = computed(() => (invited_manual.value.length || invited_external.value.length || adding_seats.value.length || invited_guest.value || adding_guest.value || hired.value || adding_hire.value)
+const uid = useId();
+const external_default_draft = ref({ level: "read", directories: [] });
+const guest_default_draft = ref({ label: DEFAULT_LABEL, duration_seconds: DEFAULT_DURATION_S, scope: "chat", private_chat: false, mode: "conservative" });
+const hire_default_draft = ref({ text: "", service: "", code: "", level: "discuss", directories: [] });
+const leaf_name = (path) => path.split(/[\\/]/).filter(Boolean).pop() || path;
+const relay_info = computed(() => invite_relay(view.value.launch.invite_site));
+const has_room_project = computed(() => {
+  const models = view.value.launch.room_models;
+  return models?.room_id !== room.value?.id || Boolean(models.project_directory);
+});
+function sync_external_draft(target, patch) {
+  const level = patch.level ?? target.level ?? "read";
+  const dirs = room_directories.value.filter(Boolean);
+  target.level = level;
+  target.directories = [...dirs];
+}
+function sync_guest_draft(target, patch) {
+  Object.assign(target, patch);
+  if (!has_room_project.value) target.scope = "chat";
+}
+function sync_hire_draft(target, patch) {
+  if (Object.hasOwn(patch, "text")) {
+    target.text = patch.text;
+    Object.assign(target, parse_hire_text(patch.text));
+  }
+  if (Object.hasOwn(patch, "level")) target.level = patch.level;
+  target.directories = [...room_directories.value.filter(Boolean)];
+}
+const outside_entries = computed(() => [
+  {
+    key: "external",
+    label: t("外部专家"),
+    subtitle: t("待签到"),
+    description: t("对方电脑上的 AI，只读本房间开放的内容"),
+    icon: "/icons/external-expert.svg",
+    portrait: "/icons/external-expert-card.webp",
+    tone: "#a855f7",
+    single: false,
+    disabled: false,
+    tag: external_drafts.value.length ? t("已加入 ×{count}", { count: external_drafts.value.length }) : "",
+  },
+  {
+    key: "guest",
+    label: t("外部用户"),
+    subtitle: guest_occupied.value ? t("已有外部用户在场") : t("待生成链接"),
+    description: t("对方用浏览器打开链接，限时进入本房间直接和 AI 对话"),
+    icon: "/icons/external-user.svg",
+    portrait: "/icons/external-user-card.webp",
+    tone: "#38bdf8",
+    single: true,
+    disabled: guest_occupied.value,
+    tag: guest_card.value ? t("已加入") : "",
+  },
+  {
+    key: "hire",
+    label: t("使用码"),
+    subtitle: t("待粘贴使用码"),
+    description: t("凭服务链接和使用码借用别人上架的专家"),
+    icon: "/icons/external-expert.svg",
+    portrait: "/icons/external-hire-card.webp",
+    tone: "#c084fc",
+    single: true,
+    disabled: false,
+    tag: hire_card.value ? t("已加入") : "",
+  },
+]);
+const outside_slots = computed(() => [
+  ...external_drafts.value.map((item, idx) => ({
+    key: `external-${item.id}`,
+    entryKey: "external",
+    item,
+    label: external_drafts.value.length > 1 ? `${t("外部专家")} ${idx + 1}` : t("外部专家"),
+    icon: "/icons/external-expert.svg",
+    portrait: "/icons/external-expert-card.webp",
+    tone: "#a855f7",
+  })),
+  ...(guest_card.value ? [{
+    key: "guest",
+    entryKey: "guest",
+    label: guest_card.value.draft.label || t("外部用户"),
+    icon: "/icons/external-user.svg",
+    portrait: "/icons/external-user-card.webp",
+    tone: "#38bdf8",
+    warn: guest_occupied.value,
+  }] : []),
+  ...(hire_card.value ? [{
+    key: "hire",
+    entryKey: "hire",
+    label: hire_card.value.preview?.expert?.name || t("使用码"),
+    icon: "/icons/external-expert.svg",
+    portrait: "/icons/external-hire-card.webp",
+    tone: "#c084fc",
+    warn: Boolean(hire_card.value.preview?.full),
+  }] : []),
+]);
+const active_external_draft = (slot) => slot?.item ? slot.item.draft : external_default_draft.value;
+const active_guest_draft = () => guest_card.value ? guest_card.value.draft : guest_default_draft.value;
+const active_hire_draft = () => hire_card.value ? hire_card.value.draft : hire_default_draft.value;
+const hire_host = (draft) => { try { return new URL(draft.service).host; } catch { return ""; } };
+const hire_preview_of = (slot) => slot?.entryKey === "hire" ? hire_card.value?.preview || null : hire_card.value?.preview || null;
+const invited_any_seat = computed(() => (invited_guest.value || adding_guest.value || hired.value || adding_hire.value)
   && !invite_picks.value.length && !external_drafts.value.length && !guest_card.value && !hire_card.value);
 const launch_lead = computed(() => {
   const manual = invited_manual.value.length, external = invited_external.value.length + adding_seats.value.length;
@@ -224,6 +321,8 @@ const roster_api = { add: (key) => add_library_item(key), remove: (name) => { in
   change_platform: (name, platform) => { const pick = pick_of(name); if (pick) change_pick_platform(pick, platform); },
   replace: (name, preset) => { const pick = pick_of(name); if (pick) replace_invite_pick(pick, preset); },
   configure: configure_platform, remove_preset: (key) => remove_library_preset(key), reorder: reorder_roster,
+  add_outside: (key) => add_outside(key),
+  remove_outside: (slotKey) => remove_outside_slot(slotKey),
   access_choices: (name) => pick_of(name)?.card ? ["cli"] : ["cli", "manual"], status: invite_status };
 
 /** Add the platform or preset a roster entry names. */
@@ -237,13 +336,32 @@ function add_library_item(value) {
   const preset = invite_presets.value.find((item) => item.name === value.slice(PRESET_PREFIX.length));
   if (preset) add_invite_preset(preset);
 }
-/** The three outside entries add a card under the roster: external experts one per seat, one external user, one code. */
+/** Add an outside entry (external expert / external user / hire code) into the dock and return its slot key. */
 function add_outside(kind) {
-  if (kind === "guest") { guest_card.value ||= { draft: {} }; return; }
-  if (kind === "hire") hire_card.value ||= { draft: {} };
-  else external_drafts.value = [...external_drafts.value, { id: ++external_seq, draft: {} }];
-  // The new card opens under the roster: bring it into view.
-  nextTick(() => document.querySelector(".pb-outside-cards > :last-child")?.scrollIntoView({ block: "nearest" }));
+  const dirs = [...room_directories.value.filter(Boolean)];
+  if (kind === "guest") {
+    if (!guest_card.value) {
+      guest_card.value = { draft: { ...guest_default_draft.value, scope: has_room_project.value ? guest_default_draft.value.scope : "chat" } };
+    }
+    return "guest";
+  }
+  if (kind === "hire") {
+    if (!hire_card.value) {
+      hire_card.value = { draft: { ...hire_default_draft.value, ...parse_hire_text(hire_default_draft.value.text || ""), directories: dirs }, preview: null };
+    }
+    return "hire";
+  }
+  const id = ++external_seq;
+  external_drafts.value = [...external_drafts.value, { id, draft: { level: external_default_draft.value.level || "read", directories: dirs } }];
+  return `external-${id}`;
+}
+function remove_outside_slot(slotKey) {
+  if (slotKey === "guest") { guest_card.value = null; return; }
+  if (slotKey === "hire") { hire_card.value = null; return; }
+  if (slotKey.startsWith("external-")) {
+    const id = Number(slotKey.slice("external-".length));
+    external_drafts.value = external_drafts.value.filter((entry) => entry.id !== id);
+  }
 }
 function remove_library_preset(value) {
   if (!value.startsWith(PROJECT_PRESET_PREFIX)) return bridge.delete_expert_preset(value.slice(PRESET_PREFIX.length));
@@ -380,9 +498,9 @@ async function submit_invitation() {
     if (!await act("enable_room_workflow", { id: workflow.id, scope: workflow.scope, ...(workflow.project_id ? { project_id: workflow.project_id } : {}), members: workflow.members, ...(workflow.unresolved_cards?.length ? { unresolved_cards: workflow.unresolved_cards } : {}) })) return await refresh_after(invited_any);
     invite_workflow.value = null;
   }
-  // Manual members already get a pending-registration banner inside the room, so close straight into the room
-  // unless a failed pick stays for a retry or an external/guest/hired seat still needs its link or progress shown.
-  if (!invite_picks.value.length && !invited_external.value.length && !external_drafts.value.length && !guest_card.value && !invited_guest.value && !hire_card.value && !hired.value) inviting.value = false;
+  // Manual members and external experts both show pending banners inside the room (and on the right sidebar),
+  // so close straight into the room unless a failed pick stays for retry or a guest/hire still needs its link or progress shown.
+  if (!invite_picks.value.length && !external_drafts.value.length && !guest_card.value && !invited_guest.value && !hire_card.value && !hired.value) inviting.value = false;
   await refresh_after(invited_any);
 }
 
@@ -546,7 +664,8 @@ async function refresh_after(invited_any) {
           <UButton v-if="invited_any_seat" :label="t('完成')" class="channel-primary-button pb-invite-submit" @click="inviting = false" />
         </footer>
       </div>
-      <RosterPicker v-else class="pb-invite-roster" hostless :entries="roster_entries" :members="pick_names" :modes="pick_modes" :api="roster_api" :summary="dock_summary" :warn="needs_service">
+      <RosterPicker v-else class="pb-invite-roster" hostless :entries="roster_entries" :members="pick_names" :modes="pick_modes" :api="roster_api" :summary="dock_summary" :warn="needs_service"
+        :outside-entries="outside_entries" :outside-slots="outside_slots">
         <template #tools>
           <PlatformConfigDialog v-model="configuring" />
           <div v-if="invite_workflow" class="pb-invite-workflow">
@@ -554,21 +673,114 @@ async function refresh_after(invited_any) {
             <p v-for="member in invite_workflow.existing" :key="member.card" class="fine-print">{{ bridge.display_name(member.name) }}{{ t('：') }}{{ record(member.name)?.status === 'away' ? t('确认后请回，保留原会话') : t('已在场，沿用原成员') }}</p>
             <p v-if="invite_workflow.unresolved_cards?.length" class="fine-print">{{ t("已跳过不可用的卡片：{cards}，启用后将交由主持人处理", { cards: invite_workflow.unresolved_cards.map((item) => item.label || item.card).join(t("、")) }) }}</p>
           </div>
-          <!-- The outside entries: other people's AIs and browsers join through a link or a code, not a local card. -->
-          <section class="pb-outside" :aria-label="t('外部')">
-            <div class="pb-outside-head">
-              <span>{{ t("外部") }}</span>
-              <UButton icon="i-lucide-monitor-smartphone" :label="t('外部专家')" size="xs" color="neutral" variant="soft" :title="t('对方电脑上的 AI，只读本房间开放的内容')" :aria-label="t('邀请外部专家')" @click="add_outside('external')" />
-              <UButton icon="i-lucide-globe" :label="t('外部用户')" size="xs" color="neutral" variant="soft" :disabled="Boolean(guest_card)" :title="t('对方用浏览器打开链接，限时进入本房间直接和 AI 对话')" :aria-label="t('邀请外部用户')" @click="add_outside('guest')" />
-              <UButton icon="i-lucide-ticket" :label="t('使用码')" size="xs" color="neutral" variant="soft" :disabled="Boolean(hire_card)" :title="t('凭服务链接和使用码借用别人上架的专家')" :aria-label="t('用使用码借用专家')" @click="add_outside('hire')" />
+        </template>
+        <template #outside-stage="{ entry, slot }">
+          <!-- 外部专家 -->
+          <div v-if="entry.key === 'external'" class="member-config pb-outside-config">
+            <div class="member-config-row">
+              <span :id="`${uid}-ext-level`" :title="t('对方能看到')">{{ t("开放") }}</span>
+              <div class="expert-card-modes" role="radiogroup" :aria-labelledby="`${uid}-ext-level`">
+                <button v-for="option in LEVELS" :key="option.value" type="button" role="radio" :title="option.description"
+                  :aria-checked="active_external_draft(slot).level === option.value"
+                  @click="sync_external_draft(active_external_draft(slot), { level: option.value })">{{ option.label }}</button>
+              </div>
             </div>
-            <div v-if="external_drafts.length || guest_card || hire_card" class="pb-outside-cards">
-              <ExternalExpertCard v-for="item in external_drafts" :key="`external-${item.id}`" v-model:draft="item.draft" :paths="room_directories" @remove="external_drafts = external_drafts.filter((entry) => entry !== item)" />
-              <ExternalGuestCard v-if="guest_card" v-model:draft="guest_card.draft" :occupied="guest_occupied" @remove="guest_card = null" />
-              <HireCodeCard v-if="hire_card" v-model:draft="hire_card.draft" class="pb-hire-card" :paths="room_directories" :preview="hire_card.preview" @remove="hire_card = null" />
+            <p class="pb-outside-hint">{{ LEVELS.find((option) => option.value === active_external_draft(slot).level)?.description }}</p>
+            <template v-if="active_external_draft(slot).level === 'read'">
+              <div v-if="room_directories.length" class="member-config-row is-tall">
+                <span>{{ t("目录") }}</span>
+                <ul class="pb-outside-dirs"><li v-for="path in room_directories" :key="path" :title="path">{{ leaf_name(path) }}</li></ul>
+              </div>
+              <p v-if="room_directories.length" class="pb-outside-hint">{{ READ_EXCLUDED }}</p>
+              <p v-else class="pb-outside-hint">{{ t("还没有选项目目录，只能选“房间消息”。") }}</p>
+            </template>
+            <div v-if="relay_info" class="member-config-row">
+              <span>{{ t("中转") }}</span>
+              <span class="pb-outside-val">{{ relay_info.value }}</span>
             </div>
-            <p v-if="hire_card" class="fine-print">{{ t("即使只记录风险，专家名、提问、回答及提案内容（含相关标识和路径）也可能发送给判别模型。") }}</p>
-          </section>
+            <p class="roster-warning pb-outside-warn" role="note"><UIcon name="i-lucide-triangle-alert" />{{ active_external_draft(slot).level === 'read' ? t("项目内容会发给对方模型服务商") : t("消息会发给对方模型服务商") }}</p>
+          </div>
+
+          <!-- 外部用户 -->
+          <div v-else-if="entry.key === 'guest'" class="member-config pb-outside-config">
+            <label class="member-config-row">
+              <span :title="t('房间里这样称呼对方；对方进入前可以改。')">{{ t("称呼") }}</span>
+              <UInput :model-value="active_guest_draft().label" size="sm" :maxlength="40" :placeholder="DEFAULT_LABEL"
+                @update:model-value="(val) => sync_guest_draft(active_guest_draft(), { label: val })" />
+            </label>
+            <div class="member-config-row">
+              <span :id="`${uid}-guest-dur`" :title="t('从对方进入房间起算，在场期间可以延长，最长 24 小时。')">{{ t("限时") }}</span>
+              <div class="expert-card-modes" role="radiogroup" :aria-labelledby="`${uid}-guest-dur`">
+                <button v-for="option in DURATIONS" :key="option.value" type="button" role="radio"
+                  :aria-checked="active_guest_draft().duration_seconds === option.value"
+                  @click="sync_guest_draft(active_guest_draft(), { duration_seconds: option.value })">{{ option.label }}</button>
+              </div>
+            </div>
+            <div class="member-config-row">
+              <span :id="`${uid}-guest-scope`" :title="t('对方能看到')">{{ t("查看") }}</span>
+              <div class="expert-card-modes" role="radiogroup" :aria-labelledby="`${uid}-guest-scope`">
+                <button v-for="option in SCOPES" :key="option.value" type="button" role="radio"
+                  :aria-checked="active_guest_draft().scope === option.value"
+                  :disabled="option.value === 'project' && !has_room_project"
+                  :title="option.value === 'project' && !has_room_project ? t('本房间还没有项目目录，只能选“仅聊天”。') : option.description"
+                  @click="sync_guest_draft(active_guest_draft(), { scope: option.value })">{{ option.label }}</button>
+              </div>
+            </div>
+            <div class="member-config-row">
+              <span>{{ t("私聊") }}</span>
+              <UCheckbox :model-value="active_guest_draft().private_chat" size="sm" :label="t('开放（只读）')"
+                @update:model-value="(val) => sync_guest_draft(active_guest_draft(), { private_chat: Boolean(val) })" />
+            </div>
+            <div class="member-config-row">
+              <span :id="`${uid}-guest-mode`">{{ t("保护") }}</span>
+              <div class="expert-card-modes" role="radiogroup" :aria-labelledby="`${uid}-guest-mode`">
+                <button v-for="option in MODES" :key="option.value" type="button" role="radio"
+                  :aria-checked="active_guest_draft().mode === option.value"
+                  :title="option.description"
+                  @click="sync_guest_draft(active_guest_draft(), { mode: option.value })">{{ option.label }}</button>
+              </div>
+            </div>
+            <div v-if="relay_info" class="member-config-row">
+              <span>{{ t("中转") }}</span>
+              <span class="pb-outside-val">{{ relay_info.value }}</span>
+            </div>
+            <p class="roster-warning pb-outside-warn" role="note"><UIcon name="i-lucide-triangle-alert" />{{ active_guest_draft().mode === 'trust' ? t("信任档不限制 AI，对方可能诱导越权") : t("对方可点名任何成员、看全部历史") }}</p>
+          </div>
+
+          <!-- 使用码 -->
+          <div v-else-if="entry.key === 'hire'" class="member-config pb-outside-config">
+            <label class="member-config-row is-tall">
+              <span :title="t('服务链接和使用码，可以是一整串，也可以分开粘贴')">{{ t("粘贴") }}</span>
+              <UTextarea :model-value="active_hire_draft().text" size="sm" :rows="3" autoresize :maxrows="4" :placeholder="t('服务链接和使用码')"
+                @update:model-value="(val) => sync_hire_draft(active_hire_draft(), { text: val })" />
+            </label>
+            <p v-if="active_hire_draft().text.trim() && !(active_hire_draft().service && active_hire_draft().code)" class="pb-outside-hint is-warn">
+              {{ !active_hire_draft().service ? t("没找到服务链接") : t("没找到使用码") }}
+            </p>
+            <div class="member-config-row">
+              <span :id="`${uid}-hire-level`" :title="t('对方能看到')">{{ t("开放") }}</span>
+              <div class="expert-card-modes" role="radiogroup" :aria-labelledby="`${uid}-hire-level`">
+                <button v-for="option in LEVELS" :key="option.value" type="button" role="radio" :title="option.description"
+                  :aria-checked="active_hire_draft().level === option.value"
+                  @click="sync_hire_draft(active_hire_draft(), { level: option.value })">{{ option.label }}</button>
+              </div>
+            </div>
+            <p v-if="active_hire_draft().level === 'read'" class="pb-outside-hint">{{ room_directories.length ? READ_EXCLUDED : t("还没有选项目目录，只能选“房间消息”。") }}</p>
+            <div v-if="hire_preview_of(slot)" class="pb-outside-preview">
+              <div v-if="hire_preview_of(slot).full" class="pb-outside-val is-danger">{{ full_text(hire_preview_of(slot).retry_after_sec) }}</div>
+              <template v-else>
+                <div class="member-config-row"><span>{{ t("专家") }}</span><span class="pb-outside-val">{{ hire_preview_of(slot).expert.name || "—" }}</span></div>
+                <div class="member-config-row"><span>{{ t("模型") }}</span><span class="pb-outside-val">{{ hire_preview_of(slot).expert.model || "—" }}</span></div>
+                <div class="member-config-row"><span>{{ t("时长") }}</span><span class="pb-outside-val">{{ t("{count} 分钟", { count: hire_preview_of(slot).expert.minutes }) }}</span></div>
+              </template>
+            </div>
+            <div v-if="hire_host(active_hire_draft())" class="member-config-row">
+              <span>{{ t("服务") }}</span>
+              <span class="pb-outside-val">{{ hire_host(active_hire_draft()) }}</span>
+            </div>
+            <p class="roster-warning pb-outside-warn" role="note"><UIcon name="i-lucide-triangle-alert" />{{ t("专家在上架方电脑上运行，消息会发给它") }}</p>
+            <p class="pb-outside-hint">{{ t("即使只记录风险，专家名、提问、回答及提案内容（含相关标识和路径）也可能发送给判别模型。") }}</p>
+          </div>
         </template>
         <template #actions>
           <UButton icon="i-lucide-user-plus" :label="workflowId || invite_workflow ? t('确认成员并启用工作流') : invite_picks.length > 1 ? t('邀请 {count} 位', { count: invite_picks.length }) : t('邀请')" class="channel-primary-button pb-invite-submit" :class="{ 'pb-hire-submit': hire_submit }" :title="needs_service ? dock_summary : undefined" :disabled="invite_blocked" :loading="submitting" @click="invite">
@@ -622,11 +834,22 @@ async function refresh_after(invited_any) {
 .pb-hire-labels > .is-hidden { visibility: hidden; }
 .pb-invite-workflow { display: grid; flex-basis: 100%; gap: 4px; }
 .pb-invite-workflow .fine-print { margin: 0; }
-.pb-outside { display: grid; flex-basis: 100%; gap: 10px; }
-.pb-outside-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
-.pb-outside-head > span { margin-right: 4px; color: var(--ui-text-dimmed); font-size: 11px; font-weight: 600; letter-spacing: .06em; }
-.pb-outside-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(208px, 100%), 1fr)); align-items: start; gap: 8px; }
-.pb-outside .fine-print { margin: 0; }
+.pb-outside-config { display: grid; gap: 10px; min-width: 0; color: var(--ui-text-muted); font-size: 12px; }
+.pb-outside-config .member-config-row { display: grid; grid-template-columns: 40px minmax(0, 1fr); align-items: center; gap: 10px; min-width: 0; }
+.pb-outside-config .member-config-row.is-tall { align-items: start; }
+.pb-outside-config .member-config-row.is-tall > span:first-child { padding-top: 6px; }
+.pb-outside-config .member-config-row > span:first-child { color: var(--ui-text-dimmed); font-size: 12px; }
+.pb-outside-config :deep(.expert-card-modes) { min-width: 0; }
+.pb-outside-config :deep(.expert-card-modes button) { flex: 1 1 0; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.pb-outside-hint { margin: -4px 0 0 50px; color: var(--ui-text-dimmed); font-size: 11.5px; line-height: 1.5; }
+.pb-outside-hint.is-warn { color: light-dark(#a96a0c, #f3b94e); }
+.pb-outside-dirs { display: flex; flex-direction: column; gap: 2px; min-width: 0; margin: 0; padding: 0; list-style: none; color: var(--ui-text-toned); font-size: 12px; }
+.pb-outside-dirs li { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.pb-outside-val { color: var(--ui-text-toned); font-size: 12px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.pb-outside-val.is-danger { color: var(--ui-error); white-space: normal; }
+.pb-outside-preview { display: grid; gap: 6px; padding-top: 8px; border-top: 1px solid var(--ui-border-muted); }
+.pb-outside-warn { display: flex; align-items: flex-start; gap: 6px; margin: 2px 0 0; color: light-dark(#a96a0c, #f3b94e); font-size: 12px; line-height: 1.45; }
+.pb-outside-warn .iconify { flex-shrink: 0; width: 13px; height: 13px; margin-top: 2px; }
 @media (max-width: 860px) {
   .pb-invite-state-body { padding: 16px 14px; }
   .pb-invite-footer { height: auto; min-height: 82px; padding: 10px 12px max(10px, env(safe-area-inset-bottom)); background: var(--ui-bg-elevated); }

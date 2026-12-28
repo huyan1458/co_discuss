@@ -136,7 +136,7 @@ async function submit() {
           <p v-if="!camera_ready" class="fine-print join-invited-camera-status flex items-center gap-1.5" role="status"><UIcon name="i-lucide-loader-circle" class="animate-spin shrink-0" aria-hidden="true" />{{ t("正在打开相机…") }}</p>
           <UButton :label="t('取消')" color="neutral" variant="soft" size="xs" @click="stop_scan" />
         </div>
-        <div class="join-invited-link-note">
+        <div v-if="(text.trim() && !is_link) || LEVEL_SHORT[offered.level]" class="join-invited-link-note">
           <p v-if="text.trim() && !is_link" class="fine-print" role="alert">{{ t("这不是邀请链接，请粘贴对方发来的完整链接。") }}</p>
           <p v-else-if="LEVEL_SHORT[offered.level]" class="fine-print" role="note">{{ t("对方开放：{level}", { level: LEVEL_SHORT[offered.level] }) }}</p>
         </div>
@@ -166,7 +166,7 @@ async function submit() {
 .join-invited-link { display: flex; gap: 6px; min-width: 0; }
 .join-invited-scan { position: relative; display: flex; flex-direction: column; align-items: center; gap: 8px; }
 .join-invited-scan .join-invited-camera-status { position: absolute; top: 16px; margin: 0; color: white; }
-.join-invited-link-note { min-height: 2.8em; }
+.join-invited-link-note .fine-print { margin: 0; }
 .join-invited-scan video { width: 100%; max-width: 320px; aspect-ratio: 1; object-fit: cover; border-radius: 10px; background: #000; }
 .join-invited-warning { color: var(--ui-warning, #e0a33a); }
 .join-invited-footer { display: flex; justify-content: flex-end; gap: 8px; width: 100%; }

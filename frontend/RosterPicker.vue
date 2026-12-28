@@ -10,8 +10,10 @@
  * portrait, preset, unconfigured, removable, readonly, bundled, tag }`), `members` (joined names in added order),
  * `modes` (name → cli/manual), `host`, `hostOptions`, `api` (the form's own actions: add, remove, set_host, set_mode,
  * change_platform, replace, configure, remove_preset, reorder, access_choices, status), `summary` (the dock's line),
- * `hostless` (邀请成员: no 主持 button).
- * Slots: `tools` (import/export, or the invite panel's outside entries, under the roster), `actions` (the footer's buttons).
+ * `hostless` (邀请成员: no 主持 button), `outsideEntries` (optional 外部 group entries shown in the roster),
+ * `outsideSlots` (joined outside picks shown in the dock: `[{ key, entryKey, label, icon, tone, warn? }]`).
+ * Slots: `tools` (import/export under the roster), `actions` (the footer's buttons),
+ * `outside-stage` (`{ entry, slot, add, remove }`: right-stage configuration for a selected outside entry/slot).
  */
 import { computed, inject, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
 import CardPet from "./CardPet.vue";
@@ -32,6 +34,9 @@ const props = defineProps({
   step: { type: Number, default: 1 }, warn: { type: Boolean, default: false },
   // 邀请成员 reuses the picker for a room that already has its host: no 主持 button (#36076).
   hostless: { type: Boolean, default: false },
+  // 邀请成员 places external experts, external users and hire codes in the same roster, stage and dock.
+  outsideEntries: { type: Array, default: () => [] },
+  outsideSlots: { type: Array, default: () => [] },
 });
 const { view, bridge } = inject("discussion");
 const PLATFORM_FIELDS = ["adapter", "model", "effort", "service_tier"];
@@ -138,6 +143,15 @@ function describe(target) {
     hosting: Boolean(host_name) && host_name === props.host, mode: member ? props.modes[name] || "cli" : values.mode || "cli" };
 }
 const focused = computed(() => describe(focus.value));
+const focused_outside = computed(() => {
+  const current = focus.value;
+  if (!current || current.kind !== "outside") return null;
+  const entry = props.outsideEntries.find((item) => item.key === current.entryKey);
+  if (!entry) return null;
+  const slot = current.slotKey ? props.outsideSlots.find((item) => item.key === current.slotKey) || null : null;
+  const count = props.outsideSlots.filter((item) => item.entryKey === entry.key).length;
+  return { entry, slot, count };
+});
 // Only a click changes the right side; hovering the roster previews nothing (#36822 v16).
 const shown = computed(() => focused.value);
 const roster_count = computed(() => shown.value?.member
@@ -152,7 +166,41 @@ const groups = computed(() => [
   { id: "api", label: "API", items: all_entries.value.filter((entry) => entry.group === "api") },
   { id: "preset", label: t("预设"), items: all_entries.value.filter((entry) => entry.group === "preset"), creates: true },
 ].filter((group) => tab.value === "all" || tab.value === group.id));
-const TABS = [{ id: "all", label: t("全部") }, { id: "platform", label: t("平台") }, { id: "api", label: "API" }, { id: "preset", label: t("预设") }];
+const show_outside_group = computed(() => props.outsideEntries.length > 0 && (tab.value === "all" || tab.value === "outside"));
+const TABS = computed(() => [
+  { id: "all", label: t("全部") },
+  { id: "platform", label: t("平台") },
+  { id: "api", label: "API" },
+  { id: "preset", label: t("预设") },
+  ...(props.outsideEntries.length ? [{ id: "outside", label: t("外部") }] : []),
+]);
+const total_count = computed(() => props.entries.length + props.outsideEntries.length);
+const dock_count = computed(() => props.members.length + props.outsideSlots.length);
+const outside_count = (entryKey) => props.outsideSlots.filter((item) => item.entryKey === entryKey).length;
+function select_outside(entry) { focus.value = { kind: "outside", entryKey: entry.key, slotKey: "" }; }
+function tap_outside(entry) {
+  const now = Date.now();
+  const doubled = last_tap.key === `outside:${entry.key}` && now - last_tap.at <= DOUBLE_TAP_MS;
+  focus.value = { kind: "outside", entryKey: entry.key, slotKey: "" };
+  if (doubled) {
+    last_tap = { key: "", at: 0 };
+    if (!entry.disabled && !(entry.single && outside_count(entry.key))) add_outside_entry(entry);
+    return;
+  }
+  last_tap = { key: `outside:${entry.key}`, at: now };
+}
+function add_outside_entry(entry) {
+  if (entry.disabled) return;
+  const created = props.api.add_outside?.(entry.key);
+  if (created) focus.value = { kind: "outside", entryKey: entry.key, slotKey: created };
+}
+function select_outside_slot(slot) { focus.value = { kind: "outside", entryKey: slot.entryKey, slotKey: slot.key }; }
+function remove_outside_slot(slot) {
+  props.api.remove_outside?.(slot.key);
+  if (focus.value?.kind === "outside" && focus.value.slotKey === slot.key) {
+    focus.value = { kind: "outside", entryKey: slot.entryKey, slotKey: "" };
+  }
+}
 
 /** An entry's picture source: a built-in card, an uploaded picture, or none for the platform's pet. */
 const picture = portrait_src;
@@ -644,6 +692,7 @@ function tilt(event) {
   glare.value = { x: Math.round((event.clientX - box.left) / box.width * 100), y: Math.round((event.clientY - box.top) / box.height * 100) };
 }
 const tone = computed(() => {
+  if (focused_outside.value) return focused_outside.value.entry.tone || "#a855f7";
   const target = shown.value;
   if (!target) return "#7c9cff";
   if (target.values.portrait) return target.kind === "advisor" ? "#c9a35a" : "#9aa3b5";
@@ -670,9 +719,13 @@ function fallback_focus() {
   return first ? { kind: "entry", key: first.key } : null;
 }
 // The last joined member (or first configured entry) is chosen when the picker opens; an invalid focus falls back the same way.
-watch(() => [props.entries.length, props.members.join("|")], () => {
+watch(() => [props.entries.length, props.members.join("|"), props.outsideSlots.map((item) => item.key).join("|")], () => {
   const current = focus.value;
-  const valid = current && (current.kind === "member" ? props.members.includes(current.name) && Boolean(entry_of(entry_key_of(current.name))) : Boolean(entry_of(current.key)));
+  const valid = current && (
+    current.kind === "outside"
+      ? props.outsideEntries.some((entry) => entry.key === current.entryKey) && (!current.slotKey || props.outsideSlots.some((slot) => slot.key === current.slotKey))
+      : current.kind === "member" ? props.members.includes(current.name) && Boolean(entry_of(entry_key_of(current.name))) : Boolean(entry_of(current.key))
+  );
   if (!valid) focus.value = fallback_focus();
 }, { immediate: true });
 // The 档案 stays open across entries and follows the chosen one (#37400).
@@ -695,7 +748,7 @@ onBeforeUnmount(() => document.removeEventListener("keydown", on_escape, true));
         <header class="roster-head">
           <button v-for="item in TABS" :key="item.id" type="button" class="roster-tab" :aria-pressed="tab === item.id" @click="tab = item.id">{{ item.label }}</button>
           <span class="roster-spacer" />
-          <small>{{ t("{count} 位可选", { count: props.entries.length }) }}</small>
+          <small>{{ t("{count} 位可选", { count: total_count }) }}</small>
           <UButton class="roster-reset-order" icon="i-lucide-arrow-down-up" size="xs" color="neutral" variant="ghost" :disabled="!order_customized"
             :title="order_customized ? t('恢复默认排序') : t('已是默认排序')" :aria-label="t('恢复默认排序')" @click="reset_order" />
         </header>
@@ -723,13 +776,77 @@ onBeforeUnmount(() => document.removeEventListener("keydown", on_escape, true));
                 :style="{ left: drag_indicator.left + 'px', top: drag_indicator.top + 'px', height: drag_indicator.height + 'px' }" />
             </div>
           </template>
+          <template v-if="show_outside_group">
+            <div class="roster-group-label">{{ t("外部") }}</div>
+            <div class="roster-grid">
+              <div v-for="entry in props.outsideEntries" :key="`outside-${entry.key}`" class="roster-entry is-outside" role="button" tabindex="0"
+                :class="{ 'is-in': outside_count(entry.key), 'is-current': focused_outside?.entry.key === entry.key && !focused_outside?.slot }"
+                :style="{ '--entry-tone': entry.tone || '#a855f7' }"
+                :title="entry.description" :aria-label="entry.label"
+                @click="tap_outside(entry)" @keydown.enter.prevent="select_outside(entry)">
+                <img v-if="entry.portrait" class="roster-art" :src="entry.portrait" alt="" draggable="false" />
+                <span v-else class="roster-outside-art" aria-hidden="true">
+                  <img :src="entry.icon" alt="" draggable="false" />
+                </span>
+                <span class="roster-vignette" />
+                <span class="roster-sign is-outside-sign"><img :src="entry.icon" alt="" draggable="false" /></span>
+                <button v-if="!entry.disabled && !(entry.single && outside_count(entry.key))" type="button" class="roster-pick"
+                  :aria-label="outside_count(entry.key) ? t('再加 {name}', { name: entry.label }) : t('加入 {name}', { name: entry.label })"
+                  :title="outside_count(entry.key) ? t('再加') : t('加入阵容')" @click.stop="add_outside_entry(entry)">{{ outside_count(entry.key) ? t("×{count} +", { count: outside_count(entry.key) }) : "+" }}</button>
+                <span class="roster-name"><b>{{ entry.label }}</b><small>{{ entry.tag || entry.subtitle }}</small></span>
+                <i class="roster-edge" />
+              </div>
+            </div>
+          </template>
           <p class="roster-hint">{{ t("单击选中 · 双击或 + 加入，同一位可以加多次") }}</p>
           <div class="roster-tools"><slot name="tools" /></div>
         </div>
       </section>
 
+      <!-- The chosen outside entry (external expert / external user / hire code): same hero card + config stage. -->
+      <section v-if="focused_outside" class="roster-stage" :aria-label="focused_outside.entry.label">
+        <div class="roster-stage-inner">
+          <div class="roster-cardwrap">
+            <div :key="focused_outside.entry.key + (focused_outside.slot?.key || '')" class="roster-card is-outside" :style="{ '--gx': glare.x + '%', '--gy': glare.y + '%' }" @pointermove="tilt">
+              <img v-if="focused_outside.entry.portrait" class="roster-art" :src="focused_outside.entry.portrait" alt="" draggable="false" />
+              <span v-else class="roster-outside-hero" aria-hidden="true">
+                <img :src="focused_outside.entry.icon" alt="" draggable="false" />
+              </span>
+              <span class="roster-vignette" />
+              <span class="roster-holo" />
+              <span class="roster-glare" />
+              <span class="roster-card-sign is-outside-sign"><img :src="focused_outside.entry.icon" alt="" draggable="false" /></span>
+              <span class="roster-plate"><b>{{ focused_outside.slot?.label || focused_outside.entry.label }}</b><span class="roster-plate-meta"><span v-if="focused_outside.count" class="roster-plate-order">{{ t("已加入 ×{count}", { count: focused_outside.count }) }}</span></span></span>
+              <i class="roster-edge" />
+            </div>
+            <div class="roster-floor" />
+          </div>
+          <div class="roster-copy">
+            <div class="roster-eyebrow">EXTERNAL · {{ t("外部") }}</div>
+            <div class="roster-nmrow">
+              <h2 class="roster-title roster-outside-title">{{ focused_outside.slot?.label || focused_outside.entry.label }}</h2>
+              <span v-if="phone && focused_outside.count" class="roster-count">{{ t("已加入 ×{count}", { count: focused_outside.count }) }}</span>
+            </div>
+            <p class="roster-description roster-outside-desc">{{ focused_outside.entry.description }}</p>
+            <div class="roster-config">
+              <slot name="outside-stage" :entry="focused_outside.entry" :slot="focused_outside.slot" :add="() => add_outside_entry(focused_outside.entry)" :remove="() => focused_outside.slot && remove_outside_slot(focused_outside.slot)" />
+            </div>
+            <div class="roster-actions">
+              <button v-if="focused_outside.entry.single && focused_outside.count" type="button" class="roster-cta is-added" :disabled="true">
+                <UIcon name="i-lucide-check" /><span>{{ t("已加入") }}</span>
+              </button>
+              <button v-else type="button" class="roster-cta" :disabled="focused_outside.entry.disabled"
+                :title="focused_outside.count ? t('再加') : t('加入阵容')" :aria-label="focused_outside.count ? t('再加') : t('加入')" @click="add_outside_entry(focused_outside.entry)">
+                <UIcon name="i-lucide-plus" /><span>{{ focused_outside.count ? t("再加") : t("加入") }}</span>
+                <span v-if="!phone && focused_outside.count" class="roster-count">{{ t("已加入 ×{count}", { count: focused_outside.count }) }}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      </section>
+
       <!-- The chosen entry: its card, name, description, configuration and actions. -->
-      <section v-if="shown" class="roster-stage" :aria-label="t('成员信息与配置')">
+      <section v-else-if="shown" class="roster-stage" :aria-label="t('成员信息与配置')">
         <div class="roster-savebar" role="group" :aria-label="is_new ? t('保存') : t('更多')">
           <button v-if="!phone && pane" type="button" class="roster-dossier-back" :title="t('返回（Esc）')" @click="pane = ''"><UIcon name="i-lucide-chevron-left" />{{ t("返回") }}</button>
           <template v-if="is_new">
@@ -861,7 +978,7 @@ onBeforeUnmount(() => document.removeEventListener("keydown", on_escape, true));
 
     <!-- The dock: the joined members in order, each with its own configuration. -->
     <footer class="roster-dock">
-      <div class="roster-dock-count"><b>{{ members.length }}<small>{{ t("位成员") }}</small></b><span :class="{ 'is-warn': warn }" :title="summary">{{ summary }}</span></div>
+      <div class="roster-dock-count"><b>{{ dock_count }}<small>{{ t("位成员") }}</small></b><span :class="{ 'is-warn': warn }" :title="summary">{{ summary }}</span></div>
       <div class="roster-slots" role="list" :aria-label="t('参与的 AI')">
         <div v-for="(name, index) in members" :key="name" role="listitem" class="roster-slot" :class="{ 'is-current': focused?.member && focused.name === name, 'is-host': host === name, 'is-warn': Boolean(slot_warning(name)) }"
           :title="slot_warning(name) ? `${bridge.member_label(name)}：${slot_warning(name)}` : bridge.member_label(name)">
@@ -873,7 +990,16 @@ onBeforeUnmount(() => document.removeEventListener("keydown", on_escape, true));
           <button type="button" class="roster-slot-remove" :aria-label="t('移出 {value1}', { value1: name })" :title="t('移出')" @click="remove_member(name)"><UIcon name="i-lucide-x" /></button>
           <small>{{ bridge.member_label(name) }}</small>
         </div>
-        <span v-if="!members.length" class="roster-slot-empty">{{ t("还没有成员：点名册里的 + 加入") }}</span>
+        <div v-for="(slot, index) in props.outsideSlots" :key="`slot-${slot.key}`" role="listitem" class="roster-slot is-outside" :class="{ 'is-current': focused_outside?.slot?.key === slot.key, 'is-warn': Boolean(slot.warn) }"
+          :style="{ '--entry-tone': slot.tone || '#a855f7' }" :title="slot.label">
+          <button type="button" class="roster-mini" :class="{ 'is-outside-mini': !slot.portrait }" :aria-label="t('选中 {name}', { name: slot.label })" @click="select_outside_slot(slot)">
+            <img :src="slot.portrait || slot.icon" alt="" draggable="false" />
+          </button>
+          <span class="roster-slot-no">{{ members.length + index + 1 }}</span>
+          <button type="button" class="roster-slot-remove" :aria-label="t('移出 {value1}', { value1: slot.label })" :title="t('移出')" @click="remove_outside_slot(slot)"><UIcon name="i-lucide-x" /></button>
+          <small>{{ slot.label }}</small>
+        </div>
+        <span v-if="!dock_count" class="roster-slot-empty">{{ t("还没有成员：点名册里的 + 加入") }}</span>
       </div>
       <div class="roster-dock-actions"><slot name="actions" /></div>
     </footer>
@@ -939,6 +1065,19 @@ onBeforeUnmount(() => document.removeEventListener("keydown", on_escape, true));
 .roster-name small { display: block; overflow: hidden; color: rgba(255, 255, 255, .6); font-size: 9.5px; font-weight: 500; white-space: nowrap; text-overflow: ellipsis; }
 .roster-edge { position: absolute; inset: 0; border-radius: inherit; pointer-events: none; }
 .roster-entry.is-advisor .roster-edge { box-shadow: inset 0 0 0 1.5px var(--gold); }
+.roster-entry.is-outside { background: radial-gradient(90% 70% at 50% 34%, color-mix(in srgb, var(--entry-tone, #a855f7) 36%, transparent), transparent 72%), linear-gradient(180deg, #1b1d27 0%, #101116 100%); }
+.roster-outside-art { position: absolute; inset: 0; display: grid; place-items: center; padding-bottom: 18%; pointer-events: none; }
+.roster-outside-art img { width: 42%; height: 42%; object-fit: contain; filter: drop-shadow(0 6px 18px color-mix(in srgb, var(--entry-tone, #a855f7) 55%, transparent)); }
+.roster-sign.is-outside-sign img, .roster-card-sign.is-outside-sign img { width: 12px; height: 12px; object-fit: contain; }
+.roster-card-sign.is-outside-sign img { width: 18px; height: 18px; }
+.roster-card.is-outside { background: radial-gradient(90% 72% at 50% 36%, color-mix(in srgb, var(--tone) 38%, transparent), transparent 72%), linear-gradient(180deg, #1d1f2b 0%, #0f1016 100%); cursor: default; }
+.roster-outside-hero { position: absolute; inset: 0; display: grid; place-items: center; padding-bottom: 12%; pointer-events: none; }
+.roster-outside-hero img { width: 38%; height: 38%; object-fit: contain; filter: drop-shadow(0 18px 36px color-mix(in srgb, var(--tone) 55%, transparent)); }
+.roster-outside-title { margin: 0; }
+.roster-outside-desc { padding-right: 0; }
+.roster-cta.is-added { opacity: .62; cursor: default; }
+.roster-mini.is-outside-mini { display: grid; place-items: center; background: radial-gradient(90% 75% at 50% 36%, color-mix(in srgb, var(--entry-tone, #a855f7) 36%, transparent), transparent 74%), linear-gradient(180deg, #1b1d27 0%, #101116 100%); }
+.roster-mini.is-outside-mini img { width: 52%; height: 52%; object-fit: contain; }
 .roster-entry.is-current .roster-edge { box-shadow: inset 0 0 0 2px #fff; }
 .roster-entry.is-current { box-shadow: 0 0 0 1px rgba(255, 255, 255, .3), 0 0 26px -2px var(--tone); }
 .roster-new { display: grid; place-content: center; gap: 4px; aspect-ratio: 3 / 4; border: 1px dashed var(--ui-border); border-radius: 11px; color: var(--ui-text-dimmed); font-size: 12px; text-align: center; }
