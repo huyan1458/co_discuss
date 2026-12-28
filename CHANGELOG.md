@@ -2,6 +2,11 @@
 
 This changelog records major changes by npm package version. Entries before 0.5.0 cover selected milestones. The Chinese edition is available in `CHANGELOG.zh-CN.md`. The version number at the top left of the website links to the changelog.
 
+## 0.7.31 (2026-12-28 21:41)
+
+- Changed: Kept the Invite dialog height stable when switching between “Invite link” and “Borrow with code”.
+- Changed: Refined scrollbar styling and spacing in experience document version history.
+
 ## 0.7.30 (2026-12-28 18:01)
 
 - Changed: Refined labels and layout in the Invite dialog for “Invite link”, “Borrow with code”, and “Borrowed expert”.
