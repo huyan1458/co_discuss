@@ -2,6 +2,11 @@
 
 This changelog records major changes by npm package version. Entries before 0.5.0 cover selected milestones. The Chinese edition is available in `CHANGELOG.zh-CN.md`. The version number at the top left of the website links to the changelog.
 
+## 0.7.29 (2026-12-28 17:04)
+
+- Fixed: Members are no longer blocked from editing skills inside their own writable knowledge directory.
+- Fixed: Selection-comment send button alignment and sizing in the Channel theme, and subpixel height rounding on inline message images.
+
 ## 0.7.28 (2026-12-28 16:06)
 
 - Changed: Refined the Invite dialog and roster picker with card illustrations and “Added” status badges for external experts, hired experts, and external users.
