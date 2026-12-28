@@ -1,6 +1,6 @@
 # X / Twitter
 
-`scripts/x.py` 使用 [twscrape](https://github.com/vladkens/twscrape) 0.21.0 读取 X 站内接口。使用用户授权的本机会话，只提供搜索、读推文和用户时间线，不提供发帖、点赞或私信操作。这是非官方客户端，X 接口或会话变化后可能失效。
+`scripts/x.py` 使用 [twscrape](https://github.com/vladkens/twscrape) 读取 X 站内接口。使用用户授权的本机会话，只提供搜索、读推文和用户时间线，不提供发帖、点赞或私信操作。这是非官方客户端，X 接口或会话变化后可能失效。
 
 ## 调用
 

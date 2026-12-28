@@ -45,14 +45,44 @@ const height = ref(remembered_visual_height(props.visual));
 const shown = ref(false);
 let stop_observing, transcript, pending_height = null, active_key = "";
 
+let has_height = false;
 const owner = {
   get_slot: () => slot.value,
   get_transcript: () => transcript,
-  on_load: () => {
-    shown.value = true;
+  is_shown: () => shown.value,
+  on_load: (loaded_entry) => {
+    const entry = loaded_entry || pool_entry.value;
+    if (entry?.painted) {
+      shown.value = true;
+      nextTick(send_theme);
+      return;
+    }
+    if (entry) pool_entry.value = entry;
     nextTick(send_theme);
+    if (has_height) finish_reveal();
+    else reveal_after_paint();
   },
 };
+
+let reveal_timer = 0;
+function clear_reveal() {
+  if (reveal_timer) { window.clearTimeout(reveal_timer); reveal_timer = 0; }
+}
+
+function finish_reveal() {
+  clear_reveal();
+  const entry = pool_entry.value;
+  if (entry) entry.painted = true;
+  shown.value = true;
+  if (entry) sync_inline_visual_entry(entry);
+}
+
+// Wait for the iframe's first measured height (with a fallback timeout) before dropping the loading overlay,
+// so the user never sees a 220px -> 485px jump or an unpainted blank frame.
+function reveal_after_paint() {
+  clear_reveal();
+  reveal_timer = window.setTimeout(finish_reveal, 600);
+}
 
 function attach_entry(key) {
   if (active_key === key && pool_entry.value) return;
@@ -79,10 +109,17 @@ function send_theme() {
 
 function apply_height() {
   if (pending_height === null) return;
+  has_height = true;
   height.value = pending_height;
   remember_visual_height(props.visual, pending_height);
   pending_height = null;
-  if (pool_entry.value) nextTick(() => pool_entry.value && sync_inline_visual_entry(pool_entry.value));
+  nextTick(() => {
+    // Ask the transcript to follow tail synchronously before positioning the pooled iframe so slot & iframe move together.
+    transcript?.dispatchEvent(new CustomEvent("codiscuss-visual-resized"));
+    const entry = pool_entry.value;
+    if (entry) sync_inline_visual_entry(entry);
+    if (!shown.value && entry?.ready) finish_reveal();
+  });
 }
 
 function receive_height(event) {
@@ -97,7 +134,7 @@ function receive_height(event) {
     return;
   }
   const measured = inline_visual_height(event, frame.value?.contentWindow);
-  if (measured === null) return;
+  if (measured === null || (!has_height && measured <= 1)) return;
   pending_height = measured;
   if (!transcript?.hasAttribute("data-reader-scrolling")) apply_height();
 }
@@ -126,6 +163,7 @@ onMounted(() => {
   });
 });
 onBeforeUnmount(() => {
+  clear_reveal();
   stop_observing?.();
   if (active_key) {
     detach_inline_visual(active_key, owner);
@@ -140,6 +178,6 @@ onBeforeUnmount(() => {
 <template>
   <div ref="panel" class="channel-inline-html" :class="{ 'is-hovered': hovered }" :style="{ '--inline-html-height': height + 'px' }">
     <div ref="slot" class="channel-inline-html-slot"></div>
-    <PreviewLoading v-if="visible && !shown" class="channel-inline-html-loading" :label="t('正在加载交互式可视化…')" />
+    <PreviewLoading v-if="!shown" class="channel-inline-html-loading" :label="t('正在加载交互式可视化…')" />
   </div>
 </template>

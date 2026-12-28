@@ -205,8 +205,8 @@ const label = computed(() => fraction.value === null ? t('上下文已用 {used}
       </div>
     </template>
   </UPopover>
-  <!-- Never read yet: keep the bar slot empty (no empty track that could read as 0%), while showing the cache signal and a faint — figure aligned with the percentage column (#42005). -->
-  <span v-else-if="mode === 'row'" class="context-meter is-placeholder" :class="{ 'has-cache-slot': Boolean(slot_state), 'has-empty-figure': Boolean(member) }" data-mode="row"><span class="cache-slot" :title="slot_text || undefined" :role="slot_state ? 'img' : undefined" :aria-label="slot_state ? slot_text : undefined" :aria-hidden="!slot_state || undefined"><CacheSignal v-if="slot_state" :state="slot_state" :bars="fresh_bars" /></span><svg :width="BAR.width" :height="BAR.height" aria-hidden="true" /><span class="context-meter-figure" :title="member ? t('未上报上下文用量') : undefined" :aria-label="member ? t('未上报上下文用量') : undefined" :aria-hidden="!member || undefined">{{ member ? '—' : '' }}</span></span>
+  <!-- Never read yet: keep the bar slot empty (no empty track that could read as 0%), while showing the cache signal and a faint — figure aligned with the percentage column (#42005, #42213). -->
+  <span v-else-if="mode === 'row'" class="context-meter is-placeholder" :class="{ 'has-cache-slot': Boolean(slot_state), 'has-empty-figure': Boolean(member) }" data-mode="row"><span class="cache-slot" :title="slot_text || undefined" :role="slot_state ? 'img' : undefined" :aria-label="slot_state ? slot_text : undefined" :aria-hidden="!slot_state || undefined"><CacheSignal v-if="slot_state" :state="slot_state" :bars="fresh_bars" /></span><span class="context-meter-bar-spacer" aria-hidden="true" /><span class="context-meter-figure" :title="member ? t('未上报上下文用量') : undefined" :aria-label="member ? t('未上报上下文用量') : undefined" :aria-hidden="!member || undefined">{{ member ? '—' : '' }}</span></span>
 </template>
 
 <style>
@@ -232,8 +232,8 @@ const label = computed(() => fraction.value === null ? t('上下文已用 {used}
 /* The right column stacks one per member: "上下文" and a fixed-width figure, so every row's reading lines up whatever the
    percentage (#16194, #37115). */
 .context-meter[data-mode="row"] { justify-content: flex-start; gap: 2px; }
-/* 2em holds "99%" in 11px tabular figures; a full "100%" takes 5px more to the left. */
-.context-meter[data-mode="row"] .context-meter-figure { min-width: 2em; text-align: right; }
+/* 32px holds "100%", "999K", "49%", and "—" on the exact same width so all three columns (signal, bar, figure) align vertically (#42213). */
+.context-meter[data-mode="row"] .context-meter-figure { flex: none; width: 32px; text-align: right; }
 .context-meter.is-placeholder { visibility: hidden; cursor: default; }
 .context-meter.is-placeholder.has-cache-slot .cache-slot { visibility: visible; cursor: help; }
 .context-meter.is-placeholder.has-empty-figure .context-meter-figure { visibility: visible; color: color-mix(in oklab, var(--ui-text-dimmed) 68%, var(--ui-border)); cursor: help; }

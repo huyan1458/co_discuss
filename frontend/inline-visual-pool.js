@@ -83,6 +83,7 @@ export function attach_inline_visual(spec, owner) {
       title: spec.title,
       sandbox: spec.sandbox,
       ready: false,
+      painted: false,
       last_used: Date.now(),
       evict_timer: 0,
       owner: raw_owner,
@@ -99,7 +100,7 @@ export function attach_inline_visual(spec, owner) {
     entry.last_used = Date.now();
     entry.owner = markRaw(owner);
     entry.on_load = owner.on_load;
-    if (entry.ready) owner.on_load?.();
+    if (entry.ready) owner.on_load?.(entry);
   }
   return entry;
 }

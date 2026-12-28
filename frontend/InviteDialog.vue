@@ -83,6 +83,7 @@ const invited_external = ref([]);
 const adding_seats = ref([]);
 const seat_record = (id) => (room.value.members || []).find((member) => member.id === id);
 const uid = useId();
+const external_mode = ref("invite");
 const external_default_draft = ref({ level: "read", directories: [] });
 const guest_default_draft = ref({ label: DEFAULT_LABEL, duration_seconds: DEFAULT_DURATION_S, scope: "chat", private_chat: false, mode: "conservative" });
 const hire_default_draft = ref({ text: "", service: "", code: "", level: "discuss", directories: [] });
@@ -110,18 +111,20 @@ function sync_hire_draft(target, patch) {
   if (Object.hasOwn(patch, "level")) target.level = patch.level;
   target.directories = [...room_directories.value.filter(Boolean)];
 }
+const external_total_count = computed(() => external_drafts.value.length + (hire_card.value ? 1 : 0));
+const current_external_mode = (slot) => slot?.mode || external_mode.value;
 const outside_entries = computed(() => [
   {
     key: "external",
     label: t("外部专家"),
-    subtitle: t("待签到"),
+    subtitle: external_mode.value === "hire" ? t("凭码借用") : t("待签到"),
     description: t("对方电脑上的 AI，只读本房间开放的内容"),
     icon: "/icons/external-expert.svg",
     portrait: "/icons/external-expert-card.webp",
     tone: "#a855f7",
-    single: false,
+    single: external_mode.value === "hire",
     disabled: false,
-    tag: external_drafts.value.length ? t("已加入 ×{count}", { count: external_drafts.value.length }) : "",
+    tag: external_total_count.value ? t("已加入 ×{count}", { count: external_total_count.value }) : "",
   },
   {
     key: "guest",
@@ -135,29 +138,28 @@ const outside_entries = computed(() => [
     disabled: guest_occupied.value,
     tag: guest_card.value ? t("已加入") : "",
   },
-  {
-    key: "hire",
-    label: t("使用码"),
-    subtitle: t("待粘贴使用码"),
-    description: t("凭服务链接和使用码借用别人上架的专家"),
-    icon: "/icons/external-expert.svg",
-    portrait: "/icons/external-hire-card.webp",
-    tone: "#c084fc",
-    single: true,
-    disabled: false,
-    tag: hire_card.value ? t("已加入") : "",
-  },
 ]);
 const outside_slots = computed(() => [
   ...external_drafts.value.map((item, idx) => ({
     key: `external-${item.id}`,
     entryKey: "external",
+    mode: "invite",
     item,
     label: external_drafts.value.length > 1 ? `${t("外部专家")} ${idx + 1}` : t("外部专家"),
     icon: "/icons/external-expert.svg",
     portrait: "/icons/external-expert-card.webp",
     tone: "#a855f7",
   })),
+  ...(hire_card.value ? [{
+    key: "hire",
+    entryKey: "external",
+    mode: "hire",
+    label: hire_card.value.preview?.expert?.name || t("借用专家"),
+    icon: "/icons/external-expert.svg",
+    portrait: "/icons/external-expert-card.webp",
+    tone: "#a855f7",
+    warn: Boolean(hire_card.value.preview?.full),
+  }] : []),
   ...(guest_card.value ? [{
     key: "guest",
     entryKey: "guest",
@@ -167,21 +169,12 @@ const outside_slots = computed(() => [
     tone: "#38bdf8",
     warn: guest_occupied.value,
   }] : []),
-  ...(hire_card.value ? [{
-    key: "hire",
-    entryKey: "hire",
-    label: hire_card.value.preview?.expert?.name || t("使用码"),
-    icon: "/icons/external-expert.svg",
-    portrait: "/icons/external-hire-card.webp",
-    tone: "#c084fc",
-    warn: Boolean(hire_card.value.preview?.full),
-  }] : []),
 ]);
 const active_external_draft = (slot) => slot?.item ? slot.item.draft : external_default_draft.value;
 const active_guest_draft = () => guest_card.value ? guest_card.value.draft : guest_default_draft.value;
 const active_hire_draft = () => hire_card.value ? hire_card.value.draft : hire_default_draft.value;
 const hire_host = (draft) => { try { return new URL(draft.service).host; } catch { return ""; } };
-const hire_preview_of = (slot) => slot?.entryKey === "hire" ? hire_card.value?.preview || null : hire_card.value?.preview || null;
+const hire_preview_of = () => hire_card.value?.preview || null;
 const invited_any_seat = computed(() => (invited_guest.value || adding_guest.value || hired.value || adding_hire.value)
   && !invite_picks.value.length && !external_drafts.value.length && !guest_card.value && !hire_card.value);
 const launch_lead = computed(() => {
@@ -258,6 +251,7 @@ watch(inviting, async (open) => {
   bridge.check_launch_connection?.();
   invite_workflow.value = null;
   invite_picks.value = [];
+  external_mode.value = "invite";
   external_drafts.value = [];
   guest_card.value = null;
   hire_card.value = null;
@@ -336,7 +330,7 @@ function add_library_item(value) {
   const preset = invite_presets.value.find((item) => item.name === value.slice(PRESET_PREFIX.length));
   if (preset) add_invite_preset(preset);
 }
-/** Add an outside entry (external expert / external user / hire code) into the dock and return its slot key. */
+/** Add an outside entry (external expert invite / hire code / external user) into the dock and return its slot key. */
 function add_outside(kind) {
   const dirs = [...room_directories.value.filter(Boolean)];
   if (kind === "guest") {
@@ -345,7 +339,7 @@ function add_outside(kind) {
     }
     return "guest";
   }
-  if (kind === "hire") {
+  if (external_mode.value === "hire") {
     if (!hire_card.value) {
       hire_card.value = { draft: { ...hire_default_draft.value, ...parse_hire_text(hire_default_draft.value.text || ""), directories: dirs }, preview: null };
     }
@@ -508,6 +502,7 @@ async function submit_invitation() {
 async function add_external_seats() {
   const queue = [...external_drafts.value];
   let added = false;
+  external_mode.value = "invite";
   external_drafts.value = [];
   adding_seats.value = queue;
   for (const [index, item] of queue.entries()) {
@@ -675,30 +670,72 @@ async function refresh_after(invited_any) {
           </div>
         </template>
         <template #outside-stage="{ entry, slot }">
-          <!-- 外部专家 -->
+          <!-- 外部专家：发链接邀请 / 凭码借用 -->
           <div v-if="entry.key === 'external'" class="member-config pb-outside-config">
-            <div class="member-config-row">
-              <span :id="`${uid}-ext-level`" :title="t('对方能看到')">{{ t("开放") }}</span>
-              <div class="expert-card-modes" role="radiogroup" :aria-labelledby="`${uid}-ext-level`">
-                <button v-for="option in LEVELS" :key="option.value" type="button" role="radio" :title="option.description"
-                  :aria-checked="active_external_draft(slot).level === option.value"
-                  @click="sync_external_draft(active_external_draft(slot), { level: option.value })">{{ option.label }}</button>
+            <div v-if="!slot" class="member-config-row">
+              <span :id="`${uid}-ext-method`">{{ t("方式") }}</span>
+              <div class="expert-card-modes" role="radiogroup" :aria-labelledby="`${uid}-ext-method`">
+                <button type="button" role="radio" :aria-checked="external_mode === 'invite'" @click="external_mode = 'invite'">{{ t("发链接邀请") }}</button>
+                <button type="button" role="radio" :aria-checked="external_mode === 'hire'" @click="external_mode = 'hire'">{{ t("凭码借用") }}</button>
               </div>
             </div>
-            <p class="pb-outside-hint">{{ LEVELS.find((option) => option.value === active_external_draft(slot).level)?.description }}</p>
-            <template v-if="active_external_draft(slot).level === 'read'">
-              <div v-if="room_directories.length" class="member-config-row is-tall">
-                <span>{{ t("目录") }}</span>
-                <ul class="pb-outside-dirs"><li v-for="path in room_directories" :key="path" :title="path">{{ leaf_name(path) }}</li></ul>
+            <template v-if="current_external_mode(slot) === 'invite'">
+              <div class="member-config-row">
+                <span :id="`${uid}-ext-level`" :title="t('对方能看到')">{{ t("开放") }}</span>
+                <div class="expert-card-modes" role="radiogroup" :aria-labelledby="`${uid}-ext-level`">
+                  <button v-for="option in LEVELS" :key="option.value" type="button" role="radio" :title="option.description"
+                    :aria-checked="active_external_draft(slot).level === option.value"
+                    @click="sync_external_draft(active_external_draft(slot), { level: option.value })">{{ option.label }}</button>
+                </div>
               </div>
-              <p v-if="room_directories.length" class="pb-outside-hint">{{ READ_EXCLUDED }}</p>
-              <p v-else class="pb-outside-hint">{{ t("还没有选项目目录，只能选“房间消息”。") }}</p>
+              <p class="pb-outside-hint">{{ LEVELS.find((option) => option.value === active_external_draft(slot).level)?.description }}</p>
+              <template v-if="active_external_draft(slot).level === 'read'">
+                <div v-if="room_directories.length" class="member-config-row is-tall">
+                  <span>{{ t("目录") }}</span>
+                  <ul class="pb-outside-dirs"><li v-for="path in room_directories" :key="path" :title="path">{{ leaf_name(path) }}</li></ul>
+                </div>
+                <p v-if="room_directories.length" class="pb-outside-hint">{{ READ_EXCLUDED }}</p>
+                <p v-else class="pb-outside-hint">{{ t("还没有选项目目录，只能选“房间消息”。") }}</p>
+              </template>
+              <div v-if="relay_info" class="member-config-row">
+                <span>{{ t("中转") }}</span>
+                <span class="pb-outside-val">{{ relay_info.value }}</span>
+              </div>
+              <p class="roster-warning pb-outside-warn" role="note"><UIcon name="i-lucide-triangle-alert" />{{ active_external_draft(slot).level === 'read' ? t("项目内容会发给对方模型服务商") : t("消息会发给对方模型服务商") }}</p>
             </template>
-            <div v-if="relay_info" class="member-config-row">
-              <span>{{ t("中转") }}</span>
-              <span class="pb-outside-val">{{ relay_info.value }}</span>
-            </div>
-            <p class="roster-warning pb-outside-warn" role="note"><UIcon name="i-lucide-triangle-alert" />{{ active_external_draft(slot).level === 'read' ? t("项目内容会发给对方模型服务商") : t("消息会发给对方模型服务商") }}</p>
+            <template v-else>
+              <label class="member-config-row is-tall">
+                <span :title="t('服务链接和使用码，可以是一整串，也可以分开粘贴')">{{ t("粘贴") }}</span>
+                <UTextarea :model-value="active_hire_draft().text" size="sm" :rows="3" autoresize :maxrows="4" :placeholder="t('服务链接和使用码')"
+                  @update:model-value="(val) => sync_hire_draft(active_hire_draft(), { text: val })" />
+              </label>
+              <p v-if="active_hire_draft().text.trim() && !(active_hire_draft().service && active_hire_draft().code)" class="pb-outside-hint is-warn">
+                {{ !active_hire_draft().service ? t("没找到服务链接") : t("没找到使用码") }}
+              </p>
+              <div class="member-config-row">
+                <span :id="`${uid}-hire-level`" :title="t('对方能看到')">{{ t("开放") }}</span>
+                <div class="expert-card-modes" role="radiogroup" :aria-labelledby="`${uid}-hire-level`">
+                  <button v-for="option in LEVELS" :key="option.value" type="button" role="radio" :title="option.description"
+                    :aria-checked="active_hire_draft().level === option.value"
+                    @click="sync_hire_draft(active_hire_draft(), { level: option.value })">{{ option.label }}</button>
+                </div>
+              </div>
+              <p v-if="active_hire_draft().level === 'read'" class="pb-outside-hint">{{ room_directories.length ? READ_EXCLUDED : t("还没有选项目目录，只能选“房间消息”。") }}</p>
+              <div v-if="hire_preview_of()" class="pb-outside-preview">
+                <div v-if="hire_preview_of().full" class="pb-outside-val is-danger">{{ full_text(hire_preview_of().retry_after_sec) }}</div>
+                <template v-else>
+                  <div class="member-config-row"><span>{{ t("专家") }}</span><span class="pb-outside-val">{{ hire_preview_of().expert.name || "—" }}</span></div>
+                  <div class="member-config-row"><span>{{ t("模型") }}</span><span class="pb-outside-val">{{ hire_preview_of().expert.model || "—" }}</span></div>
+                  <div class="member-config-row"><span>{{ t("时长") }}</span><span class="pb-outside-val">{{ t("{count} 分钟", { count: hire_preview_of().expert.minutes }) }}</span></div>
+                </template>
+              </div>
+              <div v-if="hire_host(active_hire_draft())" class="member-config-row">
+                <span>{{ t("服务") }}</span>
+                <span class="pb-outside-val">{{ hire_host(active_hire_draft()) }}</span>
+              </div>
+              <p class="roster-warning pb-outside-warn" role="note"><UIcon name="i-lucide-triangle-alert" />{{ t("专家在上架方电脑上运行，消息会发给它") }}</p>
+              <p class="pb-outside-hint">{{ t("即使只记录风险，专家名、提问、回答及提案内容（含相关标识和路径）也可能发送给判别模型。") }}</p>
+            </template>
           </div>
 
           <!-- 外部用户 -->
@@ -745,41 +782,6 @@ async function refresh_after(invited_any) {
               <span class="pb-outside-val">{{ relay_info.value }}</span>
             </div>
             <p class="roster-warning pb-outside-warn" role="note"><UIcon name="i-lucide-triangle-alert" />{{ active_guest_draft().mode === 'trust' ? t("信任档不限制 AI，对方可能诱导越权") : t("对方可点名任何成员、看全部历史") }}</p>
-          </div>
-
-          <!-- 使用码 -->
-          <div v-else-if="entry.key === 'hire'" class="member-config pb-outside-config">
-            <label class="member-config-row is-tall">
-              <span :title="t('服务链接和使用码，可以是一整串，也可以分开粘贴')">{{ t("粘贴") }}</span>
-              <UTextarea :model-value="active_hire_draft().text" size="sm" :rows="3" autoresize :maxrows="4" :placeholder="t('服务链接和使用码')"
-                @update:model-value="(val) => sync_hire_draft(active_hire_draft(), { text: val })" />
-            </label>
-            <p v-if="active_hire_draft().text.trim() && !(active_hire_draft().service && active_hire_draft().code)" class="pb-outside-hint is-warn">
-              {{ !active_hire_draft().service ? t("没找到服务链接") : t("没找到使用码") }}
-            </p>
-            <div class="member-config-row">
-              <span :id="`${uid}-hire-level`" :title="t('对方能看到')">{{ t("开放") }}</span>
-              <div class="expert-card-modes" role="radiogroup" :aria-labelledby="`${uid}-hire-level`">
-                <button v-for="option in LEVELS" :key="option.value" type="button" role="radio" :title="option.description"
-                  :aria-checked="active_hire_draft().level === option.value"
-                  @click="sync_hire_draft(active_hire_draft(), { level: option.value })">{{ option.label }}</button>
-              </div>
-            </div>
-            <p v-if="active_hire_draft().level === 'read'" class="pb-outside-hint">{{ room_directories.length ? READ_EXCLUDED : t("还没有选项目目录，只能选“房间消息”。") }}</p>
-            <div v-if="hire_preview_of(slot)" class="pb-outside-preview">
-              <div v-if="hire_preview_of(slot).full" class="pb-outside-val is-danger">{{ full_text(hire_preview_of(slot).retry_after_sec) }}</div>
-              <template v-else>
-                <div class="member-config-row"><span>{{ t("专家") }}</span><span class="pb-outside-val">{{ hire_preview_of(slot).expert.name || "—" }}</span></div>
-                <div class="member-config-row"><span>{{ t("模型") }}</span><span class="pb-outside-val">{{ hire_preview_of(slot).expert.model || "—" }}</span></div>
-                <div class="member-config-row"><span>{{ t("时长") }}</span><span class="pb-outside-val">{{ t("{count} 分钟", { count: hire_preview_of(slot).expert.minutes }) }}</span></div>
-              </template>
-            </div>
-            <div v-if="hire_host(active_hire_draft())" class="member-config-row">
-              <span>{{ t("服务") }}</span>
-              <span class="pb-outside-val">{{ hire_host(active_hire_draft()) }}</span>
-            </div>
-            <p class="roster-warning pb-outside-warn" role="note"><UIcon name="i-lucide-triangle-alert" />{{ t("专家在上架方电脑上运行，消息会发给它") }}</p>
-            <p class="pb-outside-hint">{{ t("即使只记录风险，专家名、提问、回答及提案内容（含相关标识和路径）也可能发送给判别模型。") }}</p>
           </div>
         </template>
         <template #actions>

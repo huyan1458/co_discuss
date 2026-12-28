@@ -74,7 +74,7 @@ python scripts/check.py --site hackernews,v2ex --deep
   uv run scripts/douyin.py login
   uv run scripts/jike.py login
   ```
-- **X / Twitter**：通过 twscrape 0.21.0 读取，需要用户本人授权的 X 会话。
+- **X / Twitter**：通过 twscrape 读取，需要用户本人授权的 X 会话。
   1. 用户先在自己的浏览器登录 X，再在本机终端运行 `uv run scripts/x.py login`。
   2. 按提示从开发者工具读取 `auth_token`、`ct0`，分别在终端隐藏输入。不要把值发到聊天、写进命令行或 Skill。
   3. 运行 `uv run scripts/x.py status`；只有真实搜索通过才判为可用。会话保存在 `~/.forum-browsing/x/accounts.db`，不随 Skill 分享。
@@ -124,12 +124,12 @@ python scripts/check.py --site hackernews,v2ex --deep
 # Windows（PowerShell）
 cd ~/.forum-browsing
 uv venv venv --python 3.12
-uv pip install --python venv/Scripts/python.exe "scrapling[fetchers]==0.5.1" "twscrape==0.21.0" "yt-dlp==2026.11.23" "qrcode==8.2"
+uv pip install --python venv/Scripts/python.exe "scrapling[fetchers]==0.5.1" "twscrape>=0.21.0" "yt-dlp==2026.11.23" "qrcode==8.2"
 
 # macOS / Linux
 cd ~/.forum-browsing
 uv venv venv --python 3.12
-uv pip install --python venv/bin/python "scrapling[fetchers]==0.5.1" "twscrape==0.21.0" "yt-dlp==2026.11.23" "qrcode==8.2"
+uv pip install --python venv/bin/python "scrapling[fetchers]==0.5.1" "twscrape>=0.21.0" "yt-dlp==2026.11.23" "qrcode==8.2"
 ```
 
 脚本头部的依赖版本更新时，按同样命令重装一次。

@@ -225,16 +225,19 @@ function start_visual_frame(measure, submit) {
   }) });
   let scheduled = false;
   let last_height = 0;
+  function report_height() {
+    if (!measure || !document.body) return;
+    const height = Math.max(Math.ceil(document.body.getBoundingClientRect().height), document.body.scrollHeight);
+    if (height <= 0 || height === last_height) return;
+    last_height = height;
+    parent.postMessage({ codiscuss_visual_height: height }, "*");
+  }
   function request_height() {
     if (!measure || scheduled) return;
     scheduled = true;
     requestAnimationFrame(() => {
       scheduled = false;
-      if (!document.body) return;
-      const height = Math.max(1, Math.ceil(document.body.getBoundingClientRect().height), document.body.scrollHeight);
-      if (height === last_height) return;
-      last_height = height;
-      parent.postMessage({ codiscuss_visual_height: height }, "*");
+      report_height();
     });
   }
   addEventListener("message", (event) => {
@@ -269,6 +272,7 @@ function start_visual_frame(measure, submit) {
     new MutationObserver(refresh_kit).observe(document.body, { childList: true, subtree: true });
     new ResizeObserver(refresh_kit).observe(document.body);
     refresh_kit();
+    report_height();
   }, { once: true });
   if (measure) {
     // Shown in a message the frame takes the content's full height, so the page never scrolls inside it.

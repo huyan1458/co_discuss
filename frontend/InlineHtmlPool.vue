@@ -13,9 +13,30 @@ function hide_entry_el(entry) {
   s.clipPath = "";
   s.maskImage = "";
   s.webkitMaskImage = "";
+  s.opacity = "0";
   s.visibility = "hidden";
   s.pointerEvents = "none";
   s.zIndex = "-1";
+  el.setAttribute("aria-hidden", "true");
+  el.setAttribute("tabindex", "-1");
+}
+
+function stage_entry_el(entry, rect, clip) {
+  const el = entry.el;
+  if (!el) return;
+  // Keep loading frames at their real slot rect with opacity: 0 so Chromium does not throttle their rAF/ResizeObserver.
+  const s = el.style;
+  s.left = `${rect.left}px`;
+  s.top = `${rect.top}px`;
+  s.width = `${rect.width}px`;
+  s.height = `${rect.height}px`;
+  s.clipPath = clip.inset ? `inset(${clip.inset})` : "";
+  s.maskImage = "";
+  s.webkitMaskImage = "";
+  s.opacity = "0";
+  s.visibility = "visible";
+  s.pointerEvents = "none";
+  s.zIndex = "0";
   el.setAttribute("aria-hidden", "true");
   el.setAttribute("tabindex", "-1");
 }
@@ -31,6 +52,7 @@ function show_entry_el(entry, rect, clip) {
   s.clipPath = clip.inset ? `inset(${clip.inset})` : "";
   s.maskImage = clip.mask || "";
   s.webkitMaskImage = clip.mask || "";
+  s.opacity = "1";
   s.visibility = "visible";
   s.pointerEvents = clip.interactive === false ? "none" : "auto";
   s.zIndex = "1";
@@ -79,7 +101,8 @@ function sync_entry(entry) {
   const next_clip = compute_visual_clip(slot, transcript, next);
   entry.rect = next;
   entry.clip = next_clip;
-  if (!entry.ready || next_clip.hidden) hide_entry_el(entry);
+  if (next_clip.hidden) hide_entry_el(entry);
+  else if (!entry.ready || owner.is_shown?.() === false) stage_entry_el(entry, next, next_clip);
   else show_entry_el(entry, next, next_clip);
   return true;
 }
@@ -91,8 +114,8 @@ function frame_ref(entry, el) {
 
 function frame_loaded(entry) {
   entry.ready = true;
+  entry.on_load?.(entry);
   sync_entry(entry);
-  entry.on_load?.();
 }
 
 let raf = 0;

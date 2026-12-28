@@ -1,6 +1,6 @@
 # /// script
 # requires-python = ">=3.10"
-# dependencies = ["twscrape==0.21.0"]
+# dependencies = ["twscrape>=0.21.0"]
 # ///
 """X 只读客户端：搜索、推文及直接回复、用户时间线，使用本机授权会话。"""
 

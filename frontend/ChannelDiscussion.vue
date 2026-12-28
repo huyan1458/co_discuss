@@ -5121,12 +5121,24 @@ const group_observer = new MutationObserver(() => {
   growth_observer.disconnect();
   for (const group of transcript.value?.children || []) growth_observer.observe(group);
 });
+function follow_visual_resize() {
+  const element = transcript.value;
+  if (!element || !follow_tail.value || prepend_anchor || toggle_hold || reader_busy() || glide.isAnimating()) return;
+  const target = follow_destination(element);
+  if (Math.abs(element.scrollTop - target) > device_pixel()) write_scroll(element, target);
+  track_scroll();
+}
 onMounted(() => {
   if (!transcript.value) return;
+  transcript.value.addEventListener("codiscuss-visual-resized", follow_visual_resize);
   for (const group of transcript.value.children) growth_observer.observe(group);
   group_observer.observe(transcript.value, { childList: true });
 });
-onBeforeUnmount(() => { group_observer.disconnect(); growth_observer.disconnect(); });
+onBeforeUnmount(() => {
+  transcript.value?.removeEventListener("codiscuss-visual-resized", follow_visual_resize);
+  group_observer.disconnect();
+  growth_observer.disconnect();
+});
 // `?scrolldebug` captures the browser decisions that do not appear in the room's server events.
 onMounted(() => {
   let enabled = false;

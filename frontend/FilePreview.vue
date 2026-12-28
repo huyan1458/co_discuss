@@ -2729,7 +2729,7 @@ onBeforeUnmount(() => {
 .project-html-loading { position: absolute; inset: 0; pointer-events: none; }
 .project-html-preview { display: block; flex: 1; width: 100%; min-width: 0; border: 0; background: white; }
 .project-html-slot { display: block; flex: 1; width: 100%; min-width: 0; min-height: 0; background: transparent; }
-.project-html-pool { position: fixed; inset: 0; pointer-events: none; }
+.project-html-pool { position: fixed; inset: 0; z-index: 3; pointer-events: none; }
 .project-html-pool-frame { position: fixed; flex: none; margin: 0; border: 0; }
 /* Keep the rendering viewport at its final size without showing its blank first paint. */
 .project-html-preview.is-drawing { visibility: hidden; }
