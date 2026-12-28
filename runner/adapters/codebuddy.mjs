@@ -541,17 +541,25 @@ function result_tokens(usage = {}) {
 
 /**
  * From the execution's process log: the context after its last model call (that call's input plus output against the
- * model's window from the result) and the tokens of every turn it ran. No account quota: the CLI reports none.
+ * model's window from the result) and the tokens of every turn it ran. Falls back to `system/usage_update` when the
+ * process exited after posting before a trailing `result` line was written. No account quota: the CLI reports none.
  */
 function session_usage(_id, { log_path } = {}) {
   const entries = log_path && existsSync(log_path) ? log_entries(log_path) : [];
   const results = entries.filter(entry => entry.type === 'result' && entry.usage);
-  if (!results.length) return null;
+  const turn_updates = entries.filter(entry => entry.type === 'system' && entry.subtype === 'usage_update'
+    && entry._meta?.['codebuddy.ai/turnUsage']?.stage?.source === 'model');
+  const stage_meta = turn_updates.at(-1)?._meta['codebuddy.ai/turnUsage'];
+  if (!results.length && !stage_meta) return null;
   const turn = { input: 0, cache_read: 0, cache_write: 0, output: 0 };
-  for (const result of results) for (const [key, value] of Object.entries(result_tokens(result.usage))) turn[key] += value;
-  const stage = entries.findLast(entry => entry.type === 'system' && entry.subtype === 'usage_update'
-    && entry._meta?.['codebuddy.ai/turnUsage']?.stage?.source === 'model')?._meta['codebuddy.ai/turnUsage'].stage.usage;
-  const windows = Object.values(results.at(-1).modelUsage || {}).map(model => model.contextWindow).filter(Number.isFinite);
+  if (results.length) {
+    for (const result of results) for (const [key, value] of Object.entries(result_tokens(result.usage))) turn[key] += value;
+  } else {
+    const fallback_usage = stage_meta.total?.usage || stage_meta.delta?.usage || stage_meta.stage?.usage;
+    if (fallback_usage) for (const [key, value] of Object.entries(result_tokens(fallback_usage))) turn[key] += value;
+  }
+  const stage = stage_meta?.stage?.usage;
+  const windows = results.length ? Object.values(results.at(-1).modelUsage || {}).map(model => model.contextWindow).filter(Number.isFinite) : [];
   const context = stage ? { used: (stage.input_tokens || 0) + (stage.output_tokens || 0), window: windows.length === 1 ? windows[0] : 0 } : null;
   return { context, turn };
 }

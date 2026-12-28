@@ -630,6 +630,8 @@
   "套用这个模板后新加入的成员，只读或可写档默认选“询问”：超出档位的操作先问你。软件不支持时照常不询问。": "Members added after this template is applied get \"ask\" with Read or Write: operations beyond the level are asked of you first. Software that cannot ask does not.",
   "缓存使用中": "Cache in use",
   "缓存已过期": "Cache expired",
+  "上下文低于 4k，不估算保鲜度": "Context under 4k; cache freshness not estimated",
+  "未上报上下文用量，无法估算保鲜度": "No context usage reported; cache freshness unavailable",
   "缓存剩 {minutes} 分": "Cache: {minutes} min left",
   "{minutes}分": "{minutes}m",
   "{seconds}秒": "{seconds}s",

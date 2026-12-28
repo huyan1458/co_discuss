@@ -37,13 +37,20 @@ const shown = computed(() => Boolean(props.usage?.context_used) && (props.mode =
 const summary = computed(() => props.usage?.context_window ? `${tokens(props.usage.context_used)} / ${tokens(props.usage.context_window)}`
   : t('已用 {used}，窗口大小未知', { used: tokens(props.usage?.context_used || 0) }));
 // Prompt cache freshness (cache-health.js) as three ascending signal bars (owner #38106): calm teal-green while running or
-// warm (3 bars above half TTL, 2 bars at or below half), 1 amber bar when about to expire, and left blank outside once
-// expired so idle rooms stay quiet (the fixed slot keeps every row's bar aligned; the panel still shows 3 muted bars).
+// warm (3 bars above half TTL, 2 bars at or below half), 1 amber bar when about to expire, 3 muted solid grey bars once
+// expired (`cold`), and 3 faint hollow bars when context is unreported or below the 4k threshold (`unknown`), so every
+// member row distinguishes warm / expiring / cold / unreported instead of leaving blank slots (owner #41584, #41590).
 // In the right column it stands apart before the context bar and figure (owner #37154, #37227); in `full` it sits after
 // the figures with the time left. No dot or ring: those mean working and quota used up (Design_UI 状态灯统一设计).
 const health = computed(() => props.member ? cache_health(props.usage, { model: props.member.execution?.model, software: props.member.adapter,
   execution: props.member.execution, overrides: settings.value.ttl }, clock.value) : null);
 const fresh = computed(() => settings.value.enabled && health.value && health.value.state !== "disabled" ? health.value : null);
+const show_unknown = computed(() => Boolean(settings.value.enabled && props.member && !fresh.value));
+const unknown_text = computed(() => (props.usage?.context_used || 0) > 0 && (props.usage?.context_used || 0) < 4000
+  ? t('上下文低于 4k，不估算保鲜度')
+  : t('未上报上下文用量，无法估算保鲜度'));
+const slot_state = computed(() => fresh.value ? fresh.value.state : show_unknown.value ? "unknown" : "");
+const slot_text = computed(() => fresh.value ? fresh_text.value : show_unknown.value ? unknown_text.value : "");
 const fresh_bars = computed(() => {
   const value = fresh.value;
   if (!value || value.state === "cold") return 0;
@@ -68,11 +75,11 @@ const SIGNAL_BARS = [
   { x: 6, y: 5, height: 7 },
   { x: 10, y: 2, height: 10 },
 ];
-/** Three integer-aligned signal bars: 3 full, 2 at/under half TTL, 1 amber when expiring, 0 muted when cold. */
+/** Three integer-aligned signal bars: 3 full, 2 at/under half TTL, 1 amber when expiring, 0 muted solid when cold, hollow when unknown. */
 function CacheSignal({ state, bars = 0 }) {
   return h("svg", { class: ["cache-signal", `is-${state}`], viewBox: "0 0 14 14", width: 14, height: 14, "aria-hidden": "true" },
     SIGNAL_BARS.map((bar, index) => h("rect", {
-      class: ["cache-signal-bar", index < bars ? "is-on" : "is-off"],
+      class: ["cache-signal-bar", state === "unknown" ? "is-unknown" : index < bars ? "is-on" : "is-off"],
       x: bar.x, y: bar.y, width: 2, height: bar.height, rx: 0.8,
     })));
 }
@@ -116,10 +123,9 @@ const label = computed(() => fraction.value === null ? t('上下文已用 {used}
 
 <template>
   <UPopover v-if="shown" v-model:open="open" :content="popover_content">
-    <button type="button" class="context-meter" :class="level && `is-${level}`" :data-mode="mode" :aria-label="mode === 'row' && fresh ? `${fresh_text}\n${label}` : label" :title="mode === 'row' ? label : undefined" @pointerdown="remember_trigger" @focus="remember_trigger" @click.stop="remember_trigger">
-      <!-- Right column: the signal alone in a slot that keeps its width when cold or disabled, so the bar stays put; its
-           own hover text tells it apart from the context reading after it. -->
-      <span v-if="mode === 'row'" class="cache-slot" :title="fresh && fresh.state !== 'cold' ? fresh_text : undefined"><CacheSignal v-if="fresh && fresh.state !== 'cold'" :state="fresh.state" :bars="fresh_bars" /></span>
+    <button type="button" class="context-meter" :class="level && `is-${level}`" :data-mode="mode" :aria-label="mode === 'row' && slot_text ? `${slot_text}\n${label}` : label" :title="mode === 'row' ? label : undefined" @pointerdown="remember_trigger" @focus="remember_trigger" @click.stop="remember_trigger">
+      <!-- Right column: show warm / expiring / cold (3 muted bars) / unknown (3 faint hollow bars) in the fixed slot so rows stay aligned and state is never a mystery blank. -->
+      <span v-if="mode === 'row'" class="cache-slot" :title="slot_text || undefined"><CacheSignal v-if="slot_state" :state="slot_state" :bars="fresh_bars" /></span>
       <span v-if="mode === 'full' && labelled" class="context-meter-label">{{ t('上下文') }}</span>
       <svg v-if="fraction !== null" :viewBox="`0 0 ${BAR.width} ${BAR.height}`" :width="BAR.width" :height="BAR.height" aria-hidden="true">
         <rect class="context-meter-track" x="0" y="0" :width="BAR.width" :height="BAR.height" :rx="BAR.height / 2" />
@@ -127,8 +133,8 @@ const label = computed(() => fraction.value === null ? t('上下文已用 {used}
       </svg>
       <span v-if="percent" class="context-meter-figure">{{ percent }}</span>
       <span v-if="mode === 'full'" class="context-meter-muted">{{ summary }}</span>
-      <!-- Last, so its changing width never moves the bar or the figures; hidden once expired so idle cards stay quiet. -->
-      <span v-if="fresh && fresh.state !== 'cold' && mode === 'full'" class="cache-fresh" :class="`is-${fresh.state}`" :title="fresh_text"><CacheSignal :state="fresh.state" :bars="fresh_bars" />{{ fresh_short }}</span>
+      <!-- Last, so its changing width never moves the bar or the figures; keep muted bars when cold or unknown so status is explicit. -->
+      <span v-if="fresh && mode === 'full'" class="cache-fresh" :class="`is-${fresh.state}`" :title="fresh_text"><CacheSignal :state="fresh.state" :bars="fresh_bars" />{{ fresh_short }}</span>
     </button>
     <template #content>
       <div class="context-meter-panel is-context">
@@ -185,8 +191,8 @@ const label = computed(() => fraction.value === null ? t('上下文已用 {used}
       </div>
     </template>
   </UPopover>
-  <!-- Never read yet or the window unknown: an invisible copy keeps the slot's width, so the other rows stay where they are. -->
-  <span v-else-if="mode === 'row'" class="context-meter is-placeholder" data-mode="row" aria-hidden="true"><span class="cache-slot" /><svg :width="BAR.width" :height="BAR.height" /><span class="context-meter-figure" /></span>
+  <!-- Never read yet or the window unknown: keep the bar/figure slot hidden for alignment, while still showing the faint unknown cache signal when enabled. -->
+  <span v-else-if="mode === 'row'" class="context-meter is-placeholder" :class="{ 'has-cache-slot': Boolean(slot_state) }" data-mode="row" :aria-label="slot_text || undefined" :aria-hidden="!slot_state || undefined"><span class="cache-slot" :title="slot_text || undefined"><CacheSignal v-if="slot_state" :state="slot_state" :bars="fresh_bars" /></span><svg :width="BAR.width" :height="BAR.height" aria-hidden="true" /><span class="context-meter-figure" aria-hidden="true" /></span>
 </template>
 
 <style>
@@ -200,10 +206,11 @@ const label = computed(() => fraction.value === null ? t('上下文已用 {used}
 /* 8px more than the reading's own gap keeps the signal and the context bar from reading as one. */
 .cache-slot { display: inline-flex; flex: none; width: 14px; height: 14px; margin-right: 8px; }
 .context-meter[data-mode="row"] .context-meter-figure { margin-left: 2px; }
-/* Three ascending signal bars (#38106): muted teal-green while warm, amber on the last bar when expiring, neutral track
-   for unlit bars and for the expired state inside the panel. */
+/* Three ascending signal bars (#38106): muted teal-green while warm, amber on the last bar when expiring, neutral solid
+   for unlit/cold bars, and faint hollow outlines when context usage is unreported or below the 4k threshold (#41590). */
 .cache-signal { flex: none; }
 .cache-signal-bar.is-off { fill: color-mix(in oklab, var(--ui-text-dimmed) 38%, var(--ui-border)); }
+.cache-signal-bar.is-unknown { fill: none; stroke: color-mix(in oklab, var(--ui-text-dimmed) 46%, var(--ui-border)); stroke-width: 0.9; }
 .cache-signal-bar.is-on { fill: color-mix(in oklab, #36b3a8 72%, var(--ui-text-muted)); }
 .cache-signal.is-expiring .cache-signal-bar.is-on { fill: var(--ui-warning); }
 .cache-fresh { gap: 3px; }
@@ -213,6 +220,7 @@ const label = computed(() => fraction.value === null ? t('上下文已用 {used}
 /* 2em holds "99%" in 11px tabular figures; a full "100%" takes 5px more to the left. */
 .context-meter[data-mode="row"] .context-meter-figure { min-width: 2em; text-align: right; }
 .context-meter.is-placeholder { visibility: hidden; cursor: default; }
+.context-meter.is-placeholder.has-cache-slot .cache-slot { visibility: visible; cursor: help; }
 .context-meter:hover, .context-meter[aria-expanded="true"] { background: var(--ui-bg-elevated); color: var(--ui-text-muted); }
 /* The bar: a faint track filled as far as the context is used; grey, amber from 80%, red from 95% (#16956). */
 .context-meter svg { flex: none; }
