@@ -2,6 +2,10 @@
 
 This changelog records major changes by npm package version. Entries before 0.5.0 cover selected milestones. The Chinese edition is available in `CHANGELOG.zh-CN.md`. The version number at the top left of the website links to the changelog.
 
+## 0.7.26 (2026-12-28 13:14)
+
+- Fixed: File preview behavior and alignment and running-state styling on delegation cards.
+
 ## 0.7.25 (2026-12-28 13:08)
 
 - Changed: External bot room listings now support keyword search, pagination, filtering out archived rooms, and relaying to the MOSS steward window.
