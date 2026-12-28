@@ -173,7 +173,7 @@ watch(inviting, async (open) => {
   adding_seats.value = [];
   if (props.workflowId) await choose_workflow(props.workflowId);
 });
-watch(() => room.value.id, () => { inviting.value = false; invite_picks.value = []; });
+watch(() => room.value?.id, () => { inviting.value = false; invite_picks.value = []; });
 
 /** Add a card for a platform under a free instance name, so each card keeps its own settings; one without local software starts on its API. */
 function add_invite(platform) {

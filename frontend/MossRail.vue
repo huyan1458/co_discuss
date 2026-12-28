@@ -9,7 +9,7 @@ import MossSoftwareDialog from "./MossSoftwareDialog.vue";
 import MossAddBotDialog from "./MossAddBotDialog.vue";
 import SpeedBadge from "./SpeedBadge.vue";
 import { member_efforts, pick_member_model } from "./member-actions.js";
-import { MOSS_KINDS, begin_moss_change, bot_config_state, delegation_state, duty_schedule_label, load_moss_bots, load_moss_steward, load_moss_work, moss_bot_name, moss_bot_request, moss_bot_test_error, moss_bot_wait, moss_bots, moss_running, moss_scope_state, moss_steward, moss_window_key, moss_window_name, moss_work, patch_moss_window, report_state_label, report_tone, room_attention, use_moss_scope } from "./moss.js";
+import { MOSS_KINDS, begin_moss_change, bot_config_state, delegation_state, dismiss_moss_work, duty_schedule_label, load_moss_bots, load_moss_steward, load_moss_work, moss_bot_name, moss_bot_request, moss_bot_test_error, moss_bot_wait, moss_bots, moss_running, moss_scope_state, moss_steward, moss_window_key, moss_window_name, moss_work, patch_moss_window, report_state_label, report_tone, room_attention, use_moss_scope } from "./moss.js";
 import { calendar_day, format_clock_time, format_date } from "./timezone.js";
 import { member_usage } from "./quota.js";
 import { locale, t } from "./i18n.js";
@@ -524,31 +524,70 @@ const ORDER = { waiting_user: 0, unreported: 1, failed: 1, waiting: 2, running: 
 const ATTENTION_STATE = { waiting_user: "waiting_user", failed: "failed", running: "running" };
 const by_order = (left, right) => (ORDER[left.state] ?? 4) - (ORDER[right.state] ?? 4);
 const listed = computed(() => moss_work.get(JSON.stringify([scope.value, view.value.room?.id]))?.items ?? null);
-// Rooms archived from here leave the list at once; one the site refuses comes back (the directory says why).
-const archiving = reactive(new Set());
-const archive_target = ref(null);
-async function archive_room() {
-  const item = archive_target.value;
-  archive_target.value = null;
-  if (!item || archiving.has(item.id)) return;
+// Rooms dismissed from here leave the list at once without archiving the room itself; a failed call restores them.
+const dismissing = reactive(new Set());
+const clearing_work = ref(false);
+const clear_open = ref(false);
+async function dismiss_item(item) {
+  const room_id = view.value.room?.id;
+  if (!room_id || !item || dismissing.has(item.id)) return;
   const connection = moss_scope_state.generation;
-  archiving.add(item.id);
-  try { await act("manage_channel", { id: item.id, action: "archive" }); } catch { /* Reported by the directory's own rollback. */ }
-  if (moss_scope_state.generation !== connection) return;
-  if (!view.value.rooms.find((room) => room.id === item.id)?.archived) archiving.delete(item.id);
-  else load_work();
+  dismissing.add(item.id);
+  try {
+    await dismiss_moss_work(bridge, room_id, { room_id: item.id });
+    if (moss_scope_state.generation === connection) bridge.notify("info", t("已移出列表，原房间未存档"));
+  } catch (error) {
+    if (moss_scope_state.generation === connection) {
+      dismissing.delete(item.id);
+      bridge.notify("error", error.message);
+    }
+    return;
+  }
+  if (moss_scope_state.generation === connection) dismissing.delete(item.id);
+}
+async function clear_work() {
+  const room_id = view.value.room?.id;
+  const items = dismissable_work.value;
+  clear_open.value = false;
+  if (!room_id || !items.length || clearing_work.value) return;
+  const connection = moss_scope_state.generation;
+  const ids = items.map((item) => item.id);
+  clearing_work.value = true;
+  for (const id of ids) dismissing.add(id);
+  try {
+    const result = await dismiss_moss_work(bridge, room_id, { all: true });
+    if (moss_scope_state.generation === connection) {
+      bridge.notify("info", t("已清空 {count} 项，原房间未存档", { count: result?.dismissed ?? ids.length }));
+    }
+  } catch (error) {
+    if (moss_scope_state.generation === connection) {
+      bridge.notify("error", error.message);
+    }
+  } finally {
+    if (moss_scope_state.generation === connection) {
+      for (const id of ids) dismissing.delete(id);
+      clearing_work.value = false;
+    }
+  }
 }
 const show_archived = ref(false);
-watch(scope, () => { archiving.clear(); archive_target.value = null; });
+watch(scope, () => { dismissing.clear(); clear_open.value = false; clearing_work.value = false; });
 function load_work() {
   const room_id = view.value.room?.id;
   if (room_id) load_moss_work(bridge, room_id);
 }
 watch(() => [scope.value, view.value.room?.id, view.value.room?.latest_id, view.value.rooms.filter((room) => room.parent_room_id === view.value.room?.id && room.archived).length],
   load_work, { immediate: true });
-const listed_rows = computed(() => (listed.value || []).map((item) => ({ id: item.room_id, title: item.title, state: item.state || "running",
-  task: item.preset === "task", archived: Boolean(item.archived) || archiving.has(item.room_id) })).sort(by_order));
+const listed_rows = computed(() => {
+  const rooms = new Map(view.value.rooms.map((room) => [room.id, room]));
+  return (listed.value || []).map((item) => ({
+    id: item.room_id, title: item.title, state: item.state || "running",
+    task: item.preset === "task", archived: Boolean(item.archived),
+    pinned: Boolean(item.pinned ?? rooms.get(item.room_id)?.pinned),
+  })).filter((item) => !dismissing.has(item.id)).sort(by_order);
+});
 const archived_count = computed(() => listed_rows.value.filter((item) => item.archived).length);
+const dismissable_work = computed(() => work.value.filter((item) => !item.archived));
 const work = computed(() => listed.value ? listed_rows.value.filter((item) => show_archived.value || !item.archived) : loaded_work.value);
 const loaded_work = computed(() => {
   const moss_id = view.value.room?.id;
@@ -561,9 +600,9 @@ const loaded_work = computed(() => {
   const ids = new Set([...latest.keys(), ...view.value.rooms.filter((room) => room.parent_room_id === moss_id && !room.archived).map((room) => room.id)]);
   return [...ids].map((id) => {
     const room = rooms.get(id), sent = latest.get(id);
-    if (room?.archived || archiving.has(id) || (!room && !sent?.relay_sent_title)) return null;
+    if (room?.archived || dismissing.has(id) || (!room && !sent?.relay_sent_title)) return null;
     const state = sent ? delegation_state(sent) : ATTENTION_STATE[room?.attention] || "";
-    return { id, title: room?.title || sent.relay_sent_title, state, task: room?.preset === "task" };
+    return { id, title: room?.title || sent.relay_sent_title, state, task: room?.preset === "task", pinned: Boolean(room?.pinned) };
   }).filter(Boolean).sort(by_order);
 });
 </script>
@@ -689,7 +728,11 @@ const loaded_work = computed(() => {
       </div>
     </section>
     <section v-if="!is_bot" class="pb-section moss-work" :aria-label="t('派出的工作')">
-      <h4 class="moss-heading">{{ t("派出的工作") }}<span v-if="work.length">{{ work.length }}</span></h4>
+      <div class="moss-work-head">
+        <h4 class="moss-heading">{{ t("派出的工作") }}<span v-if="work.length">{{ work.length }}</span></h4>
+        <UButton v-if="dismissable_work.length" size="xs" color="neutral" variant="ghost" class="moss-work-clear"
+          :label="t('清空')" :title="t('从列表移出全部工作（不存档原房间）')" :disabled="clearing_work" @click="clear_open = true" />
+      </div>
       <ul v-if="work.length">
         <li v-for="item in work" :key="item.id">
           <button type="button" :class="{ 'is-archived': item.archived }" :title="item.archived ? t('已存档') : t('打开房间')" @click="emit('open-room', item.id)">
@@ -697,14 +740,15 @@ const loaded_work = computed(() => {
             <span class="moss-work-title">{{ item.title }}</span>
             <span v-if="report_state_label(item.state)" class="channel-relay-report" :data-state="report_tone(item.state)">{{ report_state_label(item.state) }}</span>
           </button>
-          <UButton v-if="!item.archived" icon="i-lucide-archive" size="xs" color="neutral" variant="ghost" class="moss-work-archive" :title="t('存档房间')" :aria-label="t('存档 {name}', { name: item.title })" @click="archive_target = item" />
+          <UButton v-if="!item.archived" icon="i-lucide-x" size="xs" color="neutral" variant="ghost" class="moss-work-archive" :title="t('移出列表（不存档原房间）')" :aria-label="t('将 {name} 移出列表', { name: item.title })" @click="dismiss_item(item)" />
         </li>
       </ul>
       <p v-else class="moss-work-empty">{{ t("这个窗口还没有派出工作。MOSS 把事情交给其他房间时，会列在这里。") }}</p>
       <USwitch v-if="archived_count" v-model="show_archived" size="xs" class="moss-work-archived" :label="t('显示已存档（{count}）', { count: archived_count })" />
     </section>
-    <ConfirmDialog :open="Boolean(archive_target)" :title="t('存档「{name}」', { name: archive_target?.title || '' })" :description="t('存档后房间移入已存档列表，记录保留，可随时恢复。')"
-      :confirm-label="t('存档')" @update:open="!$event && (archive_target = null)" @confirm="archive_room" />
+    <ConfirmDialog :open="clear_open" :title="t('清空「派出的工作」')"
+      :description="t('将 {count} 个房间从列表移出，不会存档或删除原房间；之后重新派活会再次出现。', { count: dismissable_work.length })"
+      :confirm-label="t('清空')" @update:open="!$event && (clear_open = false)" @confirm="clear_work" />
     <MossSoftwareDialog v-model:open="choosing" />
     <MossAddBotDialog v-if="is_bot" v-model:open="bot_editing" :bot="bot_entry || bot" :start-reconfigure="bot_reconfiguring" />
     <ConfirmDialog v-if="is_bot" v-model:open="bot_delete_open" danger
@@ -785,7 +829,7 @@ const loaded_work = computed(() => {
 /* Section spacing, heading type, the member row, lights and the title bar all come from the room rail (`pb-*`). */
 .moss-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .moss-review-row { display: flex; align-items: center; gap: 8px; padding-right: 6px; }
-.moss-review-link { display: flex; flex: 1; min-width: 0; align-items: center; gap: 8px; min-height: 32px; padding: 4px 6px; border-radius: 6px; color: var(--ui-text-toned); font-size: 13px; text-align: left; }
+.moss-review-link { display: flex; flex: 1; min-width: 0; align-items: center; gap: 8px; min-height: 32px; padding: 4px 6px; border-radius: 6px; color: var(--ui-text-toned); font-size: 13px; line-height: 20px; text-align: left; }
 @media (hover: hover) { .moss-review-link:hover { background: color-mix(in srgb, var(--ui-text) 6%, transparent); color: var(--ui-text-highlighted); } }
 .moss-review-when { margin-left: auto; color: var(--ui-text-muted); font-size: 12px; }
 .moss-heading > span { font-weight: 400; font-variant-numeric: tabular-nums; }
@@ -799,12 +843,15 @@ const loaded_work = computed(() => {
 .moss-member-label { flex-shrink: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
 .moss-setup { min-width: 0; color: var(--ui-text-dimmed); font-size: 12px; }
 .moss-setup > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.moss-work-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 6px; }
+.moss-work-head > .moss-heading { margin: 0; }
+.moss-work-clear { flex-shrink: 0; }
 .moss-work ul { display: grid; gap: 2px; min-width: 0; margin: 0 -8px; padding: 0; list-style: none; }
 /* Each row's archive button sits at its end; with a mouse it shows on hover, on touch it stays. */
 .moss-work li { display: flex; align-items: center; gap: 2px; min-width: 0; }
 @media (hover: hover) and (pointer: fine) { .moss-work-archive { opacity: 0; } .moss-work li:is(:hover, :focus-within) .moss-work-archive { opacity: 1; } }
 /* A long room name gives way to its state instead of pushing it out. */
-.moss-work li > button:first-child { flex: 1; display: flex; align-items: center; gap: 8px; width: 100%; min-width: 0; min-height: 32px; padding: 0 8px; border-radius: 6px; text-align: left; font-size: 13px; }
+.moss-work li > button:first-child { flex: 1; display: flex; align-items: center; gap: 8px; width: 100%; min-width: 0; min-height: 32px; padding: 0 8px; border-radius: 6px; text-align: left; font-size: 13px; line-height: 20px; }
 @media (hover: hover) { .moss-work li > button:first-child:hover { background: color-mix(in srgb, var(--ui-bg-accented) 60%, transparent); } }
 .moss-work li > button.is-archived { opacity: .6; }
 .moss-work-icon { flex-shrink: 0; width: 14px; height: 14px; color: var(--ui-text-dimmed); }

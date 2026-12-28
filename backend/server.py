@@ -10723,6 +10723,8 @@ class DiscussionHandler(BaseHTTPRequestHandler):
             return self.respond(result)
         if parts[3:] == ["steward-work"] and method == "GET":
             return self.read_steward_work(connection, room_id)
+        if parts[3:] == ["steward-work", "dismiss"] and method == "POST":
+            return self.dismiss_steward_work(connection, room_id, self.read_payload())
         if parts[3:] == ["steward-member"] and method == "POST":
             payload = self.read_payload()
             if self.headers.get(ACTING_MEMBER_HEADER):
@@ -12335,6 +12337,27 @@ class DiscussionHandler(BaseHTTPRequestHandler):
                                   (room_id,)).fetchone():
             raise LookupError(Text('房间不存在'))
         return self.respond(moss_results.steward_work(connection, room_id))
+
+    def dismiss_steward_work(self, connection, room_id, payload):
+        """Hide one or more items from the steward's work rail without archiving the target rooms."""
+        if self.read_only_request() or self.headers.get(ACTING_MEMBER_HEADER):
+            raise PermissionError(Text('需要本房间的控制凭据'))
+        self.admin_as_owner(connection, room_id)
+        require_owner(connection, room_id, self.headers.get("X-Discussion-Token", ""))
+        if not connection.execute("SELECT 1 FROM room_directory WHERE room_id=? AND system_kind IN ('steward','steward_private','steward_group')",
+                                  (room_id,)).fetchone():
+            raise LookupError(Text('房间不存在'))
+        if payload.get("all") is True:
+            room_ids = None
+        elif isinstance(payload.get("room_ids"), list):
+            room_ids = [item for item in payload["room_ids"] if isinstance(item, str) and item]
+        elif isinstance(payload.get("room_id"), str) and payload["room_id"]:
+            room_ids = [payload["room_id"]]
+        else:
+            raise ValueError(Text("请指定要移出的房间"))
+        result = moss_results.dismiss_steward_work(connection, room_id, room_ids, utc_now())
+        connection.commit()
+        return self.respond(result)
 
     def handle_free_api(self, connection, parts, method):
         """Runner inbox, per-member executions and the owner's interrupt for free rooms."""

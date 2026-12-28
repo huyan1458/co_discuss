@@ -1197,16 +1197,6 @@ function mount_tree_preview(item, frame) {
   };
 }
 
-// Tree preview handshakes are bound per pooled iframe entry in pool_frame_ref when in_pane,
-// and on the inline modal iframe when !in_pane.
-watch([inline_html_frame, active_id, preview_visible, source, in_pane], ([frame, , visible, show_source, split], _previous, on_cleanup) => {
-  const item = tab.value;
-  if (!split && frame && visible && !show_source && item?.page?.tree) {
-    const cleanup = mount_tree_preview(item, frame);
-    if (cleanup) on_cleanup(cleanup);
-  }
-}, { flush: "post" });
-
 /** Give a media tab its playable address: a stream of the computer's website, or the whole file through the relay. */
 async function show_original() {
   const item = tab.value;
@@ -1514,6 +1504,16 @@ watch([open, () => view.value.room?.id, () => Boolean(props.splitHost)], ([visib
 });
 const docked = computed(() => open.value && can_dock.value && (props.splitHost ? !split_floating.value : dock_chosen.value));
 const in_pane = computed(() => docked.value && Boolean(props.splitHost));
+
+// Tree preview handshakes are bound per pooled iframe entry in pool_frame_ref when in_pane,
+// and on the inline modal iframe when !in_pane.
+watch([inline_html_frame, active_id, preview_visible, source, in_pane], ([frame, , visible, show_source, split], _previous, on_cleanup) => {
+  const item = tab.value;
+  if (!split && frame && visible && !show_source && item?.page?.tree) {
+    const cleanup = mount_tree_preview(item, frame);
+    if (cleanup) on_cleanup(cleanup);
+  }
+}, { flush: "post" });
 
 watch(pool_showing, (showing) => {
   if (showing) {

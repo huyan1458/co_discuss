@@ -27,7 +27,7 @@
   --status-new: #1d4ed8;
   --status-running: #22c55e;
   --status-idle: var(--ui-text-dimmed);
-  --status-dot: 7px;
+  --status-dot: 8px;
   --channel-reading-width: 960px;
   /* Sidebar type scale: brand, every readable label, and metadata; weight and color carry hierarchy. */
   --channel-nav-brand: 16px;
@@ -65,7 +65,7 @@ html[data-theme^="channel"] .channel-primary-button:active:not(:disabled) { back
 html[data-theme^="channel"] .channel-primary-button:disabled { opacity: 1; color: #8b909c; background: #424650; border-color: transparent; box-shadow: none; }
 html[data-theme^="channel"] .channel-icon-button { width: 32px; height: 32px; padding: 7px; justify-content: center; border-radius: 5px; color: #b7bec8; }
 html[data-theme^="channel"] .channel-icon-button:hover { background: var(--channel-ghost-hover); color: #f2f3f5; }
-html[data-theme^="channel"] .channel-icon-button > [class*="icon"] { width: 19px; height: 19px; }
+html[data-theme^="channel"] .channel-icon-button > [class*="icon"] { width: 20px; height: 20px; }
 html[data-theme^="channel"] .channel-panel-toggle { flex-shrink: 0; }
 
 /* Channel navigation and a persistent current-identity footer. */
@@ -81,7 +81,7 @@ html[data-theme^="channel"] .channel-panel-toggle { flex-shrink: 0; }
 .channel-brand-text > span { color: #808792; font-size: var(--channel-nav-meta); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* The scrollbar's room is kept even when the list fits, so expanding or collapsing a folder never changes the width. */
 .channel-sidebar-content { flex: 1; min-height: 0; overflow-y: auto; scrollbar-gutter: stable; padding: 6px 8px 15px; }
-.channel-directory-heading { display: flex; align-items: center; justify-content: space-between; min-height: 34px; padding: 0 16px 0 8px; color: #969da8; font-size: var(--channel-nav-text); font-weight: 600; }
+.channel-directory-heading { display: flex; align-items: center; justify-content: space-between; min-height: 34px; padding: 0 16px 0 8px; color: #969da8; font-size: var(--channel-nav-text); line-height: 20px; font-weight: 600; }
 .channel-directory-heading > span { display: flex; align-items: center; gap: 5px; }
 .channel-section-toggle { display: flex; align-items: center; gap: 5px; min-width: 0; padding: 4px 0; color: inherit; white-space: nowrap; cursor: pointer; }
 .channel-section-toggle:hover { color: var(--ui-text-highlighted); }
@@ -107,15 +107,15 @@ html[data-theme^="channel"] .channel-new-conversation:active:not(:disabled) { ba
 .shared-room { position: relative; display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 4px 16px; padding: 12px 14px 14px; border: 1px solid var(--ui-border-muted); border-radius: 10px; background: color-mix(in srgb, var(--ui-text) 2%, transparent); overflow: hidden; transition: background .15s, border-color .15s; }
 .shared-room:hover { background: color-mix(in srgb, var(--ui-text) 5%, transparent); border-color: var(--ui-border); }
 .shared-room-main { display: grid; gap: 3px; min-width: 0; }
-.shared-room-main strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; font-weight: 600; color: var(--ui-text-highlighted); }
+.shared-room-main strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; line-height: 20px; font-weight: 600; color: var(--ui-text-highlighted); }
 .site-title-row { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .site-title-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .site-password-badge { flex-shrink: 0; }
 .shared-room-url { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ui-text-muted); font: 11px/1.4 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; text-decoration: none; }
 .shared-room-url:hover { color: var(--ui-text-toned); text-decoration: underline; }
 .shared-room-side { display: grid; justify-items: end; gap: 6px; }
-.shared-room-expiry { display: inline-flex; align-items: center; gap: 4px; padding: 1px 8px; border-radius: 999px; background: color-mix(in srgb, var(--ui-text) 6%, transparent); color: var(--ui-text-toned); font-size: 11px; white-space: nowrap; }
-.shared-room-expiry .iconify { width: 11px; height: 11px; }
+.shared-room-expiry { display: inline-flex; align-items: center; gap: 4px; padding: 1px 8px; border-radius: 999px; background: color-mix(in srgb, var(--ui-text) 6%, transparent); color: var(--ui-text-toned); font-size: 11px; line-height: 16px; white-space: nowrap; }
+.shared-room-expiry .iconify { width: 12px; height: 12px; }
 .shared-room.is-soon .shared-room-expiry { background: color-mix(in srgb, var(--ui-warning) 16%, transparent); color: var(--ui-warning); }
 .shared-room-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 2px; }
 .shared-room-revoke:hover { color: var(--ui-error); }
@@ -142,9 +142,9 @@ html[data-theme^="channel"] .channel-directory-menu [data-slot="itemTrailingIcon
 .channel-sidebar-footer > .channel-avatar { width: 34px; height: 34px; }
 .channel-sidebar-footer > button { margin-left: auto; }
 .channel-self { min-width: 0; }
-.channel-self strong { color: #e6e9ef; font-size: var(--channel-nav-text); font-weight: 600; }
-.channel-connection { display: flex; gap: 5px; align-items: center; font-size: var(--channel-nav-meta); color: #9098a5; margin-top: 1px; }
-.channel-connection > span { width: 5px; height: 5px; border-radius: 50%; background: #d6a469; }
+.channel-self strong { color: #e6e9ef; font-size: var(--channel-nav-text); line-height: 20px; font-weight: 600; }
+.channel-connection { display: flex; gap: 5px; align-items: center; font-size: var(--channel-nav-meta); line-height: 16px; color: #9098a5; margin-top: 1px; }
+.channel-connection > span { width: 6px; height: 6px; border-radius: 50%; background: #d6a469; }
 .channel-connection > span.connected { background: #79b698; }
 
 /* One channel toolbar; secondary views live in the left navigation. */
@@ -187,9 +187,9 @@ html[data-theme^="channel"] .channel-directory-menu [data-slot="itemTrailingIcon
 .channel-room-row.drop-before::before, .channel-room-row.drop-after::after { content: ''; position: absolute; left: 0; right: 0; height: 2px; background: #939dff; pointer-events: none; }
 .channel-room-row.drop-before::before { top: 0; }
 .channel-room-row.drop-after::after { bottom: 0; }
-.channel-room-select { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 8px 4px; text-align: left; cursor: pointer; font-size: var(--channel-nav-text); user-select: none; touch-action: pan-y; }
+.channel-room-select { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 8px 4px; text-align: left; cursor: pointer; font-size: var(--channel-nav-text); line-height: 20px; user-select: none; touch-action: pan-y; }
 .channel-room-row.active .channel-room-select, .channel-folder-row.active .channel-folder-heading { color: var(--ui-text-highlighted); -webkit-text-stroke: .4px currentColor; }
-.channel-room-select > [class*="icon"] { flex-shrink: 0; width: 17px; height: 17px; color: #808998; }
+.channel-room-select > [class*="icon"] { flex-shrink: 0; width: 16px; height: 16px; color: #808998; }
 /* Pinned to the row's right edge so swapping time ↔ actions on hover does not move it. */
 /* A room at work shows the dot in its time's place: the name keeps its width and the actions stay lined up across rows,
    and "just now" says nothing a working room's dot does not. */
@@ -219,16 +219,16 @@ html[data-theme^="channel"] .channel-directory-menu [data-slot="itemTrailingIcon
 .channel-room-name { display: flex; align-items: center; }
 .channel-room-name > span:first-child { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 /* A pinned room keeps its place; only a pin after the message count sets it apart, so titles stay aligned (user 2026-11-25, #10598, #10639, #10656). */
-.channel-room-name > .channel-room-expiring { flex-shrink: 0; align-self: center; width: 11px; height: 11px; min-width: 11px; margin-left: 4px; color: var(--ui-text-dimmed); }
+.channel-room-name > .channel-room-expiring { flex-shrink: 0; align-self: center; width: 12px; height: 12px; min-width: 12px; margin-left: 4px; color: var(--ui-text-dimmed); }
 .channel-room-name > .channel-room-pin { flex-shrink: 0; align-self: center; width: 12px; height: 12px; min-width: 12px; margin-left: 4px; color: var(--ui-text-dimmed); transform: rotate(45deg); }
 .channel-room-count { flex-shrink: 0; margin-left: .45em; color: var(--ui-text-dimmed); opacity: .55; font-weight: 400; font-size: .75em; font-variant-numeric: tabular-nums; }
 /* MOSS and task room marks follow the message count like pin/expiring, uncoloured so titles stay aligned and colour means state (#17918). */
 .channel-room-name > .channel-room-mark { flex-shrink: 0; align-self: center; width: 12px; height: 12px; min-width: 12px; margin-left: 4px; color: var(--ui-text-dimmed); }
 .channel-room-name > img.channel-room-mark { object-fit: contain; filter: grayscale(1); opacity: .7; }
-.channel-directory-count, .channel-room-time { flex-shrink: 0; margin-left: auto; padding-left: 6px; color: var(--ui-text-dimmed); font-size: var(--channel-nav-meta); font-weight: 400; font-variant-numeric: tabular-nums; }.channel-room-actions, .channel-folder-actions { display: flex; align-items: center; justify-content: flex-end; min-width: 48px; opacity: 0; pointer-events: none; }
+.channel-directory-count, .channel-room-time { flex-shrink: 0; margin-left: auto; padding-left: 6px; color: var(--ui-text-dimmed); font-size: var(--channel-nav-meta); line-height: 16px; font-weight: 400; font-variant-numeric: tabular-nums; }.channel-room-actions, .channel-folder-actions { display: flex; align-items: center; justify-content: flex-end; min-width: 48px; opacity: 0; pointer-events: none; }
 :is(.channel-directory-actions, .channel-room-actions, .channel-folder-actions) button { display: grid; place-items: center; width: 24px; height: 26px; padding: 5px; border-radius: 4px; color: color-mix(in srgb, var(--ui-text-muted) 75%, transparent); background: transparent; box-shadow: none; }
 :is(.channel-directory-actions, .channel-room-actions, .channel-folder-actions) button:hover, :is(.channel-directory-actions, .channel-room-actions, .channel-folder-actions) button[data-state="open"] { color: var(--ui-text-toned); background: color-mix(in srgb, var(--ui-text) 7%, transparent); }
-:is(.channel-directory-actions, .channel-room-actions, .channel-folder-actions) button [class*="icon"] { width: 13px; height: 13px; }
+:is(.channel-directory-actions, .channel-room-actions, .channel-folder-actions) button [class*="icon"] { width: 14px; height: 14px; }
 .channel-room-row:is(:hover, :focus-within, [data-state="open"]) .channel-room-actions, .channel-room-row:has(.channel-room-actions [aria-expanded="true"]) .channel-room-actions { opacity: 1; pointer-events: auto; }
 .channel-directory-empty { padding: 12px 8px; color: #929ba9; font-size: var(--channel-nav-text); }
 /* A room renamed in place: the field takes the name's place and width, keeping the row's height. */
@@ -271,7 +271,7 @@ html[data-theme^="channel"] .channel-directory-menu [data-slot="itemTrailingIcon
 /* The newest room leads this order, so one still being created already stands where it will land. */
 .channel-room-list.is-recent :is(.channel-folder-rooms, .channel-root-rooms) { display: flex; flex-direction: column; }
 .channel-room-list.is-recent .channel-room-creating { order: -1; }
-.channel-room-more { display: flex; align-items: center; margin-bottom: 2px; padding: 6px 12px 6px 8px; border-radius: 8px; color: var(--ui-text-dimmed); font-size: var(--channel-nav-meta); text-align: left; cursor: pointer; }
+.channel-room-more { display: flex; align-items: center; margin-bottom: 2px; padding: 6px 12px 6px 8px; border-radius: 8px; color: var(--ui-text-dimmed); font-size: var(--channel-nav-meta); line-height: 16px; text-align: left; cursor: pointer; }
 @media (hover: hover) { .channel-room-more:hover { color: var(--ui-text-toned); background: var(--channel-ghost-hover); } }
 .channel-root-rooms { padding-left: 20px; }
 /* Align the room toggle's center with the folder icon, 30px from the section edge. */
@@ -286,7 +286,7 @@ html[data-theme^="channel"] .channel-directory-menu [data-slot="itemTrailingIcon
 @media (max-width: 700px), (hover: none), (pointer: coarse) {
   .channel-room-list.is-recent .channel-folder-rooms .channel-child-toggle { left: -15px; --channel-child-toggle-overlap: 7px; }
 }
-.channel-folder-heading { display: flex; width: 100%; min-width: 0; align-items: center; gap: 5px; padding: 7px 4px; color: var(--ui-text-muted); font-size: var(--channel-nav-text); text-align: left; user-select: none; }
+.channel-folder-heading { display: flex; width: 100%; min-width: 0; align-items: center; gap: 5px; padding: 7px 4px; color: var(--ui-text-muted); font-size: var(--channel-nav-text); line-height: 20px; text-align: left; user-select: none; }
 .channel-folder-heading[data-drag-handle] { cursor: grab; touch-action: pan-y; -webkit-user-select: none; -webkit-touch-callout: none; }
 .channel-folder-section.drop-before::before, .channel-folder-section.drop-after::after { content: ''; position: absolute; left: 0; right: 0; height: 2px; background: var(--channel-accent); pointer-events: none; }
 .channel-folder-section.drop-before::before { top: 0; }
@@ -344,7 +344,7 @@ html[data-theme^="channel"] .channel-directory-menu [data-slot="itemTrailingIcon
 .channel-host-brief { position: relative; flex-shrink: 0; padding: 6px 20px; }
 .channel-brief-inner { width: 100%; }
 .channel-brief-heading { display: flex; align-items: center; gap: 12px; min-height: 28px; font-size: 12px; color: var(--ui-text-muted); }
-.channel-brief-toggle { display: inline-flex; align-items: center; gap: 6px; min-height: 24px; padding: 0; border-radius: 4px; color: var(--ui-text-highlighted); font-size: 13px; }
+.channel-brief-toggle { display: inline-flex; align-items: center; gap: 6px; min-height: 24px; padding: 0; border-radius: 4px; color: var(--ui-text-highlighted); font-size: 13px; line-height: 20px; }
 .channel-brief-toggle > [class*="icon"] { width: 14px; height: 14px; color: var(--ui-text-muted); }
 .channel-brief-toggle { width: 100%; min-width: 0; }
 .channel-brief-toggle:disabled { color: var(--ui-text-muted); cursor: default; }
@@ -451,7 +451,7 @@ html[data-theme^="channel"] .channel-directory-menu [data-slot="itemTrailingIcon
   .channel-visual-tools { gap: 2px; }
   .channel-visual-tools button, .channel-visual-collapsed button { min-width: 32px; height: 30px; }
   .channel-visual-tools button { width: 32px; }
-  .channel-visual-tools button > [class*="icon"] { width: 15px; height: 15px; }
+  .channel-visual-tools button > [class*="icon"] { width: 16px; height: 16px; }
   .channel-visual-tools-divider { display: none; }
   .channel-visual-tool { display: none !important; }
   .channel-visual-more { display: inline-flex !important; }
@@ -487,7 +487,7 @@ html[data-theme^="channel"] .channel-directory-menu [data-slot="itemTrailingIcon
 .channel-title { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .channel-title > :not(.channel-title-copy) { flex-shrink: 0; }
 .channel-title-copy { display: grid; gap: 1px; min-width: 0; }
-.channel-title h1 { color: #f1f2f5; font-size: 16px; font-weight: 650; line-height: 1.4; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.channel-title h1 { color: #f1f2f5; font-size: 16px; font-weight: 650; line-height: 22px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .channel-header-context { display: flex; align-items: center; gap: 8px; min-width: 0; overflow: hidden; padding-left: 15px; margin-left: 5px; border-left: 1px solid #ffffff13; color: #929ba9; font-size: 12px; white-space: nowrap; }
 /* The room's name comes before its context: when the header is narrow (a window, or a tablet with the file preview docked
    beside the messages; user 2026-11-20, #6121), the context gives way first and goes once the header is too narrow for it.
@@ -559,7 +559,7 @@ html[data-theme^="channel"] .channel-directory-menu [data-slot="itemTrailingIcon
 ::highlight(codiscuss-find) { background-color: rgb(250 204 21 / 0.35); }
 ::highlight(codiscuss-find-current) { background-color: rgb(249 115 22 / 0.7); }
 .channel-source-filter[aria-pressed="true"] { color: #c4caff !important; background: #5865f22b; }
-.channel-work-status { display: flex; align-items: center; gap: 6px; min-width: 0; max-width: 240px; height: 29px; padding: 0 9px; border: 0; border-radius: 5px; background: transparent; color: var(--ui-text-toned); font-size: 12px; white-space: nowrap; }
+.channel-work-status { display: flex; align-items: center; gap: 6px; min-width: 0; max-width: 240px; height: 28px; padding: 0 9px; border: 0; border-radius: 5px; background: transparent; color: var(--ui-text-toned); font-size: 12px; line-height: 18px; white-space: nowrap; }
 .channel-work-avatars { display: flex; }
 .channel-work-avatars > * + * { margin-left: -6px; }
 .channel-work-avatars > * { box-shadow: 0 0 0 2px var(--ui-bg); }
@@ -580,11 +580,11 @@ html[data-theme^="channel"] .channel-directory-menu [data-slot="itemTrailingIcon
 .pb-dot[data-lamp="waiting"] { --lamp: var(--status-waiting); }
 .pb-dot[data-lamp="failed"] { --lamp: var(--status-error); }
 .pb-status-line { display: flex; align-items: center; gap: 8px; }
-.pb-status-line strong { color: var(--ui-text-highlighted); font-size: 15px; font-weight: 600; }
+.pb-status-line strong { color: var(--ui-text-highlighted); font-size: 15px; line-height: 22px; font-weight: 600; }
 .pb-status-detail { margin: 6px 0 0 16px; color: var(--ui-text-dimmed); font-size: 12px; line-height: 19px; overflow-wrap: anywhere; }
 /* A chain stopped at its round limit can run on from here, without a new message that would start over. */
 .pb-chain-actions { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0 0 16px; }
-.pb-checkin { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin: 6px 0 0 16px; color: var(--ui-text-dimmed); font-size: 12px; line-height: 19px; }
+.pb-checkin { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin: 6px 0 0 16px; color: var(--ui-text-dimmed); font-size: 12px; line-height: 18px; }
 .pb-error-detail { white-space: pre-wrap; font: inherit; max-height: 240px; overflow: auto; margin-top: 8px; }
 .pb-held { margin: 0 0 8px; }
 .pb-meters { display: grid; gap: 10px; margin-top: 14px; }
@@ -629,7 +629,7 @@ html[data-theme^="channel"] .pb-end:hover { border-color: color-mix(in srgb, #f0
 /* The access, role, model and effort share the name's line; the name keeps its width and the rest truncates, in full on hover. */
 .pb-member-name { min-width: 0; white-space: nowrap; }
 .pb-member-name .member-name-text { flex-shrink: 0; max-width: 100%; }
-.pb-member-name small { min-width: 0; overflow: hidden; color: var(--ui-text-dimmed); font-size: 11px; font-weight: 400; text-overflow: ellipsis; }
+.pb-member-name small { min-width: 0; overflow: hidden; color: var(--ui-text-dimmed); font-size: 11px; line-height: 16px; font-weight: 400; text-overflow: ellipsis; }
 /* While renaming, the field takes the whole first line (name, crown, model); the lines below stay (user 2026-11-25, #10560). */
 .pb-member-name:has(.member-name-input) > :not(.member-name-input) { display: none; }
 .pb-member-status { display: flex; align-items: center; gap: 6px; color: var(--ui-text-muted); font-size: 12px; }
@@ -642,7 +642,7 @@ html[data-theme^="channel"] .pb-end:hover { border-color: color-mix(in srgb, #f0
 .pb-member-quota { flex: 0 100 auto; min-width: 0; overflow: hidden; color: var(--ui-text-dimmed); font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
 .pb-member-quota::before { content: "·"; margin-right: 6px; }
 .pb-member-status-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.pb-member-status small { color: var(--ui-text-dimmed); font-size: 11px; }
+.pb-member-status small { color: var(--ui-text-dimmed); font-size: 11px; line-height: 16px; }
 /* A room still being created lays its members out like the finished speaking order; the setup line fills in once it opens. */
 .pb-member-creating { grid-template-columns: 18px auto minmax(0, 1fr) auto; gap: 8px; min-height: 0; padding: 4px 8px; }
 .free-board .pb-status-line { min-height: 26px; }
@@ -728,12 +728,12 @@ body.progress-drawer-open .file-float { z-index: 45; pointer-events: auto; }
    a `.channel-resizing *` rule or an inherited property such as user-select would restyle every node when the drag starts and ends. */
 .channel-resizing::after { content: ""; position: fixed; inset: 0; z-index: 2147483647; cursor: col-resize; }
 .channel-overview { margin: 0 16px; padding: 23px 0 20px; border-bottom: 1px solid #ffffff0b; }
-.channel-overview-heading { display: flex; align-items: center; justify-content: space-between; color: #959daa; font-size: 11px; font-weight: 600; margin-bottom: 15px; }
+.channel-overview-heading { display: flex; align-items: center; justify-content: space-between; color: #959daa; font-size: 11px; line-height: 16px; font-weight: 600; margin-bottom: 15px; }
 .channel-phase { font-size: 10px; color: #a8b5c6; background: #ffffff05; border: 0; border-radius: 4px; box-shadow: none; padding: 2px 6px; gap: 5px; }
 .channel-overview h2 { font-size: 15px; line-height: 23px; font-weight: 600; color: #e2e5eb; margin-bottom: 10px; overflow-wrap: anywhere; }
 .channel-overview-goal, .channel-current-focus p { color: #a5adb9; font-size: 12px; line-height: 22px; overflow-wrap: anywhere; white-space: pre-wrap; display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; }
 .channel-current-focus { margin-top: 18px; padding-left: 10px; border-left: 2px solid #6d78bc; }
-.channel-current-focus > span { display: flex; align-items: center; gap: 5px; color: #c4ccdc; font-size: 11px; margin-bottom: 5px; }
+.channel-current-focus > span { display: flex; align-items: center; gap: 5px; color: #c4ccdc; font-size: 11px; line-height: 16px; margin-bottom: 5px; }
 .channel-current-focus [class*="icon"] { width: 12px; height: 12px; }
 .channel-detail-link { color: #a4afff; font-size: 11px; padding: 0; margin-top: 15px; gap: 4px; font-weight: 500; }
 .channel-detail-link [class*="icon"] { width: 12px; height: 12px; }
@@ -809,8 +809,8 @@ html[data-theme^="channel"] .channel-nav-preview { position: fixed; top: 0; z-in
 .channel-nav-preview-header { display: flex; align-items: center; gap: 8px; }
 .channel-nav-preview-round { margin: 0 0 12px; color: #f1f3f6; font-size: 14px; font-weight: 600; }
 .channel-nav-preview-header .channel-avatar { width: 24px; height: 24px; }
-.channel-nav-preview-header strong { font-size: 13px; font-weight: 600; }
-.channel-nav-preview-header > span:last-child { margin-left: auto; color: #969fad; font-size: 11px; }
+.channel-nav-preview-header strong { font-size: 13px; line-height: 20px; font-weight: 600; }
+.channel-nav-preview-header > span:last-child { margin-left: auto; color: #969fad; font-size: 11px; line-height: 16px; }
 .channel-nav-preview-meta { margin: 7px 0 10px; color: #969fad; font-size: 10px; }
 .channel-nav-preview-text { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 5; overflow: hidden; max-height: 106px; font-size: 13px; line-height: 1.6; }
 html[data-theme^="channel"] .channel-nav-preview-text :is(h1, h2, h3, h4, h5, h6) { font-size: 13px; margin-block: 0 5px; }
@@ -850,14 +850,14 @@ html[data-theme^="channel"] .channel-message.channel-topic-card { color: var(--u
 .channel-topic-request .channel-topic-text { color: var(--ui-text-highlighted); }
 .channel-topic-people { display: flex; flex-wrap: wrap; gap: 6px 14px; }
 .channel-topic-person { display: inline-flex; align-items: center; gap: 5px; font-size: 13px; line-height: 20px; color: var(--ui-text-highlighted); }
-.channel-topic-person small, .channel-topic-bounds { color: var(--ui-text-dimmed); font-size: 11px; }
+.channel-topic-person small, .channel-topic-bounds { color: var(--ui-text-dimmed); font-size: 11px; line-height: 16px; }
 .channel-topic-person small { line-height: inherit; }
 .channel-topic-bounds { display: block; margin-top: 5px; line-height: 17px; }
 button.channel-topic-bounds { padding: 0; border: 0; background: none; text-align: left; cursor: pointer; }
 button.channel-topic-bounds:hover { color: var(--ui-text-toned); text-decoration: underline; }
 .channel-date-divider { padding: 12px 24px 14px; }
 .channel-date-divider [data-slot="border"] { border-color: #ffffff0d; }
-.channel-date-divider [data-slot="label"] { color: #959eab; background: transparent; font-size: 11px; font-weight: 500; padding: 0 3px; }
+.channel-date-divider [data-slot="label"] { color: #959eab; background: transparent; font-size: 11px; line-height: 16px; font-weight: 500; padding: 0 3px; }
 .channel-message, .channel-message-jump, .channel-working-strip { --speaker-accent: #bdc6d5; }
 :is(.channel-message, .channel-message-jump, .channel-working-strip)[data-author="codex"] { --speaker-accent: #a6ccbe; }
 :is(.channel-message, .channel-message-jump, .channel-working-strip)[data-author="claude"] { --speaker-accent: #dfb39b; }
@@ -895,14 +895,14 @@ button.channel-topic-bounds:hover { color: var(--ui-text-toned); text-decoration
 /* "这条不用告诉我" under a proactive MOSS report: a quiet link, opening in place into one line for the reason. */
 .channel-proactive-mute { display: flex; align-items: center; gap: 6px; margin-top: 8px; color: var(--ui-text-dimmed); font-size: 12px; }
 .channel-proactive-mute.is-open > :first-child { flex: 1; min-width: 0; max-width: 360px; }
-.channel-proactive-mute.is-done > [class*="icon"] { width: 13px; height: 13px; flex: none; }
+.channel-proactive-mute.is-done > [class*="icon"] { width: 14px; height: 14px; flex: none; }
 /* A 定时汇报 duty can be a long prompt with unbroken JSON: wrap it inside the card and keep two lines (full text on hover). */
 .channel-proactive-mute.is-done > span { min-width: 0; overflow: hidden; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
 .channel-message-byline > .channel-avatar { width: 28px; height: 28px; font-size: 9px; }
 .channel-message-meta { flex: 1 1 auto; min-width: 0; display: flex; flex-wrap: wrap; align-items: center; column-gap: 14px; row-gap: 2px; }
 .channel-message-author, .channel-message-provenance { display: flex; align-items: center; flex-wrap: wrap; column-gap: 8px; row-gap: 2px; }
 .channel-message-author { min-height: 24px; }
-.channel-message-byline strong { font-size: 16px; font-weight: 650; color: var(--speaker-accent); }
+.channel-message-byline strong { font-size: 16px; line-height: 24px; font-weight: 650; color: var(--speaker-accent); }
 .channel-message-round { color: #bbc2cf; font-size: 11px; font-weight: 500; line-height: 16px; white-space: nowrap; }
 .channel-source { color: #929aa7 !important; background: transparent !important; border: 0; box-shadow: none !important; font-size: 11px !important; font-weight: 400; line-height: 16px; padding: 0 !important; }
 /* The time and message number take the source tag's line height: centred rows of unequal height put their text on different baselines. */
@@ -932,7 +932,7 @@ button.channel-topic-bounds:hover { color: var(--ui-text-toned); text-decoration
 /* An image on the sending card carries its upload state over it (AttachmentUploadRing). */
 .attachment-image.is-uploading { position: relative; overflow: hidden; }
 .channel-retried-note { display: flex; align-items: center; gap: 6px; margin-top: 8px; }
-.channel-retried-note > [class*="icon"] { width: 13px; height: 13px; }
+.channel-retried-note > [class*="icon"] { width: 14px; height: 14px; }
 /* Stopped, voided or skipped work: the ordinary card with a stop badge; the reason sits behind a left rule. */
 .channel-message-text.channel-stop-reason { display: flex; align-items: center; gap: 8px; margin: 0; padding: 1px 0 1px 12px; border-left: 2px solid var(--ui-border-accented, #ffffff24); color: var(--ui-text-muted); font-size: calc(14px * var(--card-text-scale, 1)); line-height: var(--channel-reason-line); }
 .channel-stop-state-button { display: inline-flex; align-items: center; gap: 3px; cursor: pointer; }
@@ -1178,7 +1178,7 @@ html[data-theme^="channel"] .channel-round-button:active:not(:disabled) { transf
 .channel-reply-draft > button + button { margin-left: 0; }
 .channel-queue-hint > .channel-launch-copy { flex-shrink: 0; gap: 5px; min-height: 28px; padding: 4px 6px; border: 0; border-radius: 4px; background: transparent; box-shadow: none; color: inherit; font-size: 12px; font-weight: 500; white-space: nowrap; }
 .channel-queue-hint > .channel-launch-copy:hover { background: color-mix(in srgb, currentColor 8%, transparent); }
-.channel-launch-copy [data-slot="leadingIcon"] { width: 13px; height: 13px; }
+.channel-launch-copy [data-slot="leadingIcon"] { width: 14px; height: 14px; }
 /* Both labels share one grid cell so switching to "copied" keeps the button width and its neighbours still (user 2026-11-19, #5430). */
 .channel-launch-copy-label { display: grid; }
 .channel-launch-copy-label > span { grid-area: 1 / 1; justify-self: start; }
@@ -1220,7 +1220,7 @@ html[data-theme^="channel"] .channel-round-button:active:not(:disabled) { transf
 .channel-mention-option[aria-selected="true"] { background: color-mix(in srgb, var(--channel-accent) 14%, transparent); }
 .channel-mention-option > span:not(.channel-avatar):not(.channel-mention-group-icon) { flex: none; max-width: 60%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .channel-mention-group-icon { display: inline-flex; align-items: center; justify-content: center; flex: none; width: 24px; height: 24px; border-radius: 50%; color: #fff; box-shadow: inset 0 1px 0 #ffffff3d, inset 0 0 0 1px #ffffff1a, 0 1px 3px #00000040; }
-.channel-mention-group-icon > svg { width: 15px; height: 15px; filter: drop-shadow(0 1px 1px #00000024); }
+.channel-mention-group-icon > svg { width: 16px; height: 16px; filter: drop-shadow(0 1px 1px #00000024); }
 .channel-mention-group-icon.is-all { background: linear-gradient(145deg, #6b76ff 0%, #4954d9 100%); }
 .channel-mention-group-icon.is-seq { background: linear-gradient(145deg, #22b89b 0%, #0e8777 100%); }
 :root[data-theme="channel-light"] .channel-mention-group-icon { box-shadow: inset 0 1px 0 #ffffff4d, inset 0 0 0 1px #00000012, 0 1px 2px #0000001a; }
@@ -1388,7 +1388,7 @@ html[data-theme^="channel"] .project-menu [data-slot="item"]:has([data-slot="ite
 html[data-theme^="channel"] .project-menu [data-slot="item"]:has([data-slot="itemTrailingIcon"]):has([data-slot="itemDescription"]) { background: color-mix(in srgb, var(--channel-accent) 10%, transparent); }
 html[data-theme^="channel"] .channel-topic-menu { width: 224px; max-width: calc(100vw - 24px); padding: 6px; border-radius: 12px; background: #292b30; backdrop-filter: none; border-color: #ffffff14; box-shadow: 0 12px 32px #0005, 0 2px 6px #0003; }
 html[data-theme^="channel"] .channel-topic-menu [data-slot="item"] { min-height: 35px; padding: 8px 10px; gap: 12px; font-size: 13px; color: #d8dbe2; }
-html[data-theme^="channel"] .channel-topic-menu [data-slot="itemLeadingIcon"] { width: 15px; height: 15px; color: #b1b7c2; }
+html[data-theme^="channel"] .channel-topic-menu [data-slot="itemLeadingIcon"] { width: 16px; height: 16px; color: #b1b7c2; }
 html[data-theme^="channel"] .channel-topic-menu [data-slot="separator"] { height: 1px; margin: 5px -6px; background: #ffffff12; }
 html[data-theme^="channel"] .channel-topic-tooltip { padding: 7px 10px; border: 1px solid #ffffff0d; border-radius: 8px; background: #17181b; color: #f0f1f4; font-size: 12px; box-shadow: 0 3px 10px #0004; }
 /* Tablets and narrow desktop windows (< 1200px): match the progress drawer's width so room titles fit beside always-on touch actions (#18683). */
@@ -1812,7 +1812,7 @@ html[data-theme^="channel"] .advanced-fields { border-color: #414957; }
   .channel-message-facts:has(> .channel-request-status) { width: 100%; max-width: 100%; overflow: hidden; }
   .channel-message-facts > .channel-request-status { flex: 0 1 auto; min-width: 0; max-width: calc(100% - 88px); }
   .channel-message-actions button { width: 25px; height: 24px; padding: 4px; color: #929eb2; }
-  .channel-message-actions button [class*="icon"] { width: 13px; height: 13px; }
+  .channel-message-actions button [class*="icon"] { width: 14px; height: 14px; }
   .channel-composer-dock { padding: 4px 0 6px; }
   /* Keep a swipe on the composer inside the room, including at either end of a long draft. */
   html:has(.channel-conversation) { overscroll-behavior-y: none; }
@@ -2064,7 +2064,7 @@ html[data-motion="off"] *, html[data-motion="off"] *::before, html[data-motion="
   }
   @media (max-width: 700px) {
     .channel-message-byline { gap: 1px 8px; margin-bottom: 10px; }
-    .channel-message-byline strong { font-size: 15px; }
+    .channel-message-byline strong { font-size: 15px; line-height: 22px; }
     .channel-message { margin-bottom: 12px !important; }
     .channel-composer { border-radius: 10px !important; }
     .channel-composer-footer { padding-top: 4px !important; }
@@ -2198,7 +2198,7 @@ html[data-motion="off"] *, html[data-motion="off"] *::before, html[data-motion="
 :root[data-theme="channel"] :is(.channel-nav-resizer, .channel-rail-resizer) { background: transparent; }
 .channel-recommendation { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; width: fit-content; max-width: 100%; margin-top: 10px; padding: 6px 10px; border: 1px solid color-mix(in srgb, var(--channel-accent) 35%, transparent); border-radius: 8px; background: color-mix(in srgb, var(--channel-accent) 7%, transparent); color: var(--ui-text-toned); font-size: 12px; }
 .channel-recommendation small { margin-left: 8px; color: var(--ui-text-dimmed); font-variant-numeric: tabular-nums; }
-.channel-recommendation-icon { flex-shrink: 0; width: 13px; height: 13px; color: var(--channel-accent); }
+.channel-recommendation-icon { flex-shrink: 0; width: 14px; height: 14px; color: var(--channel-accent); }
 .channel-recommendation:not(.is-open) { border-color: var(--ui-border-muted); background: transparent; color: var(--ui-text-muted); }
 /* A smart-scheduling decision is its own slim card between two speakers, aligned with the message cards. */
 .channel-schedule-card { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: -6px 16px 20px; padding: 8px 14px; border: 1px dashed color-mix(in srgb, var(--channel-accent) 45%, transparent); border-radius: 10px; background: color-mix(in srgb, var(--channel-accent) 6%, transparent); color: var(--ui-text-toned); font-size: 12px; line-height: 18px; }
@@ -2209,7 +2209,7 @@ html[data-motion="off"] *, html[data-motion="off"] *::before, html[data-motion="
 .channel-routing-slot { min-height: 40px; }
 .channel-routing-slot .channel-schedule-text { display: flex; align-items: center; }
 .channel-routing-label { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.channel-routing-stats { flex: none; white-space: nowrap; }
+.channel-routing-stats { display: inline-flex; flex: none; align-items: center; height: 18px; line-height: 18px; white-space: nowrap; }
 .channel-schedule-toggle { display: grid; place-items: center; width: 20px; height: 20px; padding: 0; border: 0; border-radius: 4px; background: transparent; color: var(--ui-text-dimmed); cursor: pointer; }
 .channel-schedule-correction { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: -14px 16px 20px; padding: 8px 14px; border: 1px dashed var(--ui-border); border-radius: 8px; font-size: 12px; color: var(--ui-text-muted); }
 .channel-schedule-correction label { display: inline-flex; align-items: center; gap: 6px; }
@@ -2243,7 +2243,7 @@ html[data-motion="off"] *, html[data-motion="off"] *::before, html[data-motion="
 /* No fold toggle on room links; align "打开房间" flush with the delegation card's action link below it. */
 .channel-room-link .channel-schedule-actions button { padding-inline: 0 !important; }
 .channel-schedule-rate { display: grid; place-items: center; width: 22px; height: 22px; padding: 0; border: 0; border-radius: 4px; background: transparent; color: var(--ui-text-dimmed); cursor: pointer; }
-.channel-schedule-rate [class*="icon"] { width: 13px; height: 13px; }
+.channel-schedule-rate [class*="icon"] { width: 14px; height: 14px; }
 .channel-schedule-rate:hover { color: var(--ui-text-toned); background: var(--channel-ghost-hover); }
 .channel-schedule-rate.is-on { color: var(--channel-accent); }
 /* The same rating on a host dispatch card, at the end of the card; its correction form sits inside the card. */
@@ -2365,7 +2365,7 @@ html[data-motion="off"] *, html[data-motion="off"] *::before, html[data-motion="
 .channel-working-notes.is-single .channel-working-latest { cursor: auto; }
 .channel-working-notes.is-single .channel-working-latest-text { white-space: pre-wrap; }
 .channel-working-count { display: inline-flex; flex-shrink: 0; align-items: center; gap: 2px; margin-inline-start: auto; padding: 0; border: 0; background: none; color: var(--ui-text-dimmed); font: inherit; white-space: nowrap; cursor: pointer; }
-.channel-working-count [class*="icon"] { width: 13px; height: 13px; transition: transform .12s; }
+.channel-working-count [class*="icon"] { width: 14px; height: 14px; transition: transform .12s; }
 .channel-working-notes.is-open .channel-working-count [class*="icon"] { transform: rotate(180deg); }
 .channel-working-count:hover { color: var(--ui-text-toned); }
 @media (min-width: 701px) { .channel-working-strip { margin-right: var(--message-inset-end); } }
@@ -2479,7 +2479,7 @@ html[data-motion="off"] *, html[data-motion="off"] *::before, html[data-motion="
 /* Consensus reads like a document: the brief in a card at reading size, the long detail one click away. */
 .consensus-card { padding: 16px 20px; border: 1px solid var(--ui-border-muted); border-radius: 10px; background: var(--ui-bg-muted); }
 .consensus-card + .consensus-card { margin-top: 12px; }
-.consensus-card h3 { display: flex; align-items: center; gap: 10px; margin: 0; color: var(--ui-text-highlighted); font-size: 13px; font-weight: 600; }
+.consensus-card h3 { display: flex; align-items: center; gap: 10px; margin: 0; color: var(--ui-text-highlighted); font-size: 13px; line-height: 20px; font-weight: 600; }
 .consensus-card h3 .subtle-link { font-weight: 400; font-size: 12px; }
 .consensus-card.is-brief h3 { margin-bottom: 10px; }
 .consensus-card summary { display: flex; align-items: center; gap: 10px; cursor: pointer; list-style: none; }

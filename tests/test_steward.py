@@ -1540,6 +1540,48 @@ class StewardRoomTests(unittest.TestCase):
         self.assertEqual((rework_card["relay_report_state"], rework_card["relay_report_message_id"], len(rework_reviews)),
                          ("unreported", reminders[0]["message_id"], 1))
 
+    def test_steward_work_dismiss_and_clear_without_archiving(self):
+        moss, child, first_root, moss_token, child_token = self.start_moss_delegation(project=True)
+        # Pin the child room to confirm dismissal works without unpinning or archiving it.
+        status, pinned = self.request(f"/api/rooms/{child}/pin", {"actor": "用户", "pinned": True}, self.owner)
+        self.assertEqual(status, 200, pinned)
+
+        work_url = f"/api/rooms/{moss}/steward-work"
+        dismiss_url = work_url + "/dismiss"
+
+        status, listed = self.request(work_url, token=self.owner)
+        self.assertEqual(status, 200, listed)
+        item = next(row for row in listed["items"] if row["room_id"] == child)
+        self.assertTrue(item["pinned"])
+        self.assertFalse(item["archived"])
+
+        # Non-owner cannot dismiss.
+        self.assertEqual(self.request(dismiss_url, {"room_id": child}, token=moss_token)[0], 403)
+        self.assertEqual(self.request(dismiss_url, {"room_id": child}, token=self.owner,
+                                      headers={"X-Acting-Member-Token": moss_token})[0], 403)
+
+        # Single dismissal hides the pinned room without archiving it.
+        status, after_dismiss = self.request(dismiss_url, {"room_id": child}, token=self.owner)
+        self.assertEqual(status, 200, after_dismiss)
+        self.assertEqual(after_dismiss["dismissed"], 1)
+        self.assertEqual([row["room_id"] for row in after_dismiss["items"]], [])
+        child_meta = self.request(f"/api/rooms/{child}", token=self.owner)[1]
+        self.assertFalse(child_meta["archived"])
+        self.assertTrue(child_meta["pinned"])
+
+        # Sending a new delegation to the dismissed room makes it reappear.
+        self.host_relay(moss, child, moss_token, "新的一轮派活", expect="reply")
+        status, relisted = self.request(work_url, token=self.owner)
+        self.assertEqual(status, 200, relisted)
+        self.assertEqual([row["room_id"] for row in relisted["items"]], [child])
+
+        # Clear all hides unarchived items and leaves the room open.
+        status, cleared = self.request(dismiss_url, {"all": True}, token=self.owner)
+        self.assertEqual(status, 200, cleared)
+        self.assertEqual(cleared["dismissed"], 1)
+        self.assertEqual(cleared["items"], [])
+        self.assertFalse(self.request(f"/api/rooms/{child}", token=self.owner)[1]["archived"])
+
 
 if __name__ == "__main__":
     unittest.main()

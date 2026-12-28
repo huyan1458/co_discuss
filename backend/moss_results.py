@@ -27,11 +27,12 @@ WORK_QUERY = f"""WITH recent AS (
     UNION SELECT room_id FROM room_links WHERE other_room_id=:parent AND relation='parent'
 )
 SELECT r.id AS room_id,r.title,CASE WHEN task.room_id IS NULL THEN '' ELSE 'task' END AS preset,
-       dir.archived,recent.card_id AS delegation_message_id,d.state,d.summary,d.result_message_id,
+       dir.archived,dir.pinned,recent.card_id AS delegation_message_id,d.state,d.summary,d.result_message_id,
        s.target_message_id AS root,COALESCE(card.created_at,r.created_at) AS sent_at,received.created_at AS received_at,
        result.created_at AS result_at,d.updated_at
 FROM targets JOIN rooms r ON r.id=targets.room_id
 JOIN room_directory dir ON dir.room_id=r.id AND dir.system_kind=''
+LEFT JOIN moss_work_dismissals wd ON wd.parent_room_id=:parent AND wd.target_room_id=r.id
 LEFT JOIN recent ON recent.target_room_id=r.id
 LEFT JOIN room_relay_sends s ON s.message_id=recent.card_id
 LEFT JOIN moss_delegations d ON d.message_id=recent.card_id
@@ -39,6 +40,7 @@ LEFT JOIN moss_task_rooms task ON task.room_id=r.id
 LEFT JOIN messages card ON card.id=recent.card_id
 LEFT JOIN messages received ON received.id=s.target_message_id AND received.room_id=r.id
 LEFT JOIN messages result ON result.id=d.result_message_id AND result.room_id=r.id
+WHERE wd.target_room_id IS NULL OR (recent.card_id IS NOT NULL AND recent.card_id > wd.dismissed_card_id)
 ORDER BY recent.card_id DESC,r.created_at DESC,r.id"""
 
 
@@ -336,6 +338,7 @@ def work_item(connection, row):
     keys = ("room_id", "title", "preset", "delegation_message_id", "state", "summary", "result_message_id")
     item = {key: row[key] for key in keys}
     item["archived"] = bool(row["archived"])
+    item["pinned"] = bool(row["pinned"])
     result_at = row["result_at"]
     if item["state"] is None:
         item["state"], item["summary"], item["result_message_id"] = legacy_work_result(connection, row["room_id"], row["root"])
@@ -351,3 +354,24 @@ def steward_work(connection, room):
     """List one row per live or archived destination without reading or modifying the message feed."""
     rows = connection.execute(WORK_QUERY, {"parent": room}).fetchall()
     return {"items": [work_item(connection, row) for row in rows]}
+
+
+def dismiss_steward_work(connection, room, room_ids, dismissed_at):
+    """Hide delegated-work rows from a MOSS window without archiving or deleting the target rooms."""
+    rows = connection.execute(WORK_QUERY, {"parent": room}).fetchall()
+    wanted = None if room_ids is None else {item for item in room_ids if isinstance(item, str) and item}
+    targets = [
+        (room, row["room_id"], row["delegation_message_id"] or 0, dismissed_at)
+        for row in rows
+        if (wanted is None and not row["archived"]) or (wanted is not None and row["room_id"] in wanted)
+    ]
+    if targets:
+        begin_write(connection)
+        connection.executemany(
+            """INSERT INTO moss_work_dismissals(parent_room_id,target_room_id,dismissed_card_id,dismissed_at)
+               VALUES (?,?,?,?)
+               ON CONFLICT(parent_room_id,target_room_id)
+               DO UPDATE SET dismissed_card_id=excluded.dismissed_card_id,dismissed_at=excluded.dismissed_at""",
+            targets,
+        )
+    return {**steward_work(connection, room), "dismissed": len(targets)}

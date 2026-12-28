@@ -161,9 +161,10 @@ let visual_tail_space = 0;
 
 /** Retain only the scroll range needed to keep a collapsed preview's control on screen. */
 function set_visual_tail_space(height) {
-  if (height === visual_tail_space) return;
-  visual_tail_space = height;
-  transcript.value?.style.setProperty("--visual-tail-space", `${height}px`);
+  const next = snap_device_pixel(height);
+  if (next === visual_tail_space) return;
+  visual_tail_space = next;
+  transcript.value?.style.setProperty("--visual-tail-space", `${next}px`);
 }
 
 /** Remaining scroll range measured in the same fractional coordinates as an inline panel. */
@@ -929,7 +930,7 @@ function with_history(kind, recent) {
   for (const item of recent || []) items.set(key_of(item), item);
   return [...items.values()];
 }
-const all_executions = computed(() => with_history("executions", room.value.free?.executions));
+const all_executions = computed(() => with_history("executions", room.value?.free?.executions));
 const executions_by_id = computed(() => new Map(all_executions.value.map((item) => [item.id, item])));
 const executions_by_answer = computed(() => {
   const index = new Map();
@@ -938,14 +939,14 @@ const executions_by_answer = computed(() => {
   }
   return index;
 });
-const all_decisions = computed(() => with_history("scheduler_decisions", room.value.scheduler_decisions));
-const all_arrangements = computed(() => with_history("host_arrangements", room.value.host_arrangements));
-const all_cancelled_turns = computed(() => with_history("cancelled_turns", room.value.cancelled_turns));
-const all_failure_wakes = computed(() => with_history("failure_wakes", room.value.free?.failure_wakes));
+const all_decisions = computed(() => with_history("scheduler_decisions", room.value?.scheduler_decisions));
+const all_arrangements = computed(() => with_history("host_arrangements", room.value?.host_arrangements));
+const all_cancelled_turns = computed(() => with_history("cancelled_turns", room.value?.cancelled_turns));
+const all_failure_wakes = computed(() => with_history("failure_wakes", room.value?.free?.failure_wakes));
 /** What the runner last saw a member's software doing; unknown phases keep the generic text. Declared before `free_busy`, which an immediate watch reads during setup. */
 const ACTIVITY_LABELS = { thinking: t('正在执行'), command: t('正在运行命令'), tool: t('正在调用工具'), editing: t('正在修改文件'), writing: t('正在撰写回答'), waiting: t('正在等待后台任务') };
 /** Active members a free-room message can name; chips appear only when there is a choice. */
-const free_members = computed(() => (room.value.free?.members || []).filter((member) => member.status === "active" && !awaiting_member(member)));
+const free_members = computed(() => (room.value?.free?.members || []).filter((member) => member.status === "active" && !awaiting_member(member)));
 /** Declared before `free_busy` too: its cards' line marks (line_marks) read the host. */
 const free_host = computed(() => free_members.value.find((member) => member.role === "host"));
 /**
@@ -4465,7 +4466,7 @@ watch(
     } else if (transcript.value) {
       follow_tail.value = false;
       moved_by_hand = true;
-      transcript.value.scrollTop = spot.scroll_top;
+      transcript.value.scrollTop = snap_device_pixel(spot.scroll_top);
     }
   },
   { immediate: true, flush: "post" },

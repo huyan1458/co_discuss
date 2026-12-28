@@ -228,6 +228,14 @@ CREATE TABLE IF NOT EXISTS moss_task_rooms (
     source_message_id INTEGER REFERENCES messages(id) ON DELETE SET NULL,
     project_access TEXT NOT NULL DEFAULT 'write' CHECK(project_access IN ('write','full'))
 );
+-- Rooms hidden from a MOSS window's "Work sent out" rail without archiving them.
+CREATE TABLE IF NOT EXISTS moss_work_dismissals (
+    parent_room_id TEXT NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
+    target_room_id TEXT NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
+    dismissed_card_id INTEGER NOT NULL DEFAULT 0,
+    dismissed_at TEXT NOT NULL,
+    PRIMARY KEY(parent_room_id, target_room_id)
+);
 -- A MOSS group window is bound to one channel chat; restore its archived room before reusing it.
 CREATE TABLE IF NOT EXISTS moss_windows (
     room_id TEXT PRIMARY KEY REFERENCES rooms(id) ON DELETE CASCADE,

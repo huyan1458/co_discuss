@@ -107,14 +107,13 @@ watch(open, (value) => {
   reset();
   void load_preview();
 });
+const kept = computed(() => rows.value.filter(row => row.checked));
+const host_row = computed(() => kept.value.find(row => row.key === host_key.value) || null);
+const original_host = computed(() => (room.value?.free?.members || []).find(member => member.role === "host" && member.status === "active"));
 watch([() => kept.value.length, () => note.value.trim().slice(0, NOTE_MAX)], () => {
   if (open.value) schedule_preview();
 });
-watch(() => room.value.id, () => { open.value = false; });
-
-const kept = computed(() => rows.value.filter(row => row.checked));
-const host_row = computed(() => kept.value.find(row => row.key === host_key.value) || null);
-const original_host = computed(() => (room.value.free?.members || []).find(member => member.role === "host" && member.status === "active"));
+watch(() => room.value?.id, () => { open.value = false; });
 const host_moved = computed(() => original_host.value && host_row.value && host_row.value.member_id !== original_host.value.id);
 const stopping = computed(() => rows.value.filter(row => row.member_id && row.busy).length);
 const queued = computed(() => Number(preview.value?.queued_count) || 0);

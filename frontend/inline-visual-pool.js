@@ -6,6 +6,16 @@ export const INLINE_VISUAL_POOL_MAX_HIDDEN = 8;
 export const INLINE_VISUAL_POOL_IDLE_MS = 5 * 60 * 1000;
 
 export const inline_visual_pool = reactive([]);
+let sync_entry_callback = null;
+
+export function register_inline_visual_sync(fn) {
+  sync_entry_callback = fn;
+  return () => { if (sync_entry_callback === fn) sync_entry_callback = null; };
+}
+
+export function sync_inline_visual_entry(entry) {
+  sync_entry_callback?.(entry);
+}
 
 export function hash_inline_visual(text) {
   let hash = 2166136261;
@@ -102,6 +112,7 @@ export function detach_inline_visual(key, owner) {
   entry.rect = null;
   entry.clip = null;
   entry.last_used = Date.now();
+  sync_entry_callback?.(entry);
   schedule_inline_visual_evict(entry);
   trim_hidden_inline_visuals();
 }

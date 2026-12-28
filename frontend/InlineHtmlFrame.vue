@@ -2,7 +2,7 @@
 import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { file_preview, put_visual_result } from "./file-preview.js";
 import { INLINE_VISUAL_SANDBOX, VISUAL_RESULT_LIMIT, inline_visual_document, inline_visual_height, inline_visual_input, inline_visual_theme, observe_inline_visual, observe_visual_theme, remember_visual_height, remembered_visual_height, send_visual_theme, visual_result } from "./inline-visual.js";
-import { attach_inline_visual, detach_inline_visual, find_inline_visual_entry, hash_inline_visual } from "./inline-visual-pool.js";
+import { attach_inline_visual, detach_inline_visual, find_inline_visual_entry, hash_inline_visual, sync_inline_visual_entry } from "./inline-visual-pool.js";
 import PreviewLoading from "./loading/PreviewLoading.vue";
 import { t } from "./i18n.js";
 
@@ -82,6 +82,7 @@ function apply_height() {
   height.value = pending_height;
   remember_visual_height(props.visual, pending_height);
   pending_height = null;
+  if (pool_entry.value) nextTick(() => pool_entry.value && sync_inline_visual_entry(pool_entry.value));
 }
 
 function receive_height(event) {

@@ -408,6 +408,18 @@ export function load_moss_work(bridge, room_id) {
   return entry.reading;
 }
 
+/** Hide one or all delegated-work rows from a MOSS window without archiving their target rooms. */
+export async function dismiss_moss_work(bridge, room_id, payload) {
+  const key = JSON.stringify([moss_scope_state.key, room_id]);
+  const entry = moss_work.get(key);
+  const result = await bridge.request(`/api/rooms/${encodeURIComponent(room_id)}/steward-work/dismiss`, {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+  if (entry && Array.isArray(result?.items)) entry.items = result.items;
+  return result;
+}
+
 /** Merge the room's server-side `window` metadata with any fresher local `group-sync` result and in-flight alias edit. */
 export function moss_group_window(room) {
   const base = room?.window || {};
