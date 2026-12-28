@@ -2,6 +2,13 @@
 
 This changelog records major changes by npm package version. Entries before 0.5.0 cover selected milestones. The Chinese edition is available in `CHANGELOG.zh-CN.md`. The version number at the top left of the website links to the changelog.
 
+## 0.7.24 (2026-12-28 12:11)
+
+- New: Inline HTML previews now reuse a shared pool for smoother switching and improved file preview handling.
+- Changed: Folded folders and “Show more” indicators now show new-message dots, favoring green while a member is running.
+- Changed: Added usage tracking and expired/unreported cache freshness states across more software, and kept the workflow group visible in the composer `/` menu.
+- Fixed: Eliminated centered-element jitter when switching rooms and tightened room isolation for trial mode and external gateways.
+
 ## 0.7.23 (2026-12-28 00:20)
 
 - Fixed: PDF and Office viewers now load modules and workers through the online shell asset resolver, with improved error-message wrapping.
