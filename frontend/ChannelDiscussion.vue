@@ -146,6 +146,10 @@ const search = field("search-input");
 const transcript = ref(null);
 const transcript_end = ref(null);
 const device_pixel = () => 1 / (window.devicePixelRatio || 1);
+const snap_device_pixel = (value) => {
+  const dpr = (typeof window !== "undefined" && window.devicePixelRatio) || 1;
+  return Math.round(value * dpr) / dpr;
+};
 const DEVICE_GRID_EPSILON = 1e-7;
 
 /** Snap a floating coordinate to a device pixel inside its viewport bounds. */
@@ -3346,7 +3350,7 @@ const settled_window = stable_computed(() => {
       if (end - start < min_rows) start = Math.max(0, end - min_rows);
     }
   }
-  return { start, end, before: Math.max(0, offsets[start]), after: Math.max(0, offsets[count] - offsets[end]) };
+  return { start, end, before: Math.max(0, snap_device_pixel(offsets[start])), after: Math.max(0, snap_device_pixel(offsets[count] - offsets[end])) };
 });
 
 // Keep the visible anchor mounted through settlement, then retire only surplus rows.
@@ -3412,7 +3416,7 @@ const render_window = computed((previous) => {
     const start = Math.min(kept.start, range.start), end = Math.max(kept.end, range.end);
     if (end - start <= WINDOW_MAX_ROWS) {
       const { offsets } = window_offsets.value;
-      return { start, end, before: offsets[start], after: offsets.at(-1) - offsets[end] };
+      return { start, end, before: snap_device_pixel(offsets[start]), after: snap_device_pixel(offsets.at(-1) - offsets[end]) };
     }
   }
   if (!SCROLL_ANCHORING || is_share.value || !reader_scrolling.value || !previous
@@ -3424,7 +3428,7 @@ const render_window = computed((previous) => {
   const end = Math.max(range.end, Math.min(previous.end, start + WINDOW_MAX_ROWS,
     row_at(offsets, offsets[range.end] + extra) + 1));
   if (start === range.start && end === range.end) return range;
-  return { start, end, before: offsets[start], after: offsets.at(-1) - offsets[end] };
+  return { start, end, before: snap_device_pixel(offsets[start]), after: snap_device_pixel(offsets.at(-1) - offsets[end]) };
 });
 const top_topic_visible = computed(() => !order_mode && (gesture_window.value?.topic
   ?? (!view_query.value && !view_source_filter.value && !topic_anchor.value && !view.value.has_earlier && render_window.value.start === 0)));
@@ -3633,7 +3637,7 @@ function reader_busy() {
  * and take the reading position there at once (a jump, a follow to the end, a kept position all start from it).
  */
 function write_scroll(element, top) {
-  element.scrollTop = top;
+  element.scrollTop = snap_device_pixel(top);
   written_top = own_top = element.scrollTop;
   reading_position?.mark();
   debug_log?.("scroll-write", { target: top, actual: element.scrollTop, anchor: active_message.value,
@@ -3792,7 +3796,7 @@ function apply_row_measurements() {
     row_heights.clear();
     row_measurements.clear();
     for (const row of element.children) {
-      if (row.dataset.transcriptRow != null) row_measurements.set(row_id(row.dataset.transcriptRow), row.getBoundingClientRect().height);
+      if (row.dataset.transcriptRow != null) row_measurements.set(row_id(row.dataset.transcriptRow), snap_device_pixel(row.getBoundingClientRect().height));
     }
   }
   for (const [id, height] of row_measurements) {
@@ -3818,7 +3822,7 @@ const resize_rows = new ResizeObserver((entries) => {
   for (const { target } of entries) {
     // The room or filter may have changed between notification and delivery.
     if (target.parentElement !== element) continue;
-    row_measurements.set(row_id(target.dataset.transcriptRow), target.getBoundingClientRect().height);
+    row_measurements.set(row_id(target.dataset.transcriptRow), snap_device_pixel(target.getBoundingClientRect().height));
   }
   apply_row_measurements();
 });
