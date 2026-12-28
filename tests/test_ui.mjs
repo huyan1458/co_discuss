@@ -19,6 +19,7 @@ import catalog from "../bundled/catalog.json" with { type: "json" };
 import { host_allowed } from "../runner/host_permissions.mjs";
 import { PINYIN_QUERY, pinyin_match } from "../runner/pinyin.mjs";
 import { workflow_problem, workflow_card_unavailable, workflow_key } from "../frontend/workflow-library.js";
+import { active_workflow } from "../frontend/workflow-state.js";
 import { answer_stages, close_deploy, confirm_deploy, deploy_source, direct_stage_preview, generate_site_password, legacy_stage_entry, valid_site_password, load_room_sites, merge_answer_files, open_deploy, resolve_staged_entry, sites_state } from "../frontend/sites.js";
 import { compare_versions, version_mismatch_notice } from "../frontend/version-notice.js";
 import { member_protection } from "../frontend/external-guests.js";
@@ -1566,7 +1567,7 @@ function mention_fixture() {
   const view = ref({ tab: "messages", launch: {} });
   const editor = { value: "", selectionStart: 0, selectionEnd: 0, focus() {}, setSelectionRange(start, end) { this.selectionStart = start; this.selectionEnd = end; } };
   const context = vm.createContext({ computed, ref, watch, nextTick, text, room, free, free_members, is_group_window: ref(false), ENTER_SENDS: true, slash_insertion,
-    view, locale, t, catalog, workflow_problem, host_allowed, PINYIN_QUERY, pinyin_match, adapter_capabilities,
+    view, locale, t, catalog, workflow_problem, active_workflow, host_allowed, PINYIN_QUERY, pinyin_match, adapter_capabilities,
     free_host: computed(() => free_members.value.find(member => member.role === "host")),
     prompt: ref({ textareaRef: editor }), bridge: controller.context.window.discuss_view,
     // Drag listeners in the same stretch of the component register on mount; there is no mount here.
@@ -1647,7 +1648,10 @@ test("a slash groups host work, searches beyond five skills, and a mention reads
   assert.deepEqual(options().map(option => option.skill.id), ["forum-browsing"]);
   fixture.view.value.launch.room_models.workflow = { enabled: true, label: "Draft", sub_workflows: [{ id: "outline", label: "Outline" }] };
   fixture.type("/");
-  assert.deepEqual(options().filter(option => option.key.startsWith("workflow:") || option.key.startsWith("sub-workflow:")).map(option => option.key), ["sub-workflow:outline"]);
+  assert.deepEqual(options().filter(option => option.key.startsWith("workflow:") || option.key.startsWith("sub-workflow:")).map(option => option.key), ["workflow:project::draft", "workflow:global:review", "sub-workflow:outline"]);
+  fixture.view.value.launch.room_models.workflow = { enabled: true, label: "Draft", members: { editor: "Claude-gone" }, sub_workflows: [{ id: "outline", label: "Outline" }] };
+  fixture.type("/");
+  assert.deepEqual(options().filter(option => option.key.startsWith("workflow:") || option.key.startsWith("sub-workflow:")).map(option => option.key), ["workflow:project::draft", "workflow:global:review"], "an inactive workflow whose brought member left does not expose sub-workflows");
   fixture.type("@Claude-review /");
   await new Promise(setImmediate);
   assert.deepEqual(options().map(option => option.skill.id), ["member-tool"]);
