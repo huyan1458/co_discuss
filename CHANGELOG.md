@@ -2,6 +2,11 @@
 
 This changelog records major changes by npm package version. Entries before 0.5.0 cover selected milestones. The Chinese edition is available in `CHANGELOG.zh-CN.md`. The version number at the top left of the website links to the changelog.
 
+## 0.7.25 (2026-12-28 13:08)
+
+- Changed: External bot room listings now support keyword search, pagination, filtering out archived rooms, and relaying to the MOSS steward window.
+- Changed: Further improved inline HTML preview pooling and file preview switching stability.
+
 ## 0.7.24 (2026-12-28 12:11)
 
 - New: Inline HTML previews now reuse a shared pool for smoother switching and improved file preview handling.
