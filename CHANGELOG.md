@@ -2,6 +2,11 @@
 
 This changelog records major changes by npm package version. Entries before 0.5.0 cover selected milestones. The Chinese edition is available in `CHANGELOG.zh-CN.md`. The version number at the top left of the website links to the changelog.
 
+## 0.7.27 (2026-12-28 14:46)
+
+- New: MOSS’s sidebar now supports “Remove from list (keep room)” per item and “Clear ‘Work sent out’” without archiving or deleting the underlying rooms.
+- Changed: Refined inline HTML preview pooling, dialogs, and file preview details.
+
 ## 0.7.26 (2026-12-28 13:14)
 
 - Fixed: File preview behavior and alignment and running-state styling on delegation cards.
