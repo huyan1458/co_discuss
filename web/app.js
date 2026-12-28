@@ -6655,7 +6655,7 @@ function attachment_image_style(file) {
   const width = Number(file.width), height = Number(file.height);
   if (!(width > 0 && height > 0)) return "";
   const shown = Math.max(1, Math.floor(Math.min(width, ATTACHMENT_IMAGE_MAX_WIDTH, ATTACHMENT_IMAGE_MAX_HEIGHT * width / height)));
-  return ` style="--image-width: ${shown}px; --image-natural-width: ${width}px; --image-ratio: ${width} / ${height}; --image-ratio-num: ${(width / height).toFixed(4)}"`;
+  return ` style="--image-width: ${shown}px; --image-natural-width: ${width}px; --image-ratio: ${width} / ${height}; --image-ratio-num: ${(width / height).toFixed(4)}; height: calc-size(auto, round(up, size, 1px))"`;
 }
 
 /** Render immutable file cards shared by messages, original-message dialogs, and themes. */

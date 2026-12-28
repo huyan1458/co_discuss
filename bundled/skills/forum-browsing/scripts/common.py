@@ -4,13 +4,19 @@ from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
 from html import unescape
 from html.parser import HTMLParser
+import ipaddress
 import json
 import os
 from pathlib import Path
 import re
 import shutil
+import socket
+import stat
 import subprocess
 import sys
+from urllib.error import HTTPError
+from urllib.parse import urljoin, urlsplit, urlunsplit
+from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
 
 STATE_ROOT = Path(os.environ.get("FORUM_STATE_DIR") or Path.home() / ".forum-browsing")
@@ -48,9 +54,16 @@ def process_user():
 def protect_state_dir(path):
     """创建会话目录并限制为仅当前用户和 SYSTEM 可访问；失败返回 False，由调用方按本站方式报错。"""
     path = Path(path)
-    path.mkdir(parents=True, exist_ok=True)
+    try:
+        path.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        return False
     if os.name != "nt":
-        path.chmod(0o700)
+        try:
+            if stat.S_IMODE(path.stat().st_mode) != 0o700:
+                path.chmod(0o700)
+        except OSError:
+            return False
         return True
     result = subprocess.run(
         ["icacls", str(path), "/inheritance:r", "/grant:r",
@@ -58,6 +71,117 @@ def protect_state_dir(path):
         capture_output=True, creationflags=subprocess.CREATE_NO_WINDOW,
     )
     return result.returncode == 0
+
+
+class _NoRedirectHandler(HTTPRedirectHandler):
+    """禁用自动重定向，交由调用方逐跳校验目标主机。"""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def _host_allowed(host, allowed_hosts):
+    """精确匹配主机名，或匹配 `.domain` 形式的子域后缀。"""
+    normalized = (host or "").rstrip(".").lower()
+    if not normalized:
+        return False
+    for rule in allowed_hosts:
+        rule = rule.rstrip(".").lower()
+        if rule.startswith("."):
+            if normalized == rule[1:] or normalized.endswith(rule):
+                return True
+        elif normalized == rule:
+            return True
+    return False
+
+
+def _is_disallowed_ip(address):
+    """拒绝非全球单播地址（含回环、私网、链路本地、CGNAT 100.64.0.0/10、保留、组播、未指定及 IPv4 映射 IPv6）。"""
+    if getattr(address, "ipv4_mapped", None) is not None:
+        address = address.ipv4_mapped
+    return (not address.is_global or address.is_private or address.is_loopback or address.is_link_local
+            or address.is_multicast or address.is_reserved or address.is_unspecified)
+
+
+def _assert_public_host(host, port=None):
+    """校验主机名不是内网/回环/链路本地 IP，且 DNS 解析结果不包含此类地址。"""
+    normalized = (host or "").rstrip(".").lower()
+    if not normalized:
+        raise ValueError("链接缺少主机名")
+    try:
+        ip = ipaddress.ip_address(normalized)
+    except ValueError:
+        ip = None
+    if ip is not None:
+        if _is_disallowed_ip(ip):
+            raise ValueError(f"拒绝访问内网或保留地址：{host}")
+        return
+    try:
+        infos = socket.getaddrinfo(normalized, port, type=socket.SOCK_STREAM)
+    except OSError as error:
+        raise ValueError(f"无法解析主机 {host}：{error}") from None
+    if not infos:
+        raise ValueError(f"主机没有可用解析结果：{host}")
+    for info in infos:
+        raw_ip = info[4][0].split("%", 1)[0]
+        try:
+            addr = ipaddress.ip_address(raw_ip)
+        except ValueError:
+            raise ValueError(f"主机解析结果无效：{host}") from None
+        if _is_disallowed_ip(addr):
+            raise ValueError(f"拒绝访问解析到内网或保留地址的主机：{host}")
+
+
+def resolve_short_url(url, short_hosts, allowed_hosts, headers=None, method="GET",
+                      timeout=20, max_redirects=5, proxy="", extra_handlers=()):
+    """安全展开短链：首跳限 http/https 与精确短链主机，禁自动跳转并逐跳校验域名、端口、凭据与公网 IP。
+
+    边界说明：代理为空时不传 ProxyHandler({})，沿用 urllib 默认系统代理行为；
+    直连下在发起请求前用 socket.getaddrinfo 校验全部解析 IP，但不对 urllib 底层连接做 IP 绑定（仍受极短窗口 DNS 重绑定限制）。
+    使用显式或系统代理时，本机仍会预检 DNS，解析失败会拒绝请求。代理可能独立解析目标，本机预检无法保证出口实际连接的地址，公网限制需由可信代理在出口执行。
+    """
+    current = (url or "").strip()
+    handlers = ([ProxyHandler({"http": proxy, "https": proxy})] if proxy else []) + [
+        _NoRedirectHandler(), *extra_handlers,
+    ]
+    opener = build_opener(*handlers)
+    for hop in range(max_redirects + 1):
+        parsed = urlsplit(current)
+        scheme = parsed.scheme.lower()
+        if scheme not in ("http", "https"):
+            raise ValueError(f"拒绝非 http/https 短链协议：{scheme or '空'}")
+        if parsed.username is not None or parsed.password is not None:
+            raise ValueError("拒绝包含 userinfo 的短链 URL")
+        try:
+            explicit_port = parsed.port
+        except ValueError:
+            raise ValueError("拒绝包含无效端口的短链 URL") from None
+        default_port = 443 if scheme == "https" else 80
+        if explicit_port is not None and explicit_port != default_port:
+            raise ValueError(f"拒绝非默认端口：{explicit_port}")
+        host = (parsed.hostname or "").rstrip(".").lower()
+        expected = short_hosts if hop == 0 else allowed_hosts
+        if not _host_allowed(host, expected):
+            label = "短链主机" if hop == 0 else "重定向目标主机"
+            raise ValueError(f"拒绝不允许的{label}：{host or '空'}")
+        _assert_public_host(host, default_port)
+        netloc = f"[{host}]" if ":" in host else host
+        normalized_url = urlunsplit((scheme, netloc, parsed.path or "/", parsed.query, ""))
+        req = Request(normalized_url, headers=headers or {}, method=method)
+        try:
+            with opener.open(req, timeout=timeout) as response:
+                return response.geturl()
+        except HTTPError as error:
+            location = error.headers.get("Location") if error.headers else None
+            code = error.code
+            error.close()
+            if code in (301, 302, 303, 307, 308) and location:
+                if hop >= max_redirects:
+                    raise ValueError(f"短链重定向超过 {max_redirects} 次上限") from None
+                current = urljoin(normalized_url, location)
+                continue
+            raise
+    raise ValueError(f"短链重定向超过 {max_redirects} 次上限")
 
 
 def load_config():

@@ -5,8 +5,12 @@
 ### 对抗式评审
 - **立场**：对抗式评审多半浪费 token，不如把预算花在实证验证与形式化验证上，已减少 `interrogate` 技能调用（2026-11-03）。
 - **原话**："maybe a hot take but i now consider adversarial reviews mostly a waste of tokens. far better to use those tokens on empirical combined with formal verification. i have updated pstack to use the interrogate skill less, and eventually i think i may remove it altogether / i have found very little value with code review in the abstract, agents tend to just get lost in the nitpicks and yagnis"（核实状态：`归档`，摘自 `poteto.fyi` 对 X 原帖的归档页）
+- **一手回复核实（2026-12-28 经 Monid 复核 `2117437607940681849` 回复串，原帖正文端点未返回）**：
+  - 针对单/跨模型范围："both, to clarify i mean just having agents review code without running it empirically or using a deterministic checker like with formal verification"（113 赞）
+  - 针对多轮互评："i think you can get into overfitting or \"overcooking\" a PR by going through multiple rounds of abstract code review from agents... and the author agent is usually too sycophantic and will accept and all feedback without really thinking about whether it makes sense"（302 赞）
+  - 针对形式化规约："yeah, although the issue is the drift between the specs and the code. agents mostly do a good job keeping them in sync but it's not enforced"（104 赞）
 - **出处**：[X 原帖（2026-11-03）](https://x.com/poteto/status/2117437607940681849) · [poteto.fyi 归档页](https://poteto.fyi/prompts/adversarial-reviews-mostly-waste-tokens-next-to-empirical-and-formal-ver/)
-- **边界 / 变更**：针对“抽象层面的代码/diff 互评”；具体安全边界或有明确反例清单的人工/规则核查另论。未直接抓取 X 实时页面，后续回复串未展开。
+- **边界 / 变更**：针对“抽象层面的代码/diff 互评”（含跨模型）；具体安全边界或有明确反例清单的人工/规则核查另论。
 
 ### 散文式规则
 - **立场**：不成结构的 agent 文本是负债，应定期审计并尽量收束成代码或自动化检查（2026-12-04）。

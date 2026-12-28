@@ -25,6 +25,11 @@ curl.exe -s -x $proxy 'https://pypi.org/pypi/<包名>/json'
 curl.exe -s -x $proxy 'https://hub.docker.com/v2/repositories/<owner>/<image>'
 ```
 
+## GitHub 只读规范
+
+- 遇到 `github.com/.../blob/...`、`tree`、仓库主页、issue、PR 链接时，优先走 `raw.githubusercontent.com`、GitHub 官方 REST API（`https://api.github.com/...`）或 `gh api`（不读取或打印 token）。
+- **硬规则**：使用通用网页抓取读取 GitHub 源码/文件时，若返回空代码块或空正文（例如 `Lines: 0`），**一律判定为读取失败**，不得声称“已读源码”。
+
 ## 汇报
 
 - 把论坛里的说法和源头核实的结果分开写。比如「帖子说支持 X」和「README 确认支持 X」，要分别写清楚。

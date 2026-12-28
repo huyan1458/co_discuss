@@ -17,7 +17,7 @@ import json
 import logging
 import re
 import sys
-from urllib.parse import urlencode, urlparse
+from urllib.parse import urlencode, urlparse, urlsplit
 
 from browser_common import (BadInputError, Capture, describe_error, ChallengeError, NotFoundError, NotLoggedInError, RateLimitError,
                             SessionError, Site)
@@ -45,9 +45,17 @@ SCROLL_DISTANCE = 6000
 SCROLL_POINT = (720, 450)
 MAX_MISSES = 3
 SCROLL_PAUSE_MS = 2500
-SECURITY_TEXT = re.compile(r"安全验证|异常访问")
+CHALLENGE_PAGE_TITLE = re.compile(r"^(?:安全验证|异常访问)(?:\s*[-–—|]\s*知乎)?$|^知乎\s*[-–—|]\s*(?:安全验证|异常访问)$")
+CHALLENGE_BODY_MARKERS = re.compile(r"/account/unhuman|z-captcha|安全验证|异常访问", re.IGNORECASE)
+CHALLENGE_JSON_MARKERS = re.compile(r"安全验证|异常访问")
 INITIAL_DATA_JS = "() => { const node = document.getElementById('js-initialData'); return node ? node.textContent : ''; }"
 LOGGER = logging.getLogger("forum_browsing")
+
+
+class ForbiddenError(SessionError):
+    """HTTP 403 访问被拒绝（非资源不存在，也未命中已知验证特征）。"""
+
+    kind = "forbidden"
 
 
 def has_login_cookie(session):
@@ -61,28 +69,53 @@ def validate_home(page, response):
         raise NotLoggedInError("知乎首页跳到了登录页，会话未登录或已失效；请用户运行 login。")
 
 
+def _is_unhuman_url(url):
+    """只检查 URL 路径是否命中知乎安全验证页（如 /account/unhuman），避免匹配正文或查询词。"""
+    path = (urlsplit(url or "").path or "").lower()
+    return path.startswith("/account/unhuman") or "/unhuman" in path
+
+
+def _is_challenge_response(response, text="", *, is_json=False):
+    """判定响应是否为结构化知乎验证/风控封锁页，避免被普通含 captcha/验证码 的文案误触发。"""
+    if _is_unhuman_url(getattr(response, "url", "")):
+        return True
+    pattern = CHALLENGE_JSON_MARKERS if is_json else CHALLENGE_BODY_MARKERS
+    return bool(pattern.search(text or ""))
+
+
 def fetch_json(session, path, manual=False):
     """从知乎首页发起同源只读请求，按状态码和错误码分类，不重试。"""
     page = SITE.data_page(session, manual, validate_home)
     response = SITE.page_fetch(page, path, manual=manual)
+    if response.status == 429:
+        SITE.record_rate_limit(response.headers)
+        raise RateLimitError("HTTP 429：已冷却至少 15 分钟，停止本轮请求。")
     try:
         data = response.json()
     except ValueError:
+        body = getattr(response, "body", "") or ""
+        if _is_challenge_response(response, body):
+            SITE.record_challenge()
+            raise ChallengeError(f"HTTP {response.status}：知乎返回安全验证或风控封锁页，已冷却 30 分钟；不自动处理验证，不连续重试。") from None
+        if response.status == 403:
+            raise ForbiddenError("HTTP 403：访问被拒绝。") from None
+        if response.status in (404, 410):
+            raise NotFoundError(f"HTTP {response.status}：内容不存在或已删除。") from None
         raise SessionError(f"HTTP {response.status}，响应不是 JSON。") from None
     error = data.get("error") if isinstance(data, dict) else None
     if response.status == 200 and not error:
         return data
     code = (error or {}).get("code")
-    if response.status == 429:
-        SITE.record_rate_limit(response.headers)
-        raise RateLimitError("HTTP 429：已冷却至少 15 分钟，停止本轮请求。")
-    if code in ANOMALY_CODES:
+    message = str((error or {}).get("message") or "")
+    if code in ANOMALY_CODES or _is_challenge_response(response, message, is_json=True):
         SITE.record_challenge()
         raise ChallengeError(f"知乎判定请求异常（{code}），已冷却 30 分钟；不换 IP、不连续重试。")
     if response.status == 401 or code == 101:
         raise NotLoggedInError("知乎返回未登录；请用户运行 login，不需要复制 Cookie。")
-    if response.status in (403, 404, 410):
-        raise NotFoundError(f"HTTP {response.status}：内容不存在、已删除或无权查看。")
+    if response.status in (404, 410):
+        raise NotFoundError(f"HTTP {response.status}：内容不存在或已删除。")
+    if response.status == 403:
+        raise ForbiddenError(f"HTTP 403：访问被拒绝（错误码 {code}）。")
     raise SessionError(f"HTTP {response.status}，错误码 {code}；请求未成功。")
 
 
@@ -170,10 +203,11 @@ def digest_answer(answer, number):
 
 
 def check_page(page):
-    """跳登录页或安全验证页时停止；验证页记冷却。"""
-    if "/signin" in page.url:
+    """跳登录页或安全验证页时停止；验证页记冷却（仅认路径或专用验证页标题，不误伤普通问题标题）。"""
+    if "/signin" in (urlsplit(page.url or "").path or ""):
         raise NotLoggedInError("知乎页面跳到了登录页，会话未登录或已失效；请用户运行 login。")
-    if "unhuman" in page.url or SECURITY_TEXT.search(page.title() or ""):
+    title = (page.title() or "").strip()
+    if _is_unhuman_url(page.url) or CHALLENGE_PAGE_TITLE.search(title):
         SITE.record_challenge()
         raise ChallengeError("知乎弹出安全验证，已冷却 30 分钟；不自动处理验证，不连续重试。")
 
@@ -190,9 +224,15 @@ def open_page(session, url, capture_paths=()):
     try:
         response = page.goto(url, wait_until="domcontentloaded", timeout=SITE.request_timeout)
         page.wait_for_timeout(SITE.home_settle_ms)
+        if response is not None and response.status == 429:
+            SITE.record_rate_limit(response.headers)
+            raise RateLimitError("HTTP 429：已冷却至少 15 分钟，停止本轮请求。")
         check_page(page)
-        if response is not None and response.status == 404:
-            raise NotFoundError("HTTP 404：内容不存在或已删除。")
+        if response is not None:
+            if response.status in (404, 410):
+                raise NotFoundError(f"HTTP {response.status}：内容不存在或已删除。")
+            if response.status == 403:
+                raise ForbiddenError("HTTP 403：访问被拒绝或无权查看。")
         raw = page.evaluate(INITIAL_DATA_JS)
         state = (json.loads(raw) if raw else {}).get("initialState") or {}
         if not state.get("entities"):
@@ -208,6 +248,9 @@ def feed_answers(capture, paths):
     answers, ended = [], False
     for path in paths:
         for response in capture.responses[path]:
+            if getattr(response, "status", None) == 429:
+                SITE.record_rate_limit(getattr(response, "headers", None) or {})
+                raise RateLimitError("HTTP 429：网页回答请求被限流，已冷却至少 15 分钟。")
             try:
                 body = response.json()
             except ValueError:

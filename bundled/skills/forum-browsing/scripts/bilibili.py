@@ -17,11 +17,11 @@ from pathlib import Path
 import re
 import sys
 import time
-from urllib.error import URLError
+from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, urlencode, urlparse
 from urllib.request import HTTPCookieProcessor, ProxyHandler, Request, build_opener
 
-from common import emit, require_writable
+from common import emit, require_writable, resolve_short_url
 from video_common import (ALL_COMMENTS, DEFAULT_COMMENTS, MAX_TARGETS, VideoError, build_topic,
                           comment_post, cookie_file, extract, load_cookies, protect_dir, search_item,
                           ydl_options)
@@ -49,10 +49,15 @@ API_ERRORS = {-412: "blocked", -352: "blocked", -101: "login_required",
 LOGGER = logging.getLogger("forum_browsing")
 
 
+SHORT_HOSTS = {"b23.tv"}
+ALLOWED_REDIRECT_HOSTS = {"b23.tv", ".bilibili.com"}
+
+
 class Client:
     """带本机会话 Cookie 的 HTTP 客户端；网络偶发断连时重试。"""
 
     def __init__(self, proxy):
+        self.proxy = proxy
         self.jar = load_cookies(SITE)
         handlers = [ProxyHandler({"http": proxy, "https": proxy} if proxy else {}), HTTPCookieProcessor(self.jar)]
         self.opener = build_opener(*handlers)
@@ -92,10 +97,29 @@ class Client:
 def parse_target(client, target):
     """从 BV 号、视频链接或 b23.tv 短链得到 (BV 号, 分 P 序号)。"""
     text = target.strip()
-    if "b23.tv" in text:
-        url = text if "://" in text else f"https://{text}"
-        with client.opener.open(Request(url, headers=HEADERS, method="HEAD"), timeout=REQUEST_TIMEOUT) as response:
-            text = response.geturl()
+    candidate = text if "://" in text else f"https://{text}"
+    parsed = urlparse(candidate)
+    host = (parsed.hostname or "").rstrip(".").lower()
+    if host == "b23.tv":
+        if parsed.scheme.lower() not in ("http", "https"):
+            raise VideoError("bad_input", f"拒绝非 http/https 短链：{target}")
+        try:
+            text = resolve_short_url(
+                candidate,
+                SHORT_HOSTS,
+                ALLOWED_REDIRECT_HOSTS,
+                headers=HEADERS,
+                method="HEAD",
+                timeout=REQUEST_TIMEOUT,
+                proxy=getattr(client, "proxy", ""),
+                extra_handlers=(HTTPCookieProcessor(client.jar),),
+            )
+        except ValueError as error:
+            raise VideoError("bad_input", str(error)) from None
+        except HTTPError as error:
+            if error.code == 405:
+                raise VideoError("request_failed", "短链目标拒绝 HEAD 请求（HTTP 405）") from None
+            raise VideoError("request_failed", f"短链展开失败（HTTP {error.code}）") from None
     match = BV_PATTERN.search(text)
     if not match:
         raise VideoError("bad_input", f"认不出 BV 号：{target}")

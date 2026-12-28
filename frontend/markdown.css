@@ -93,7 +93,7 @@ html[data-theme="channel-light"] .markdown-body {
 .markdown-body > .attachment-inline-grid:last-child, .markdown-body li > .attachment-inline-grid:last-child, .markdown-body blockquote > .attachment-inline-grid:last-child, .markdown-body .markdown-cell > .attachment-inline-grid:last-child { margin-bottom: 0; }
 .markdown-body .markdown-cell > .attachment-inline-grid:first-child { margin-top: 0; }
 .markdown-body .markdown-cell .attachment-inline-grid[data-count="1"] { --inline-image-cap: min(100%, 360px); }
-.attachment-image { position: relative; display: block; max-width: 100%; padding: 0; border: 0; border-radius: 8px; overflow: hidden; background: none; cursor: zoom-in; }
+.attachment-image { position: relative; display: block; max-width: 100%; height: calc-size(auto, round(up, size, 1px)); padding: 0; border: 0; border-radius: 8px; overflow: hidden; background: none; cursor: zoom-in; }
 /* --image-width / --image-ratio (web/app.js `attachment_image_style`): the size the site measured, within the limits
    below, so the image holds its place before its bytes arrive; without them it takes its own size once loaded. */
 .attachment-image img { display: block; width: var(--image-width, auto); height: auto; aspect-ratio: var(--image-ratio, auto);

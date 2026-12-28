@@ -21,7 +21,7 @@ from urllib.error import URLError
 from urllib.parse import parse_qs, urlsplit
 from urllib.request import ProxyHandler, Request, build_opener, urlopen
 
-from common import STATE_ROOT, emit, require_writable, resolve_proxy, html_digest, local_time
+from common import STATE_ROOT, emit, require_writable, resolve_proxy, resolve_short_url, html_digest, local_time
 from video_common import clock, transcript_lines
 
 
@@ -189,11 +189,31 @@ def note_url(note_id, token, source="pc_search"):
     return f"https://www.xiaohongshu.com/explore/{note_id}?xsec_token={token}&xsec_source={source}"
 
 
+SHORT_HOSTS = {"xhslink.com"}
+ALLOWED_REDIRECT_HOSTS = {"xhslink.com", ".xiaohongshu.com"}
+
+
 def parse_note_url(url):
-    """从笔记链接取 (笔记 ID, xsec_token)；xhslink 短链先展开。"""
-    if "xhslink.com" in url:
-        with urlopen(Request(url, headers={"User-Agent": "Mozilla/5.0"}), timeout=30) as response:
-            url = response.geturl()
+    """从笔记链接取 (笔记 ID, xsec_token)；xhslink 短链先安全展开。"""
+    text = (url or "").strip()
+    candidate = text if "://" in text else f"https://{text}"
+    parsed = urlsplit(candidate)
+    host = (parsed.hostname or "").rstrip(".").lower()
+    if host == "xhslink.com":
+        if parsed.scheme.lower() not in ("http", "https"):
+            raise ForumError(f"拒绝非 http/https 短链：{url}")
+        try:
+            url = resolve_short_url(
+                candidate,
+                SHORT_HOSTS,
+                ALLOWED_REDIRECT_HOSTS,
+                headers={"User-Agent": "Mozilla/5.0"},
+                method="GET",
+                timeout=30,
+                proxy=resolve_proxy(""),
+            )
+        except ValueError as error:
+            raise ForumError(str(error)) from None
     parts = urlsplit(url)
     note_id = next((parts.path[len(prefix):].strip("/").split("/")[0]
                     for prefix in NOTE_PATH_PREFIXES if parts.path.startswith(prefix)), "")

@@ -1218,21 +1218,28 @@ export function free_task_files(config, member, execution, binding, { session = 
     : expert_prompt_delivery(prompt, profile, adapter, binding, inbox, prompt_record, {
       host_rule_text: rule_text, editable_text: user_text, builtin: service_note || steward_system_prompt(steward_window), platform, role: member.role,
     });
+  const writable_knowledge = knowledge_directory && !readonly_knowledge ? knowledge_directory : '';
+  const inside_knowledge = dir => {
+    if (!writable_knowledge) return false;
+    const [outer, inner] = [writable_knowledge, dir].map(path => process.platform === 'win32' ? resolve(path).toLowerCase() : resolve(path));
+    const rest = relative(outer, inner);
+    return !rest.startsWith('..') && !isAbsolute(rest);
+  };
   return { id, participant: member.name, project_access: profile.project_access, directory: config.directory, member_directory, task_path, draft_directory, scratch_directory, scratch_created,
     scene: service_room ? 'service_room' : protection === 'conservative' ? 'guest' : config.moss_window ? 'group_window' : 'member',
     ...(service_room ? { service_room: true } : {}),
     extra_directories: readable_directories, attachment_directories,
     ...extra_commands, ...(juice_process ? { juice_process: true } : {}), ...(member.role === 'host' ? { skill_hash: host_skill_digest(skills_directory) } : {}),
-    ...(knowledge_directory && !readonly_knowledge ? { knowledge_directory } : {}), ...(goal_field ? { goal: goal_field } : {}),
+    ...(writable_knowledge ? { knowledge_directory: writable_knowledge } : {}), ...(goal_field ? { goal: goal_field } : {}),
     ...(goal_of_room ? { room_goal: goal_of_room } : {}),
     // Every member may read the folder of the room's workflow (templates, tools, a review of the workflow itself), also
     // while its members are away and the host no longer follows it; only the host's task names it.
+    // A member's own writable knowledge skills stay out of skill_directories, since adapters write-deny every entry there.
     skill_directories: service_room ? [...new Set(skills.map(file => join(skills_directory, file.split('/')[0]))),
       ...(workflow && !workflow.error ? [workflow.directory] : [])]
       : steward_window ? [...new Set([...selected_skills.filter(file => basename(file) === 'SKILL.md'), ...catalog.map(skill => skill.path)].map(dirname))]
       : [...new Set([skills_directory, ...(readonly_knowledge ? [knowledge_directory] : []), ...(workflow && !workflow.error ? [workflow.directory] : []),
-        ...promoted_skills.map(dirname),
-        ...skill_catalog.map(item => dirname(item.path))])],
+        ...[...promoted_skills.map(dirname), ...skill_catalog.map(item => dirname(item.path))].filter(dir => !inside_knowledge(dir))])],
     // Registration is opt-in per skill, never inferred from the readable knowledge or bundle tree.
     // Protocol skills stay in task.json. A workflow tree can contain other cards' knowledge.
     skill_root_exclusions,

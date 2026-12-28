@@ -539,7 +539,10 @@ test('a folder card member keeps its knowledge in the workflow; a panel expert i
     participants: { 'Claude-luke': { adapter: 'claude', project_access: 'read' }, Codex: { adapter: 'codex_cli' } } };
   const task = name => free_task_files(run_config, { name, role: 'member' }, { id: name.length, read_until: 0, requests: [{ id: 1, message_id: 9, purpose: 'ask' }] }, {},
     { workflow, room_members: [{ name: 'Claude-luke', status: 'active' }, { name: 'Codex', status: 'active' }] });
-  assert.equal(task('Claude-luke').knowledge_directory, join(directory, 'experts', 'luke', 'skills'));
+  const luke_task = task('Claude-luke');
+  assert.equal(luke_task.knowledge_directory, join(directory, 'experts', 'luke', 'skills'));
+  assert.ok(!luke_task.skill_directories.includes(join(directory, 'experts', 'luke', 'skills', 'cold')),
+    'a member\'s own writable skill folder must not be write-denied via skill_directories');
   const file = JSON.parse(readFileSync(runtime_file(runtime, `free-${'Claude-luke'.length}.task.json`), 'utf8'));
   assert.match(file.instructions, /knowledge_directory[\s\S]*SKILL\.md[\s\S]*references/);
   assert.equal(task('Codex').knowledge_directory, undefined);
