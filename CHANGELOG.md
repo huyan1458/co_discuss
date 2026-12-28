@@ -2,6 +2,11 @@
 
 This changelog records major changes by npm package version. Entries before 0.5.0 cover selected milestones. The Chinese edition is available in `CHANGELOG.zh-CN.md`. The version number at the top left of the website links to the changelog.
 
+## 0.7.28 (2026-12-28 16:06)
+
+- Changed: Refined the Invite dialog and roster picker with card illustrations and “Added” status badges for external experts, hired experts, and external users.
+- Changed: Moved “Branch from here” to the message action bar and shortened the unreported context usage hint.
+
 ## 0.7.27 (2026-12-28 14:46)
 
 - New: MOSS’s sidebar now supports “Remove from list (keep room)” per item and “Clear ‘Work sent out’” without archiving or deleting the underlying rooms.
