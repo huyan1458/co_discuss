@@ -33,6 +33,7 @@ uv run scripts/x.py status
 ## 读取边界
 
 - `topic` 的 `complete` 始终为假：X 会折叠、排序或隐藏回复，分页停止不能证明全部读完。`posts_count` 是 X 报告的回复数加正文，`read_count` 是实际拿到的条数；两者相等也不能推断所有嵌套回复均可见。
+- 当 `topic` 因 `twscrape` 解析或超时失败（`request_failed` / `timeout`，例如 X 改前端导致的 `XClIdParseError`）时，会自动兜底到 **FxTwitter（读单条公开推文正文）+ Monid（读直接回复，需已配置）**，结果带 `fallback: true`、`fallback_from`、`fallback_reason` 和对应的 `source`。限流、冷却、拦截（`rate_limited` / `cooldown` / `blocked`）和未登录不会触发兜底。
 - `n` 是本次返回顺序，`reply_to` 是推文 ID，不是楼号。需要嵌套讨论时，沿回复的 `url` 再读 `topic`，仍遵守每次任务的帖子预算。
 - 正文保留文字与展开后的外链；引用/转帖的链接在 `links` 中。图片和视频只计数，不等于已看过媒体。X Article 只作为标题和预览线索，不声称读过全文。
 - `--raw` 附加 twscrape 解析后的推文模型，`raw_source` 会注明；不是 HTTP 响应，不含 Cookie 或认证头。

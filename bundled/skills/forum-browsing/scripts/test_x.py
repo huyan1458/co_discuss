@@ -152,6 +152,68 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("cooldown", result.stdout)
 
+    async def test_topic_falls_back_to_fxtwitter_and_monid_on_request_failed(self):
+        """twscrape 解析失败时，单条公开推文自动兜底到 FxTwitter 正文 + Monid 评论。"""
+        fx_tweet = {
+            "id": "2137008817116475884",
+            "url": "https://x.com/yuyuchen22/status/2137008817116475884",
+            "text": "兜底正文测试",
+            "created_at": "Sun Dec 27 02:13:00 +0000 2026",
+            "author": {"screen_name": "yuyuchen22"},
+            "likes": 10,
+            "replies": 5,
+            "media": {"photos": [{"url": "https://example.invalid/a.jpg"}], "videos": []},
+            "raw_text": {"facets": []},
+        }
+        monid_posts = [{"n": 1, "reply_to": None, "author": "alice", "time": "2026-12-28T10:00+08:00",
+                        "reactions": 2, "text": "测试评论", "links": [], "images": 0}]
+        args = SimpleNamespace(command="topic", topic_ids=[fx_tweet["url"]], all=False, raw=False, proxy="")
+        with patch.object(client, "read_topic", new=AsyncMock(side_effect=client.ForumError("request_failed: XClIdParseError"))), \
+                patch.object(client, "fetch_fxtwitter", return_value=fx_tweet), \
+                patch.object(client, "fetch_monid_replies", return_value=(monid_posts, "")):
+            result = await client.dispatch(SimpleNamespace(), args)
+        topic = result["topics"][0]
+        self.assertTrue(topic["fallback"])
+        self.assertFalse(topic["complete"])
+        self.assertEqual(topic["source"], "FxTwitter + Monid 兜底")
+        self.assertEqual(topic["read_count"], 2)
+        self.assertEqual(topic["posts"][0]["n"], 1)
+        self.assertEqual(topic["posts"][0]["text"], "兜底正文测试")
+        self.assertEqual(topic["posts"][1]["n"], 2)
+        self.assertEqual(topic["posts"][1]["reply_to"], "2137008817116475884")
+
+    async def test_topic_does_not_fallback_on_rate_limited(self):
+        """遇到限流/冷却/拦截时不得触发 FxTwitter/Monid 兜底。"""
+        args = SimpleNamespace(command="topic", topic_ids=["https://x.com/example/status/123"], all=False, raw=False, proxy="")
+        with patch.object(client, "read_topic", new=AsyncMock(side_effect=client.ForumError("rate_limited: 冷却中"))), \
+                patch.object(client, "fallback_topic", new=AsyncMock()) as fallback_mock:
+            with self.assertRaisesRegex(client.ForumError, "rate_limited"):
+                await client.dispatch(SimpleNamespace(), args)
+            fallback_mock.assert_not_awaited()
+
+    async def test_topic_fallback_keeps_body_when_monid_unavailable(self):
+        """Monid 未配置或失败时，仍保留 FxTwitter 读到的正文。"""
+        fx_tweet = {
+            "id": "123",
+            "url": "https://x.com/example/status/123",
+            "text": "仅正文测试",
+            "created_at": "Sun Dec 27 02:13:00 +0000 2026",
+            "author": {"screen_name": "example"},
+            "likes": 1,
+            "replies": 0,
+            "media": {},
+            "raw_text": {"facets": []},
+        }
+        args = SimpleNamespace(command="topic", topic_ids=[fx_tweet["url"]], all=False, raw=False, proxy="")
+        with patch.object(client, "read_topic", new=AsyncMock(side_effect=client.ForumError("timeout: 超时"))), \
+                patch.object(client, "fetch_fxtwitter", return_value=fx_tweet), \
+                patch.object(client, "fetch_monid_replies", return_value=([], "未配置 Monid")):
+            result = await client.dispatch(SimpleNamespace(), args)
+        topic = result["topics"][0]
+        self.assertTrue(topic["fallback"])
+        self.assertEqual(topic["read_count"], 1)
+        self.assertIn("未配置 Monid", topic["source"])
+
 
 if __name__ == "__main__":
     unittest.main()

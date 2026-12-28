@@ -1181,8 +1181,9 @@ onBeforeUnmount(() => document.removeEventListener("keydown", on_escape, true));
   .roster-dochint { opacity: 1; }
   .roster-plate-order { opacity: 0; }
 }
-.roster-cta { display: inline-flex; align-items: center; gap: 7px; height: 44px; padding: 0 22px; border-radius: 12px; background: var(--ui-text-highlighted); color: var(--ui-bg); font-size: 14.5px; font-weight: 700; white-space: nowrap; transition: transform .12s; }
-.roster-cta:hover:not(:disabled) { transform: translateY(-1px); }
+.roster-cta { display: inline-flex; align-items: center; gap: 7px; height: 44px; padding: 0 22px; border-radius: 12px; background: var(--ui-text-highlighted); color: var(--ui-bg); font-size: 14.5px; font-weight: 700; white-space: nowrap; transition: background-color .15s ease, transform .08s ease; }
+.roster-cta:hover:not(:disabled) { background: color-mix(in srgb, var(--ui-text-highlighted) 86%, var(--ui-bg)); }
+.roster-cta:active:not(:disabled) { background: color-mix(in srgb, var(--ui-text-highlighted) 78%, var(--ui-bg)); transform: scale(.985); }
 .roster-link { display: inline-flex; align-items: center; gap: 6px; height: 44px; padding: 0 16px; border-radius: 12px; color: var(--ui-text-highlighted); font-size: 13.5px; white-space: nowrap; box-shadow: inset 0 0 0 1px var(--line); }
 .roster-link:hover:not(:disabled), .roster-link[aria-pressed="true"] { background: var(--ui-bg-elevated); }
 .roster-link:disabled { opacity: .38; cursor: not-allowed; }

@@ -410,7 +410,7 @@ const detail_title = computed(() => detail.value?.kind === "update" ? t("官方�
 .version-state.is-dirty { background: var(--ui-warning); }
 .version-head-actions { display: flex; gap: 6px; }
 .version-head-actions :deep(button:disabled), .version-part :deep(button:disabled), .version-detail :deep(button:disabled) { opacity: .4; }
-.version-parts { display: grid; align-content: start; overflow: auto; scrollbar-gutter: stable; }
+.version-parts { display: grid; align-content: start; overflow-y: auto; overflow-x: hidden; scrollbar-gutter: stable; padding-inline-end: 8px; scrollbar-width: thin; scrollbar-color: var(--ui-border-accented) transparent; }
 .version-part { border-bottom: 1px solid var(--ui-border-muted); }
 .version-part > summary { display: flex; align-items: center; gap: 6px; padding: 12px 2px; color: var(--ui-text-highlighted); font-size: 14px; font-weight: 600; cursor: pointer; list-style-position: inside; }
 .version-count { margin-inline-start: auto; min-width: 22px; padding: 0 6px; border-radius: 6px; background: color-mix(in srgb, var(--ui-text) 7%, transparent); color: var(--ui-text-muted); font-size: 12px; font-weight: 400; text-align: center; }
@@ -444,7 +444,7 @@ const detail_title = computed(() => detail.value?.kind === "update" ? t("官方�
 .version-entry-copy { display: grid; min-width: 0; }
 .version-entry-copy strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; font-weight: 500; }
 .version-entry-copy small { color: var(--ui-text-muted); font-size: 12px; }
-.version-detail { display: grid; align-content: start; gap: 12px; overflow: auto; scrollbar-gutter: stable; }
+.version-detail { display: grid; align-content: start; gap: 12px; overflow-y: auto; overflow-x: hidden; scrollbar-gutter: stable; padding-inline-end: 8px; scrollbar-width: thin; scrollbar-color: var(--ui-border-accented) transparent; }
 .version-detail-head { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .version-detail-head strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; }
 .docs-merge-intro { margin: 0; color: var(--ui-text-toned); font-size: 13px; }

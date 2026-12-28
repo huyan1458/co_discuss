@@ -16,6 +16,9 @@ from pathlib import Path
 import re
 import sys
 import time
+from types import SimpleNamespace
+import urllib.error
+import urllib.request
 import warnings
 
 if os.name == "nt":
@@ -51,8 +54,11 @@ REPLY_TIMEOUT = 180
 ACCOUNT_WAIT = 5
 ACCOUNT_LABEL = "local"
 STATUS_QUERY = "from:NASA"
-TWEET_PATTERN = re.compile(r"(?:https?://(?:www\.)?(?:x|twitter)\.com/[^/]+/status/)?(\d+)(?:[/?#].*)?")
+TWEET_PATTERN = re.compile(r"(?:https?://(?:www\.)?(?:x|twitter)\.com/([^/]+)/status/)?(\d+)(?:[/?#].*)?")
 USER_FEED_PATTERN = re.compile(r"user/([A-Za-z0-9_]{1,15})")
+FXTWITTER_API = "https://api.fxtwitter.com"
+FXTWITTER_TIMEOUT = 15
+FALLBACK_ERROR_PREFIXES = ("request_failed:", "timeout:")
 LOGGER = logging.getLogger("forum_browsing")
 request_count = 0
 
@@ -256,12 +262,124 @@ async def status(client):
     return result
 
 
-def tweet_id(value):
-    """把推文数字 ID 或 x.com/twitter.com 推文链接转为数字 ID。"""
+def tweet_ref(value):
+    """把推文数字 ID 或 x.com/twitter.com 推文链接转为 (数字 ID, 用户名或 'i')。"""
     match = TWEET_PATTERN.fullmatch(value)
     if not match:
         raise ForumError("invalid_topic: 请传推文数字 ID 或完整的 X 推文链接")
-    return int(match.group(1))
+    return int(match.group(2)), (match.group(1) or "i")
+
+
+def tweet_id(value):
+    """把推文数字 ID 或 x.com/twitter.com 推文链接转为数字 ID。"""
+    return tweet_ref(value)[0]
+
+
+def fetch_fxtwitter(target, proxy, username="i"):
+    """通过公开只读接口 FxTwitter 读取单条公开推文正文。"""
+    url = f"{FXTWITTER_API}/{username}/status/{target}"
+    handlers = [urllib.request.ProxyHandler({"http": proxy, "https": proxy})] if proxy else []
+    opener = urllib.request.build_opener(*handlers)
+    request = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+    with opener.open(request, timeout=FXTWITTER_TIMEOUT) as response:
+        payload = json.loads(response.read().decode("utf-8"))
+    if payload.get("code") != 200 or not isinstance(payload.get("tweet"), dict):
+        raise ForumError(f"fallback_failed: FxTwitter 返回异常状态 {payload.get('code')}")
+    return payload["tweet"]
+
+
+def digest_fxtwitter_post(tweet):
+    """把 FxTwitter 推文对象转为与 digest_post 一致的首楼结构。"""
+    author = (tweet.get("author") or {}).get("screen_name") or ""
+    created = tweet.get("created_at") or ""
+    try:
+        timestamp = local_time(parsedate_to_datetime(created).isoformat()) if created else ""
+    except (TypeError, ValueError, OverflowError):
+        timestamp = created
+    raw_text = tweet.get("raw_text") or {}
+    links = [facet["replacement"] for facet in (raw_text.get("facets") or [])
+             if facet.get("type") == "url" and facet.get("replacement")]
+    quote = tweet.get("quote") or {}
+    if quote.get("url"):
+        links.append(quote["url"])
+    media = tweet.get("media") or {}
+    photos = media.get("photos") or []
+    videos = media.get("videos") or []
+    return {
+        "n": 1,
+        "id": str(tweet.get("id") or ""),
+        "url": tweet.get("url") or f"https://x.com/{author or 'i'}/status/{tweet.get('id') or ''}",
+        "author": author,
+        "time": timestamp,
+        "reactions": tweet.get("likes") or 0,
+        "reply_to": tweet.get("replying_to_status") or None,
+        "text": tweet.get("text") or "",
+        "links": list(dict.fromkeys(links)),
+        "images": len(photos),
+        "videos": len(videos),
+    }
+
+
+def fetch_monid_replies(target, proxy, read_all):
+    """调用同目录 agg_monid 读取 X 推文评论；未配置或失败时返回 (列表, 状态说明)。"""
+    try:
+        import agg_monid
+    except Exception as error:
+        return [], f"Monid 模块加载失败（{type(error).__name__}）"
+    if not agg_monid.configured():
+        return [], "未配置 Monid"
+    try:
+        data = agg_monid.topic(proxy, SimpleNamespace(
+            platform="x", targets=[str(target)], all=read_all, transcript=False))
+    except Exception as error:
+        category = getattr(error, "error_type", type(error).__name__)
+        return [], f"Monid 评论读取失败（{category}）"
+    topics = data.get("topics") or []
+    return (topics[0].get("posts") or []) if topics else [], ""
+
+
+async def fallback_topic(value, args, proxy, primary_error):
+    """当 twscrape 因解析或超时失败时，单条公开推文自动兜底到 FxTwitter + Monid。"""
+    target, username = tweet_ref(value)
+    try:
+        tweet = await asyncio.to_thread(fetch_fxtwitter, target, proxy, username)
+    except Exception as error:
+        raise ForumError(f"{primary_error}；FxTwitter 兜底也失败（{type(error).__name__}）") from None
+    root_post = digest_fxtwitter_post(tweet)
+    raw_replies, monid_note = await asyncio.to_thread(fetch_monid_replies, target, proxy, args.all)
+    replies = []
+    for index, item in enumerate(raw_replies, start=2):
+        reply = dict(item)
+        reply["n"] = index
+        if reply.get("reply_to") is None:
+            reply["reply_to"] = str(target)
+        replies.append(reply)
+    posts = [root_post, *replies]
+    reply_limit = 50 if args.all else 20
+    source = "FxTwitter + Monid 兜底" if not monid_note else f"FxTwitter 兜底（{monid_note}）"
+    coverage = ("twscrape 暂时失败，已自动回退到 FxTwitter（正文）+ Monid（直接回复）；不包含全部嵌套回复"
+                if not monid_note
+                else f"twscrape 暂时失败，已自动回退到 FxTwitter（正文）；未拿到评论（{monid_note}）")
+    reported_replies = tweet.get("replies")
+    return {
+        "id": str(target),
+        "title": excerpt(root_post["text"]),
+        "url": root_post["url"],
+        "source": source,
+        "fallback": True,
+        "fallback_from": SOURCE,
+        "fallback_reason": primary_error,
+        "created": root_post["time"],
+        "tags": [],
+        "posts_count": (reported_replies + 1) if isinstance(reported_replies, int) else len(posts),
+        "read_count": len(posts),
+        "complete": False,
+        "coverage": coverage,
+        "reply_limit": reply_limit,
+        "limit_reached": len(replies) >= reply_limit,
+        "related": [],
+        "posts": posts,
+    }
 
 
 def digest_summary(tweet):
@@ -405,7 +523,16 @@ async def dispatch(client, args):
     if args.command == "search":
         return await search(client, args)
     if args.command == "topic":
-        return {"topics": [await read_topic(client, value, args) for value in args.topic_ids]}
+        proxy = resolve_proxy(args.proxy)
+        topics = []
+        for value in args.topic_ids:
+            try:
+                topics.append(await read_topic(client, value, args))
+            except ForumError as error:
+                if not str(error).startswith(FALLBACK_ERROR_PREFIXES):
+                    raise
+                topics.append(await fallback_topic(value, args, proxy, str(error)))
+        return {"topics": topics}
     return await read_feeds(client, args)
 
 
