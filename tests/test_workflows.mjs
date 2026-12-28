@@ -571,11 +571,16 @@ test('skills a member writes leave the revision alone and survive every ordinary
   // A folder copy saved from the command line with the revision it read keeps the live skills over its stale ones...
   const copy = join(home, 'copy');
   cpSync(directory, copy, { recursive: true });
+  const skill_warning = result => result.warnings?.find(text => text.includes('skills/'));
+  const save_copy = () => check_or_save_workflow(home, { dir: copy, revision: get_workflow(home, NOVEL.id).revision }, true);
+  assert.equal(skill_warning(save_copy()), undefined);
   writeFileSync(join(copy, 'experts', 'luke', 'skills', 'cold', 'references', 'fire.md'), '旧副本\n');
-  check_or_save_workflow(home, { dir: copy, revision: get_workflow(home, NOVEL.id).revision }, true);
+  const warning = skill_warning(save_copy());
+  assert.match(warning, /luke/);
+  assert.doesNotMatch(warning, /kit/);
   assert.equal(readFileSync(fire, 'utf8'), '顾问补的\n');
   // ...while an explicit overwrite, like an import into an empty library, takes the folder's skills as they are.
-  check_or_save_workflow(home, { dir: copy, overwrite: true }, true);
+  assert.equal(skill_warning(check_or_save_workflow(home, { dir: copy, overwrite: true }, true)), undefined);
   assert.equal(readFileSync(fire, 'utf8'), '旧副本\n');
 });
 

@@ -4253,6 +4253,59 @@ test('outside a room a workflow folder is checked without saving, then saved wit
   assert.equal(get_workflow(home, 'serial').agents[0].name, 'Claude-writer');
 });
 
+test('workflow folder imports check room grants, binding, access and the original revision', async t => {
+  const f = await fixture(t), token = randomUUID() + randomUUID();
+  save_launch_settings(f.home, { participants: f.input.participants });
+  const launched = await launch_discussion(f.home, { site: f.site, entry: 'web', participants: f.input.participants, token,
+    room: { title: '工作流副本', mode: 'free', host: 'Codex', members: ['Codex'], submission_id: randomUUID() } }, f.options);
+  const config = load_config(launched.config_path);
+  const access_file = join(f.directory, 'host.access.json');
+  writeFileSync(access_file, JSON.stringify({ site: f.site, room: config.room, member: 'Codex', token: config.members.Codex.token }));
+  const dir = join(f.directory, 'temporary copy', 'serial');
+  mkdirSync(join(dir, 'references'), { recursive: true });
+  mkdirSync(join(dir, 'templates'));
+  writeFileSync(join(dir, 'SKILL.md'), '---\nname: serial\nlabel: 连载\n---\n先写再审。\n');
+  const run = (extra = {}, save = true) => check_or_save_workflow(f.home, { access_file, dir, ...extra }, save);
+  await assert.rejects(run(), /主持人权限/);
+  await assert.rejects(run({}, false), /主持人权限/);
+  await room_workflow(f.home, { site: f.site, room_id: config.room, token, action: 'host', allowed: true });
+  const created = await run();
+  assert.equal(created.scope, 'global');
+  assert.equal(load_config(launched.config_path).workflow, undefined);
+  await assert.rejects(run({ revision: created.revision }), /绑定|bound to this room/);
+  const current = load_config(launched.config_path);
+  current.workflow = { id: 'serial', enabled: true, members: {} };
+  current.participants.Codex.project_access = 'read';
+  writeFileSync(launched.config_path, JSON.stringify(current));
+  const cli = (action, args, env = {}) => spawnSync(process.execPath, [join(ROOT, 'runner/codiscuss.mjs'), 'launch', action, '--dir', dir, ...args],
+    { env: { ...process.env, DISCUSS_SERVICE_HOME: f.home, ...env }, encoding: 'utf8', windowsHide: true, timeout: 15000 });
+  const checked = cli('workflow-check', ['--access-file', access_file]);
+  assert.equal(checked.status, 0, checked.stderr);
+  const revision = JSON.parse(checked.stdout).current_revision;
+  assert.equal(revision, created.revision);
+  assert.equal(check_or_save_workflow(f.home, { dir }).current_revision, revision);
+  writeFileSync(join(dir, 'references', 'rules.md'), '规则');
+  writeFileSync(join(dir, 'templates', 'prompt.md'), '模板');
+  const manifest = join(dir, 'commands.json');
+  writeFileSync(manifest, JSON.stringify({ commands: [{ id: 'version', description: '版本', run: ['node', '-v'], access: 'read' }] }));
+  await assert.rejects(run({ revision }), /登记命令|registered commands/);
+  rmSync(manifest);
+  await assert.rejects(run({ overwrite: true }), /--overwrite/);
+  await assert.rejects(run(), /--revision/);
+  await assert.rejects(run({ scope: 'project', project: f.directory }), /项目目录|project folder/);
+  const saved = cli('workflow-save', ['--revision', revision], { DISCUSS_ACCESS_FILE: access_file });
+  assert.equal(saved.status, 0, saved.stderr);
+  const result = get_workflow(f.home, 'serial');
+  assert.equal(result.resources['references/rules.md'], '规则');
+  assert.equal(result.resources['templates/prompt.md'], '模板');
+  assert.notEqual(result.revision, revision);
+  await assert.rejects(run({ revision }), error => error.code === 'workflow_changed');
+  mkdirSync(join(dir, 'experts'));
+  writeFileSync(join(dir, 'experts', 'writer.md'), '---\nname: Claude-writer\nproject_access: write\n---\n写。\n');
+  await assert.rejects(run({ revision: result.revision }), /read.*Claude-writer/);
+  assert.deepEqual(get_workflow(f.home, 'serial'), result);
+});
+
 test('only the host of a room whose owner allowed it adopts a workflow, inviting its cards at their declared access', async t => {
   const f = await fixture(t), token = randomUUID() + randomUUID();
   save_launch_settings(f.home, { participants: f.input.participants });
@@ -6153,10 +6206,13 @@ test('workflow CLI checks and saves a project category separately from the same 
     return JSON.parse(result.stdout);
   };
   const scope = ['--scope', 'project', '--project', cwd];
-  assert.equal(command('workflow-check', '--dir', dir, ...scope).category, 'business');
+  assert.equal(command('workflow-check', '--dir', dir, ...scope).current_revision, undefined);
   const saved = command('workflow-save', '--dir', dir, ...scope);
   assert.equal(saved.scope, 'project');
   assert.equal(saved.category, 'business');
+  const checked = command('workflow-check', '--dir', dir, ...scope);
+  assert.equal(checked.category, 'business');
+  assert.equal(checked.current_revision, saved.revision);
   writeFileSync(join(dir, 'SKILL.md'), '---\nname: shared\nmetadata:\n  category: office\n---\n项目流程。\n');
   assert.equal(command('workflow-save', '--dir', dir, ...scope, '--revision', saved.revision).category, 'office');
   assert.equal(get_workflow(f.home, 'shared').category, 'writing');
@@ -6191,6 +6247,16 @@ test('same-ID workflows stay distinct when preflighting, creating and enabling i
     workflow: (await import('../runner/workflows.mjs')).load_room_workflow(config), room_members: [{ name: 'Codex', label: 'Codex', status: 'active' }],
   });
   assert.match(readFileSync(first_prompt.task_path, 'utf8'), /项目流程/);
+  await room_workflow(f.home, { site: f.site, room_id: config.room, token, action: 'host', allowed: true });
+  const access_file = join(f.directory, 'access.json');
+  writeFileSync(access_file, JSON.stringify({ site: f.site, room: config.room, member: 'Codex', token: config.members.Codex.token }));
+  const project_copy = get_workflow({ service_home: f.home, project_dir: cwd, project_id }, id);
+  const options = { access_file, dir: project_copy.directory };
+  const preview = await check_or_save_workflow(f.home, options);
+  assert.equal(preview.project_id, project_id);
+  assert.equal(preview.current_revision, project_copy.revision);
+  await assert.rejects(check_or_save_workflow(f.home, { ...options, scope: 'global', revision: get_workflow(f.home, id).revision }, true),
+    /绑定|bound to this room/);
   const owner = { site: f.site, room_id: config.room, token, action: 'enable' };
   const global = await room_workflow(f.home, { ...owner, workflow: { id, scope: 'global', members: {} } });
   assert.deepEqual([global.workflow.scope, global.workflow.label, global.workflow.members], ['global', '全局流程', {}]);

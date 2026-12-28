@@ -105,7 +105,7 @@ export function guest_state_of(result) {
  * @param {object} [options] Its options: reads (`model --list`, `discussion` / `goal` without a start) stay allowed.
  */
 export function guest_withheld(action, options = {}) {
-  if (['access', 'adapter', 'invite', 'back', 'room-post', 'create-room', 'workflow-adopt', 'workflow-promote'].includes(action)) return true;
+  if (['access', 'adapter', 'invite', 'back', 'room-post', 'create-room', 'workflow-check', 'workflow-save', 'workflow-adopt', 'workflow-promote'].includes(action)) return true;
   if (action === 'model') return !options.list;
   if (action === 'configure') return [...HOST_MODEL_FIELDS, 'adapter', 'access'].some(key => options[key] !== undefined);
   if (action === 'checkin') return !options.off;

@@ -244,7 +244,7 @@ async function launch(config, task, home) {
 // in one place. These expectations do not consult adapter declarations or runner defaults.
 const ROOM = [
   'room', 'message', 'turn', 'state', 'goal', 'mode', 'review', 'sequence', 'question', 'execution', 'health', 'schema', 'skill',
-  'launch workflow-adopt', 'launch workflow-promote', 'launch workflow-join', 'launch workflow-leave',
+  'launch workflow-check', 'launch workflow-save', 'launch workflow-adopt', 'launch workflow-promote', 'launch workflow-join', 'launch workflow-leave',
   'launch host-control', 'launch experience-propose', 'launch quota', 'attachment', 'launch image', 'site', 'share-card', 'daemon',
 ];
 const REPO = ['repo'];

@@ -177,11 +177,15 @@ project_access: write
 
 ## 校验与保存
 
-| 你在哪里 | 怎么保存 |
-|---|---|
-| 房间主持人，任务里有 `host_workflows: true` | 房主已允许你自建：把草稿写成一个文件（下方“草稿格式”，只用一段 `1/1`），放在任务的 `draft_directory` 下，运行 `<cli> launch workflow-adopt --draft <文件> --access-file <本次任务的 access_file>`。程序校验、保存、在本房间启用并邀请缺少的卡片成员（离开的请回），返回 `members`（卡片 ID → 成员名），本次执行里就能点名派活。只能更新本房间绑定的工作流；卡片权限最高 write。 |
-| 房间主持人，任务里没有该字段 | 你不能保存。告诉用户：在“成员与设置 → 协作设置”的“主持人权限”里勾选“工作流”后，你就能自己保存并启用；用户打开后再按上一行做。 |
-| 不在房间里，用户直接让你建 | 先在一个临时文件夹里按“格式”写好，运行 `codiscuss launch workflow-check --dir <文件夹>` 校验；用户确认后运行 `codiscuss launch workflow-save --dir <文件夹>` 保存进工作流库。库里已有同 ID 的工作流时，保存会被拒绝，须表明来意：改的是你读过的那一版，就加 `--revision <读取时的修订号>`（库在那之后被改过就拒绝，什么都不写，重新读取后再改）；要整份覆盖，就先告诉用户、得到同意后加 `--overwrite`。修订号是整个文件夹的内容摘要，`codiscuss launch workflows` 的 get 返回的 `revision` 就是它。 |
+房间内只有获房主“工作流”授权的主持人能保存。先查任务的 `host_permissions` 是否含 `workflows`，沿用任务的 CLI 和凭据（已有 `DISCUSS_ACCESS_FILE` 不另传，否则带 `--access-file`）。普通成员把修改交给主持人或房主；主持人缺权限时请房主在“成员与设置 → 协作设置”勾选“工作流”。外部用户保护期间交房主处理。
+
+1. **确定归属**。修改默认沿用本房间绑定的同 ID 工作流所在库；新建默认主项目，没有主项目则全局。需要指定时，每条命令都带相同的 `--scope global` 或 `--scope project --project-id <房间项目ID>`。只能修改本房间绑定的工作流，不能借卡片新增或调高超出主持人上限的权限。
+2. **先取版本，再复制**。修改前用 `codiscuss launch workflow-check --dir "<原目录>"` 记下 `current_revision`，把完整目录复制到任务的 `scratch_directory/<id>/`，保留子工作流、模板和引用文件。修改时没拿到版本先核对归属。新建直接在空副本里写。Windows 路径加双引号。
+3. **在副本自由编辑**。可用任意获准工具改 `SKILL.md`、卡片、画布、`references/`、`templates/` 等。**用 `--revision` 保存时，已有卡片的 `experts/<card>/skills/` 保留库内原件，不随副本覆盖。** 要改技能请让对应成员自行维护，或在网页“专家配置 → 技能”中修改。运行 `codiscuss launch workflow-check --dir "<副本>"`，核对预览和 `ignored`，漏掉的附属文件可能随替换丢失。含登记命令的目录请房主导入。
+4. **保存**。修改用 `codiscuss launch workflow-save --dir "<副本>" --revision <编辑前的修订号>`，新建省略 `--revision`。库内版本变了就重新复制并合并修改，不能拿编辑后的新版本号硬套旧副本。程序在锁内核对并原子替换。保存后检查 `warnings`，确认哪些技能保留了库内原件。房间内禁用 `--overwrite`。保存不会自动启用或邀请成员；需要启用时用 `codiscuss launch workflow-adopt --id <工作流ID>` 指明相同归属。
+5. **房间外**。在临时目录按同样步骤编辑，用户确认后保存。仅在用户明确同意整份覆盖时才用 `--overwrite`。
+
+只改主线、卡片或画布并立即启用时，可在 `draft_directory` 写单段草稿（`1/1`），用 `codiscuss launch workflow-adopt --draft "<文件>"` 保存、启用并邀请缺少的成员。草稿不携带附属文件和子工作流。不能操作文件时按下方格式把草稿交给房主。
 
 房间有主项目时，`workflow-adopt --draft` 默认保存到主项目，无主项目时默认保存到全局。用户明确要求全局时加 `--scope global`，指定可写项目时用 `--scope project --project-id <项目ID>`。要把已有项目工作流移至全局，且主持人有 `workflows` 权限时，用 `codiscuss launch workflow-promote --id <工作流ID> [--project-id <项目ID>]`。命令只在目标没有同 ID 工作流时执行，成功后同步当前房间的绑定。
 
@@ -193,7 +197,7 @@ project_access: write
 
 ### 草稿格式
 
-草稿把整个文件夹写进一段文本，用于 `workflow-adopt`：
+草稿只带主线、卡片和画布，用于 `workflow-adopt`：
 
 ```
 <!-- workflow-part: 1/1 id: novel-serial -->

@@ -37,7 +37,7 @@ test('only an active visit’s conservative or trust mode counts as an external 
 });
 
 test('the host’s withheld controls are refused, reads and the kept controls are not', () => {
-  for (const action of ['access', 'adapter', 'invite', 'back', 'room-post', 'create-room', 'workflow-adopt', 'workflow-promote']) assert.ok(guest_withheld(action), action);
+  for (const action of ['access', 'adapter', 'invite', 'back', 'room-post', 'create-room', 'workflow-check', 'workflow-save', 'workflow-adopt', 'workflow-promote']) assert.ok(guest_withheld(action), action);
   assert.ok(guest_withheld('model', {}) && !guest_withheld('model', { list: true }));
   assert.ok(guest_withheld('checkin', { minutes: '10' }) && !guest_withheld('checkin', { off: true }));
   assert.ok(guest_withheld('discussion', { do: 'start' }) && guest_withheld('goal', { do: 'resume' }) && !guest_withheld('goal', { do: 'end' }) && !guest_withheld('discussion', {}));

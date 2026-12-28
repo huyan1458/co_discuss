@@ -61,7 +61,7 @@ import { run_video_tool } from './adapters/api_videos.mjs';
 import { account_prompt_sections, build_skill_catalog, clear_write_locks, FreeRoomRunner, free_task_files, member_drafts, member_extra_directories, member_runtime, model_label, observer_read_only, prompt_layers, prompt_platform_label, STEWARD_CONTINUATION } from './free_runner.mjs';
 import { BUNDLED_CATALOG } from './bundled_catalog.mjs';
 import { skill_digest } from './discussion_skills.mjs';
-import { transfer_workflow, bound_workflow, room_workflow_store, assert_workflow_enabled, bind_room_workflow, delete_workflow, get_workflow, list_workflows, load_room_workflow, parse_workflow_draft, preview_workflow, rename_workflow, save_workflow, set_workflow_disabled, workflow_cards, workflow_directory, workflow_member_list, WORKFLOW_ID_PATTERN,
+import { transfer_workflow, bound_workflow, room_workflow_store, assert_workflow_enabled, bind_room_workflow, delete_workflow, get_workflow, list_workflows, load_room_workflow, parse_workflow_draft, preview_workflow, rename_workflow, save_workflow, set_workflow_disabled, workflow_cards, workflow_directory, workflow_revision, workflow_member_list, WORKFLOW_ID_PATTERN,
   card_folder, expert_disk_key, CARD_ID_PATTERN, expert_skills, experts_home, load_room_workflow as load_workflow_for_cards, parse_markdown, serialize_markdown, SKILL_FILE,
   SKILL_NAME_PATTERN, SKILLS_DIRECTORY, workflow_part_files, write_workflow_part_file, delete_workflow_part_file } from './workflows.mjs';
 import { assert_shared_home, CONNECTION_FIELDS, configuration_snapshot, phone_link, read_registry, registered_identity, register_room, ROOM_TOKENS_HEADER, service_home, service_pid, start_service } from './discussion_service.mjs';
@@ -281,8 +281,8 @@ const help_text = () => `用法：codiscuss launch settings [--file FILE]
       codiscuss launch expert-export (--preset NAME | --workflow ID --card CARD) --dir DIR
       codiscuss launch expert-import --from PATH [--overwrite-preset] [--replace-knowledge]
       codiscuss launch expert-import --from PATH --workflow ID [--sub SUB]
-      codiscuss launch workflow-check (--dir DIR | --draft FILE) [--scope project --project DIR]
-      codiscuss launch workflow-save (--dir DIR | --draft FILE) [--revision REV | --overwrite] [--scope project --project DIR]
+      codiscuss launch workflow-check (--dir DIR | --draft FILE) [--scope project|global] [--project DIR | --project-id ID] [--access-file FILE]
+      codiscuss launch workflow-save (--dir DIR | --draft FILE) [--revision REV | --overwrite] [--scope project|global] [--project DIR | --project-id ID] [--access-file FILE]
 
 settings 读取本机软件默认配置；指定文件时保存，不启动 AI。
 start ${t('使用启动 JSON 创建或接入房间并启动；--dry-run 只校验和预览。')}
@@ -386,7 +386,8 @@ ${t("host-control 主持人代房主控制房间，须房主已为本房间勾�
         ${t('duty add --text 正文 [--at HH:MM --weekdays 0,1 --deliver channel|window] | duty remove --id ID 仅 MOSS 可新增或移除职责。')}
   ${t("外部用户：guest-disconnect [--guest ID] 立即断开在场或等待入场的外部用户（无需勾选权限，不填 --guest 即当前那位）；外部用户在场期间暂不能改项目权限、模型与接入方式，邀请或请回成员，开启讨论与 Goal，设定时检查，启用或移动工作流，新建房间，向其他房间发言。")}
   ${t("不开放：批准超出上限的轮数、放行工具、改项目目录、撤回回退用户消息、私聊、对主持人自己的其他操作。")}
-workflow-check 按导入规则校验工作流文件夹或单段草稿，返回预览，不保存；workflow-save 校验后保存进工作流库，卡片按声明的项目权限保存；库里已有同 ID 的工作流时须表明来意：--revision 写读取时的修订号（库在那之后被改过就拒绝，什么都不写），或 --overwrite 明确整份覆盖，两样都没有就拒绝。写法见 workflow-creator 技能。
+${t('workflow-check 校验工作流文件夹或单段草稿，已有同 ID 时返回 current_revision。修改前先读这个值，保存时用 --revision 传回。')}
+${t('workflow-save 校验后保存到库，不启用。房间内须由获工作流授权的主持人新建或修改本房间绑定的工作流，不能用 --overwrite。房间外可用 --overwrite 明确整份覆盖。')}
 JSON 指定 site、entry（conversation/web）、room（建房内容，含 submission_id）
 或 room_id（已有房间）、participants（本次软件覆盖配置）。
 conversation 还须 current_session_id，当前会话接手首个主持任务。
@@ -8041,19 +8042,62 @@ function assert_host_workflow_access(workflow, config, host, { original, members
     { limit, cards: excessive.join(', ') }));
 }
 
-/**
- * Check a workflow folder or one-part draft as an import would, and optionally save it. A local AI uses this outside
- * rooms with its user present, so the cards keep the project access they declare.
- */
-export function check_or_save_workflow(home, { dir, draft, revision, overwrite, scope, project }, save = false) {
+/** Resolve a host's destination from the room, never from an arbitrary project path. */
+function host_workflow_target(home, config, id, { scope, project, project_id }) {
+  const binding = config.workflow?.id === id ? config.workflow : null;
+  const roots = library_projects(home, { room_id: config.room });
+  const selected = project_id || project;
+  const default_scope = binding ? binding.scope || 'global' : (roots.some(r => r.primary) ? 'project' : 'global');
+  const target = scope || (selected ? 'project' : default_scope);
+  if (target === 'global' && selected) throw new Error(t('全局工作流不能指定项目'));
+  const root = target === 'project' && roots.find(r =>
+    (!project_id || r.id === project_id) && (!project || relative(r.path, resolve(project)) === '') &&
+    (selected || (binding?.project_id ? r.id === binding.project_id : r.primary)));
+  if (target === 'project' && !root) throw new Error(t('找不到房间项目目录'));
+  if (root?.readonly) throw new Error(t('项目目录只读'));
+  const bound = binding && (binding.scope || 'global') === target && binding.project_id === root?.id;
+  return { store: root ? project_store(home, root) : home, fields: scope_fields(root), bound };
+}
+
+async function host_workflow_import(home, options, save) {
+  const { config, host, protection, guest } = await host_room(home, options.access_file);
+  if (protection) throw new Error(guest_refusal(save ? 'workflow-save' : 'workflow-check', guest));
+  if (!host_allowed(config, 'workflows')) throw new Error(host_refusal('workflows'));
+  if (options.overwrite) throw new Error(t('房间内不能使用 --overwrite，请先用 workflow-check 读取 current_revision，再用 --revision 保存'));
+  return import_workflow(home, options, save, { config, host });
+}
+
+/** Keep local, owner-operated imports synchronous. Room credentials require a live host check first. */
+export function check_or_save_workflow(home, options, save = false) {
+  return options.access_file !== undefined ? host_workflow_import(home, options, save) : import_workflow(home, options, save);
+}
+
+function import_workflow(home, options, save, room) {
+  const { dir, draft, revision, overwrite, scope, project } = options;
   if (scope && !['global', 'project'].includes(scope)) throw new Error('工作流作用域无效');
   if (!dir === !draft) throw new Error('须提供 --dir 工作流文件夹或 --draft 草稿文件之一');
   const source = dir ? { folder: dir } : { parts: [readFileSync(resolve(draft), 'utf8')] };
   const preview = workflows_command(home, { action: 'preview', ...source });
-  if (scope === 'project' && !library_projects(home, { cwd: project }).length) throw new Error('找不到项目目录');
-  if (!save) return preview;
-  return workflows_command(home, { action: 'save', scope, cwd: project, workflow: preview,
-    base_revision: revision, overwrite: overwrite === true });
+  const { id } = preview;
+  if (!room) {
+    const root = scope === 'project' && library_projects(home, { cwd: project })[0];
+    if (scope === 'project' && !root) throw new Error('找不到项目目录');
+    if (save) return workflows_command(home, { action: 'save', scope, cwd: project, workflow: preview,
+      base_revision: revision, overwrite: overwrite === true });
+    const current_revision = workflow_revision(root ? project_store(home, root) : home, id);
+    return current_revision ? { ...preview, current_revision } : preview;
+  }
+  const { store, fields, bound } = host_workflow_target(home, room.config, id, options);
+  const original = get_workflow(store, id, { optional: true });
+  if (original && !bound) throw new Error(t('主持人只能更新本房间绑定的工作流，库中已有「{id}」', { id }));
+  assert_host_workflow_access(preview, room.config, room.host, { original });
+  // A registered command may run any file in the folder. Keep those imports owner-controlled.
+  if (dir && (preview.commands.length || original?.commands.length))
+    throw new Error(t('含登记命令的工作流请由房主导入文件夹'));
+  if (!save) return { ...preview, ...fields, ...(original ? { current_revision: original.revision } : {}) };
+  if (original && !revision) throw new Error(t('修改已有工作流须带上编辑前的 --revision'));
+  if (!original && revision) throw new Error(t('工作流「{id}」已被修改，请重新载入后再保存', { id }));
+  return { ...save_workflow(store, preview, validate_preset, { base_revision: revision }), ...fields };
 }
 
 const WRITING_ACCESS = new Set(['write', 'auto', 'full', 'own']);
@@ -9058,10 +9102,13 @@ export async function launch_main(args = process.argv.slice(2), input_text, retu
     return process.stdout.write(`${JSON.stringify(result)}\n`);
   }
   if (['workflow-check', 'workflow-save'].includes(positionals[0])) {
-    if (values.scope === 'project' && (values.remote || account_space(service_home()).projects_root)) {
+    const access_file = process.env.DISCUSS_ACCESS_FILE ?? values['access-file'];
+    if (access_file === undefined && values.scope === 'project' && (values.remote || account_space(service_home()).projects_root)) {
       values.project = library_projects(service_home(), { project_id: values['project-id'], cwd: values.project }, true)[0]?.path;
     }
-    const result = check_or_save_workflow(service_home(), { dir: values.dir, draft: values.draft, scope: values.scope, project: values.project, revision: values.revision, overwrite: values.overwrite === true }, positionals[0] === 'workflow-save');
+    const result = await check_or_save_workflow(service_home(), { access_file, project_id: values['project-id'],
+      dir: values.dir, draft: values.draft, scope: values.scope, project: values.project, revision: values.revision,
+      overwrite: values.overwrite === true }, positionals[0] === 'workflow-save');
     return process.stdout.write(`${JSON.stringify(result)}\n`);
   }
   const input = input_text === undefined ? (values.file ? JSON.parse(readFileSync(values.file, 'utf8').replace(/^\uFEFF/, '')) : null) : JSON.parse(input_text);

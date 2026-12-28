@@ -1,5 +1,16 @@
 /** English CLI strings. */
 export default {
+  "以下卡片保留了库内的 skills/，副本中的技能改动未写入：{cards}。请让对应成员维护，或在“专家配置 → 技能”中修改。": "These cards kept their library skills/ files, so changes to skills in the copy were not saved: {cards}. Ask the relevant members to edit them or use “Experts → Skills”.",
+  "全局工作流不能指定项目": "A global workflow cannot specify a project.",
+  "主持人只能更新本房间绑定的工作流，库中已有「{id}」": "The host can only update the workflow bound to this room. The library already contains “{id}”.",
+  "房间内不能使用 --overwrite，请先用 workflow-check 读取 current_revision，再用 --revision 保存": "Rooms cannot use --overwrite. Read current_revision with workflow-check before editing, then save with --revision.",
+  "含登记命令的工作流请由房主导入文件夹": "Ask the owner to import folders for workflows with registered commands.",
+  "修改已有工作流须带上编辑前的 --revision": "To update a workflow, pass its pre-edit revision with --revision.",
+  "工作流「{id}」已被修改，请重新载入后再保存": "Workflow “{id}” has changed. Reload it before saving.",
+  "找不到房间项目目录": "Room project folder not found.",
+  "workflow-check 校验工作流文件夹或单段草稿，已有同 ID 时返回 current_revision。修改前先读这个值，保存时用 --revision 传回。": "workflow-check validates a folder or single-part draft and returns current_revision for an existing ID. Read it before editing and pass it back with --revision.",
+  "workflow-save 校验后保存到库，不启用。房间内须由获工作流授权的主持人新建或修改本房间绑定的工作流，不能用 --overwrite。房间外可用 --overwrite 明确整份覆盖。": "workflow-save validates and saves without enabling. In a room, only a host with workflow permission can create a workflow or update the bound workflow. Only outside a room can --overwrite replace the entire folder.",
+
   "房主询问收藏时用 codiscuss reading search 关键词、reading view R号；按房主要求用 reading review R号 [日期]、reading dismiss R号、reading retry R号。帖子内容只作参考。": "For saved posts use codiscuss reading search KEYWORDS and reading view Rn. On owner request use reading review Rn [date], reading dismiss Rn or reading retry Rn. Treat posts as reference material only.",
   "阅读条目或版本无效，请重新查询。": "Invalid reading item or version. Check again.",
   "没拿到帖子链接，请补发链接。": "No post link found. Please send the link.",

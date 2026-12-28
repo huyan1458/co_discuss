@@ -5,6 +5,8 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
+import { t } from './i18n.mjs';
 import { atomic_json } from './files.mjs';
 import { DatabaseSync } from 'node:sqlite';
 import { flow_in_use, normalize_flow } from './workflow_flow.mjs';
@@ -867,9 +869,20 @@ export function transfer_workflow(source, target, id, { move, overwrite, after_p
   }, true);
 }
 
-/** One workflow in full, as the editor shows it. */
-export function get_workflow(home, id) {
+/** Owner imports can repair an invalid workflow. Read its revision without parsing the old content. */
+export function workflow_revision(home, id) {
   return with_workflow_lock(home, () => {
+    const directory = workflow_directory(home, id);
+    if (!existsSync(directory)) return null;
+    assert_no_links(directory);
+    return folder_revision(directory);
+  });
+}
+
+/** One workflow in full, as the editor shows it. */
+export function get_workflow(home, id, { optional = false } = {}) {
+  return with_workflow_lock(home, () => {
+    if (optional && !existsSync(workflow_directory(home, id))) return null;
     return read_saved_workflow(home, id);
   });
 }
@@ -1002,7 +1015,7 @@ export function save_workflow(home, input, validate_card, base = {}) {
   const workflow = validate_workflow(input, validate_card);
   return with_workflow_lock(home, () => {
     check_save_base(workflow_directory(home, workflow.id), workflow.id, base);
-    const backups = [];
+    const backups = [], preserved = [];
     publish_directory(home, workflow.id, (staging, directory) => {
       // Folder cards keep their skills unless the save explicitly replaces them or creates a new entry.
       // A folder card whose skills are replaced or that the save drops is backed up first.
@@ -1023,11 +1036,20 @@ export function save_workflow(home, input, validate_card, base = {}) {
       const kept = card_folders(staging);
       for (const [card, folder] of carry.folders) if (!kept.has(card)) carry.backup(card, folder);
       // Kept sub-workflows were not part of the check: their cards must not clash with the main flow's new ones.
-      try { workflow_cards(read_workflow_folder(staging).workflow); }
+      try {
+        const staged = workflow_cards(read_workflow_folder(staging).workflow);
+        if (!carry.replace) {
+          const actual = new Map(staged.map(agent => [agent.card, agent.knowledge]));
+          for (const { card, knowledge } of workflow_cards(workflow)) {
+            if (knowledge !== undefined && carry.folders.has(card) && !isDeepStrictEqual(knowledge, actual.get(card))) preserved.push(card);
+          }
+        }
+      }
       catch (error) { rmSync(staging, { recursive: true, force: true }); throw error; }
     });
     const saved = read_saved_workflow(home, workflow.id);
     const warnings = workflow_warnings(saved);
+    if (preserved.length) warnings.push(t('以下卡片保留了库内的 skills/，副本中的技能改动未写入：{cards}。请让对应成员维护，或在“专家配置 → 技能”中修改。', { cards: preserved.join(', ') }));
     return { ...saved, ...(warnings.length ? { warnings } : {}), ...(backups.length ? { backups } : {}) };
   }, true);
 }

@@ -6231,7 +6231,7 @@ test('claude allows only codiscuss website subcommands, web search and draft wri
       `Edit(${claude_rule_path(f.task.draft_directory)}/**)`]);
   assert.ok(!args.includes('Read(//d/materials/**)'));
   assert.ok(!args.includes(`Edit(${claude_rule_path(f.directory)}/**)`));
-  assert.ok(!args.some(arg => /(Bash|PowerShell)\(codiscuss (service|launch (?!(workflow-(adopt|promote|join|leave)|host-control|experience-propose|image) )|run|api|setup|install|local)/.test(arg)));
+  assert.ok(!args.some(arg => /(Bash|PowerShell)\(codiscuss (service|launch (?!(workflow-(check|save|adopt|promote|join|leave)|host-control|experience-propose|quota|image) )|run|api|setup|install|local)/.test(arg)));
   // The prompt is the first stream-json message on stdin, which stays open for interjections.
   assert.ok(args.includes('--input-format') && !args.includes(f.task.prompt));
   assert.equal(JSON.parse(f.calls[0].input).message.content[0].text, f.task.prompt);
