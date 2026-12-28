@@ -6147,7 +6147,7 @@ function copy_message(message) { act("copy", `${view.value.room_site}/r/${room.v
             <strong><bdi dir="auto">{{ moss_window_name(room_of(message.relay_sent_room)) || message.relay_sent_title || t('已删除的房间') }}</bdi></strong>
             <UBadge v-if="room_of(message.relay_sent_room)?.system_kind === 'steward_group'" size="xs" color="neutral" variant="soft" class="channel-source" :title="message.relay_sent_speak ? t('群里的 MOSS 可以把回答发到群里') : t('群里的 MOSS 只办事并回报，回答不发到群里')">{{ relay_mode(message.relay_sent_speak) }}</UBadge>
             <span class="channel-relay-report" :data-state="report_tone(delegation_state(message))">{{ report_state_label(delegation_state(message)) }}</span>
-            <UButton v-if="message.relay_sent_title && !view.share" size="xs" variant="link" :label="message.relay_report_message_id ? t('查看结果') : t('打开房间')" @click.stop="open_sent_room(message, message.relay_report_message_id || undefined)" />
+            <UButton v-if="message.relay_sent_title && !view.share" size="xs" variant="link" class="channel-delegation-action" :label="message.relay_report_message_id ? t('查看结果') : t('打开房间')" @click.stop="open_sent_room(message, message.relay_report_message_id || undefined)" />
           </header>
           <p v-if="message.relay_report_summary" class="channel-delegation-summary">{{ message.relay_report_summary }}</p>
           <details class="channel-delegation-request"><summary>{{ t('委派内容') }}</summary><div class="markdown-body" v-html="message.rendered_text"></div></details>

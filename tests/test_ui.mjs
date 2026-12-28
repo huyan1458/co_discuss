@@ -9404,6 +9404,7 @@ test("inline visual iframe pool re-attaches warm frames and evicts hidden ones b
     assert.equal(pool_vue.includes("<Teleport"), false);
     const preview_vue = readFileSync(new URL("../frontend/FilePreview.vue", import.meta.url), "utf8");
     assert.equal(/<Teleport[^>]*>[\s\S]{0,120}project-html-pool/.test(preview_vue), false);
+    assert.ok(preview_vue.indexOf("watch([active_html_spec, preview_visible, in_pane]") > preview_vue.indexOf("const in_pane = computed("));
   } finally {
     globalThis.window = prev_window;
   }

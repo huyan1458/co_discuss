@@ -537,6 +537,7 @@ function pool_frame_loaded(entry) {
     }
   }
   entry.ready = true;
+  if (entry.key === html_pool_active_key.value) sync_html_pool_rect();
   if (entry.relay && entry.el) {
     if (relay_frame_loaded(entry.el, entry.relay_doc) && entry.visual) {
       send_visual_theme(entry.el.contentWindow, inline_visual_theme(entry.el));
@@ -602,66 +603,7 @@ function tick_html_pool_rect() {
   else pool_raf = 0;
 }
 
-watch(pool_showing, (showing) => {
-  if (showing) {
-    nextTick(() => {
-      sync_html_pool_rect();
-      if (!pool_raf && pool_showing.value) pool_raf = window.requestAnimationFrame(tick_html_pool_rect);
-    });
-  } else {
-    if (pool_raf) { window.cancelAnimationFrame(pool_raf); pool_raf = 0; }
-    html_pool_rect.value = null;
-  }
-}, { flush: "post" });
-
-watch([active_html_spec, preview_visible, in_pane], ([spec, visible, split]) => {
-  const prev_key = html_pool_active_key.value;
-  if (spec && visible && split) {
-    // Evict older entries belonging to the same tab if its document or URL changed.
-    for (let index = html_pool.length - 1; index >= 0; index--) {
-      const candidate = html_pool[index];
-      if (candidate.tab_id === spec.tab_id && candidate.key !== spec.key) {
-        const [removed] = html_pool.splice(index, 1);
-        dispose_html_entry(removed);
-      }
-    }
-    let entry = html_pool.find(candidate => candidate.key === spec.key);
-    if (!entry) {
-      entry = reactive({
-        ...spec,
-        ready: spec.relay,
-        last_used: Date.now(),
-        evict_timer: 0,
-        close_tree: null,
-        el: null,
-        width: html_pool_rect.value?.width || 640,
-        height: html_pool_rect.value?.height || 480,
-      });
-      html_pool.push(entry);
-    } else {
-      clear_entry_timer(entry);
-      entry.last_used = Date.now();
-      entry.page_ref = spec.page_ref;
-      if (entry.visual && entry.el) nextTick(() => send_visual_theme(entry.el.contentWindow, inline_visual_theme(entry.el)));
-    }
-    html_pool_active_key.value = entry.key;
-    if (prev_key && prev_key !== entry.key) {
-      const previous = html_pool.find(candidate => candidate.key === prev_key);
-      if (previous) schedule_entry_evict(previous);
-    }
-    trim_hidden_html_pool();
-  } else {
-    if (prev_key) {
-      const previous = html_pool.find(candidate => candidate.key === prev_key);
-      if (previous) {
-        previous.last_used = Date.now();
-        schedule_entry_evict(previous);
-      }
-    }
-    html_pool_active_key.value = "";
-    trim_hidden_html_pool();
-  }
-}, { immediate: true });
+// Pool watchers are registered after `in_pane` is declared to avoid TDZ errors during setup.
 
 /** The HTML frame's load: on the share site the first load is the empty relay page, which is sent the document first. */
 function local_preview_message(event) {
@@ -1572,6 +1514,67 @@ watch([open, () => view.value.room?.id, () => Boolean(props.splitHost)], ([visib
 });
 const docked = computed(() => open.value && can_dock.value && (props.splitHost ? !split_floating.value : dock_chosen.value));
 const in_pane = computed(() => docked.value && Boolean(props.splitHost));
+
+watch(pool_showing, (showing) => {
+  if (showing) {
+    nextTick(() => {
+      sync_html_pool_rect();
+      if (!pool_raf && pool_showing.value) pool_raf = window.requestAnimationFrame(tick_html_pool_rect);
+    });
+  } else {
+    if (pool_raf) { window.cancelAnimationFrame(pool_raf); pool_raf = 0; }
+    html_pool_rect.value = null;
+  }
+}, { flush: "post", immediate: true });
+
+watch([active_html_spec, preview_visible, in_pane], ([spec, visible, split]) => {
+  const prev_key = html_pool_active_key.value;
+  if (spec && visible && split) {
+    // Evict older entries belonging to the same tab if its document or URL changed.
+    for (let index = html_pool.length - 1; index >= 0; index--) {
+      const candidate = html_pool[index];
+      if (candidate.tab_id === spec.tab_id && candidate.key !== spec.key) {
+        const [removed] = html_pool.splice(index, 1);
+        dispose_html_entry(removed);
+      }
+    }
+    let entry = html_pool.find(candidate => candidate.key === spec.key);
+    if (!entry) {
+      entry = reactive({
+        ...spec,
+        ready: spec.relay,
+        last_used: Date.now(),
+        evict_timer: 0,
+        close_tree: null,
+        el: null,
+        width: html_pool_rect.value?.width || 640,
+        height: html_pool_rect.value?.height || 480,
+      });
+      html_pool.push(entry);
+    } else {
+      clear_entry_timer(entry);
+      entry.last_used = Date.now();
+      entry.page_ref = spec.page_ref;
+      if (entry.visual && entry.el) nextTick(() => send_visual_theme(entry.el.contentWindow, inline_visual_theme(entry.el)));
+    }
+    html_pool_active_key.value = entry.key;
+    if (prev_key && prev_key !== entry.key) {
+      const previous = html_pool.find(candidate => candidate.key === prev_key);
+      if (previous) schedule_entry_evict(previous);
+    }
+    trim_hidden_html_pool();
+  } else {
+    if (prev_key) {
+      const previous = html_pool.find(candidate => candidate.key === prev_key);
+      if (previous) {
+        previous.last_used = Date.now();
+        schedule_entry_evict(previous);
+      }
+    }
+    html_pool_active_key.value = "";
+    trim_hidden_html_pool();
+  }
+}, { immediate: true });
 const dock_label = computed(() => docked.value ? t("切换为悬浮窗口") : props.splitHost ? t("收回分屏") : t("切换为右侧分屏"));
 watch([open, () => props.splitHost], () => { split_floating.value = false; });
 let dock_drag = null;
