@@ -27,7 +27,7 @@
     "packages/assets"
   ],
   "dependencies": {
-    "codiscuss-assets": "1.0.1"
+    "codiscuss-assets": "1.0.2"
   },
   "devDependencies": {
     "@earendil-works/pi-coding-agent": "1.5.2",
