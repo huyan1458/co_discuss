@@ -1,0 +1,32 @@
+name: Publish Assets
+
+on:
+  push:
+    tags: ['assets-v*']
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  publish-assets:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          registry-url: 'https://registry.npmjs.org'
+      # Trusted Publishing (OIDC) needs npm >= 11.5.1
+      - run: npm install --global npm@latest
+      - name: Check tag matches packages/assets version
+        run: test "assets-v$(node -p "require('./packages/assets/package.json').version")" = "$GITHUB_REF_NAME"
+      - name: Publish codiscuss-assets
+        run: |
+          name=$(node -p "require('./packages/assets/package.json').name")
+          version=$(node -p "require('./packages/assets/package.json').version")
+          if [ "$(npm view "$name@$version" version 2>/dev/null)" = "$version" ]; then
+            echo "$name@$version already published"
+          else
+            npm publish ./packages/assets
+          fi
