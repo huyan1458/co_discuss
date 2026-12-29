@@ -9,6 +9,7 @@ import {
   load_side_chats,
   parse_side_chat_command,
   quote_to_main_composer,
+  resolve_latest_member_answer,
   resolve_side_chat_parent,
   select_side_chat_tab,
   send_side_chat_message,
@@ -210,4 +211,26 @@ test("load_side_chat_detail deduplicates concurrent reads by side chat id", asyn
   assert.equal(calls, 2);
   release();
   await p3;
+});
+
+test("resolve_latest_member_answer anchors /btw and /side to latest member reply card", () => {
+  const room = {
+    free: {
+      members: [
+        { id: 1, name: "alpha", access: "runner" },
+        { id: 2, name: "beta", access: "runner" },
+      ],
+      executions: [],
+    },
+  };
+  assert.equal(resolve_latest_member_answer(room, [{ id: 10, author: "用户", text: "hi" }]), null);
+  const messages = [
+    { id: 10, author: "用户", text: "hi" },
+    { id: 11, author: "alpha", text: "first reply" },
+    { id: 12, author: "beta", text: "latest reply" },
+    { id: 13, author: "alpha", text: "withdrawn", withdrawn: "reason" },
+  ];
+  const latest = resolve_latest_member_answer(room, messages);
+  assert.equal(latest.member.id, 2);
+  assert.equal(latest.message_id, 12);
 });

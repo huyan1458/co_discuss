@@ -415,7 +415,6 @@
   "文件变化：{value1}": "File changes: {value1}",
   "重发": "Resend",
   "把执行 #{value1} 的原消息填回输入框重发": "Put the original message for run #{value1} back in the input to resend",
-  "私聊：查看这次执行的过程": "Private chat: inspect this run",
   "查看 #{value1} 的执行过程": "Inspect run for #{value1}",
   "撤回": "Withdraw",
   "撤回 #{value1}": "Withdraw #{value1}",

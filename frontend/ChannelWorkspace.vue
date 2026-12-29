@@ -380,7 +380,6 @@ const is_bot_window = computed(() => room.value?.system_kind === "steward_bot");
 const tabs = computed(() => [
   { value: "discussion", label: t("消息"), icon: "i-lucide-messages-square" },
   { value: "private", label: t("私聊"), icon: "i-lucide-message-square", ui: { linkLeadingIcon: "is-private-icon" } },
-  { value: "side_chat", label: t("侧聊"), icon: "i-lucide-message-square-dashed" },
   { value: "scheduler", label: t("调度"), icon: "i-lucide-zap" },
   { value: "timeline", label: t("执行"), icon: "i-lucide-chart-gantt" },
   { value: "overview", label: t("房间"), icon: "i-lucide-sliders-horizontal" },
@@ -494,7 +493,8 @@ const MERGED_TABS = { context: "discussion", history: "discussion", access: "ove
 const free_room = computed(() => !["active", "paused"].includes(room.value?.session?.status));
 watch(() => MERGED_TABS[view.value.tab], (merged) => { if (merged) act("tab", merged); }, { immediate: true });
 // MOSS windows have no 执行 tab, external bot windows disable 私聊 / 调度 / 文件, and other rooms have no 调度 tab (#25354, #27825); a hidden or disabled tab falls back to 消息.
-const tab_selectable = (value) => tabs.value.some((item) => item.value === value && !item.disabled);
+const tab_selectable = (value) => (value === "side_chat" && !share.value)
+  || tabs.value.some((item) => item.value === value && !item.disabled);
 watch(() => Boolean(room.value && !MERGED_TABS[view.value.tab] && !tab_selectable(view.value.tab)), (unavailable) => { if (unavailable) act("tab", "discussion"); }, { immediate: true });
 
 // Desktop split view (user #26772, #26776): the main tab on the left, a second tab on the right. Only where the right rail
@@ -524,7 +524,9 @@ const split_allowed = computed(() => rail_inline.value && !share.value && Boolea
 const split_tab = computed(() => split_allowed.value && split_choice.value !== view.value.tab
   && tab_selectable(split_choice.value) ? split_choice.value : "");
 const main_tabs = computed(() => tabs.value.map(item => item.value === split_tab.value ? { ...item, disabled: true, disabled_reason: t("已在右侧打开") } : item));
-const side_tabs = computed(() => tabs.value.filter(item => item.value === split_tab.value));
+const side_tabs = computed(() => split_tab.value === "side_chat"
+  ? [{ value: "side_chat", label: t("侧聊"), icon: "i-lucide-message-square-dashed" }]
+  : tabs.value.filter(item => item.value === split_tab.value));
 /** The transcript is on screen as the main tab or in the right pane: searching, filtering and locating messages work. */
 const messages_on_screen = computed(() => view.value.tab === "discussion" || split_tab.value === "discussion");
 watch(split_tab, (value) => { if ((view.value.split || "") !== value) act("split", value); }, { immediate: true });
@@ -553,8 +555,18 @@ function open_side_chat_pane(event) {
   if (split_allowed.value && view.value.tab !== "side_chat") open_split("side_chat");
   else act("tab", "side_chat");
 }
-onMounted(() => document.addEventListener("discuss:open-side-chat", open_side_chat_pane));
-onBeforeUnmount(() => document.removeEventListener("discuss:open-side-chat", open_side_chat_pane));
+function close_side_chat_pane() {
+  if (split_tab.value === "side_chat") close_split();
+  else if (view.value.tab === "side_chat") act("tab", "discussion");
+}
+onMounted(() => {
+  document.addEventListener("discuss:open-side-chat", open_side_chat_pane);
+  document.addEventListener("discuss:close-side-chat", close_side_chat_pane);
+});
+onBeforeUnmount(() => {
+  document.removeEventListener("discuss:open-side-chat", open_side_chat_pane);
+  document.removeEventListener("discuss:close-side-chat", close_side_chat_pane);
+});
 function close_split() { split_choice.value = ""; }
 /** The tab trigger under a pointer event inside the tab bar, with its value. */
 function tab_target(event) {

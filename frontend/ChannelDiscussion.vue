@@ -96,7 +96,7 @@ import RoomEmpty from "./RoomEmpty.vue";
 import DemoTopicChips from "./DemoTopicChips.vue";
 import { is_trial_mode } from "./trial-mode.js";
 import { open_private_chat } from "./private-chat.js";
-import { can_create_side_chat, create_side_chat, open_side_chat, parse_side_chat_command, resolve_side_chat_parent, send_side_chat_message, side_room_key } from "./side-chat.js";
+import { create_side_chat, open_side_chat, parse_side_chat_command, resolve_latest_member_answer, send_side_chat_message, side_room_key } from "./side-chat.js";
 import { ENTER_SENDS } from "./enter-sends.js";
 import { speech_switches, take_speech_switches, use_read_aloud } from "./read-aloud.js";
 import { use_broadcast } from "./broadcast.js";
@@ -5355,7 +5355,8 @@ function message_actions(message) {
     // First, since the open menu covers the toolbar button; same condition and flow as that button.
     ...(can_take_back(message) && editing.value.id !== message.id ? [{ label: t('从这里回退'), icon: "i-lucide-history", onSelect: () => { edit_from_menu = true; start_edit(message); } }] : []),
     ...(intervention_note(message) !== undefined ? [{ label: t('补充撤回或改派原因'), icon: "i-lucide-pencil", onSelect: () => open_intervention(message) }] : []),
-    ...(has_private_chat(message) ? [{ label: t('私聊：查看这次执行的过程'), icon: "i-lucide-message-square", onSelect: () => open_private_chat(act, message.author, answer_execution(message)?.id) }] : []),
+    ...(has_private_chat(message) ? [{ label: t('私聊'), icon: "i-lucide-message-square", onSelect: () => open_private_chat(act, message.author, answer_execution(message)?.id) }] : []),
+    ...(has_side_chat(message) ? [{ label: t('侧聊'), icon: "i-lucide-message-square-dashed", onSelect: () => open_message_side_chat(message) }] : []),
     ...(speech_ready.value && !view.value.share && message.kind !== "receipt" && editing.value.id !== message.id ? [reader.state.message_id === message.id
       ? { label: t('停止朗读'), icon: "i-lucide-square", onSelect: () => reader.stop() }
       : { label: t('朗读'), icon: "i-lucide-volume-2", onSelect: () => reader.start(message.id) }] : []),
@@ -5366,6 +5367,34 @@ function message_actions(message) {
 
 /** An answer from an execution opens that execution in the private chat; the key takes the reply slot, and reply moves into the menu. */
 const has_private_chat = (message) => Boolean(view.value.access?.can_manage && answer_execution(message) && editing.value.id !== message.id);
+
+/** Find the live room member record matching one answer card's author. */
+function side_chat_member(message) {
+  if (!message?.author || message.author === "用户") return null;
+  return (room.value?.free?.members || []).find((item) => item && item.status !== "removed" && item.name === message.author) || null;
+}
+
+/** A non-withdrawn member answer card can open a read-only side chat strictly anchored to that member and message. */
+const has_side_chat = (message) => Boolean(
+  view.value.access?.can_manage && !view.value.share && !message?.withdrawn && editing.value.id !== message.id && side_chat_member(message),
+);
+
+/** Create/open a side chat anchored strictly to this card's author and message id. */
+async function open_message_side_chat(message) {
+  const member = side_chat_member(message);
+  if (!member || !room.value?.id) return;
+  const key = side_room_key(view.value);
+  try {
+    const created = await create_side_chat(bridge, room.value.id, {
+      parent_member_id: member.id,
+      mode: "portable",
+      fork_after_message_id: message.id,
+    }, { key, activate: true });
+    open_side_chat(act, { side_chat_id: created?.id ?? null, view: view.value, key });
+  } catch (error) {
+    bridge.notify("error", error.message || t("创建侧聊失败"));
+  }
+}
 
 /** Retract, edit and branch work only on visible free-room history no discussion reaches: a discussion's host reads messages itself.
  * A group window's record is what the group said and is not rewritten here (#15906 §8.2). */
@@ -6024,19 +6053,18 @@ async function send() {
   if (composer_blocked.value || !composer_send_ready.value) return;
   const side_command = parse_side_chat_command(text.value);
   if (side_command && room.value?.id && !view.value.share) {
-    const parent = resolve_side_chat_parent(room.value);
-    const check = can_create_side_chat(room.value, parent, view.value.messages);
-    if (!check.ok) {
-      return bridge.notify("warning", check.reason === "first_turn_running" ? t("首轮回复完成后可用") : t("当前没有可分叉的成员"));
+    const latest = resolve_latest_member_answer(room.value, view.value.messages);
+    if (!latest) {
+      return bridge.notify("warning", t("首轮回复完成后可用"));
     }
     const key = side_room_key(view.value);
     const question = side_command.question;
     text.value = "";
     try {
       const created = await create_side_chat(bridge, room.value.id, {
-        parent_member_id: parent.id,
+        parent_member_id: latest.member.id,
         mode: "portable",
-        fork_after_message_id: check.fork_after_message_id,
+        fork_after_message_id: latest.message_id,
         title: question ? question.slice(0, 20) : "",
       }, { key, activate: true });
       open_side_chat(act, { side_chat_id: created?.id ?? null, view: view.value, key });
@@ -6635,6 +6663,7 @@ function copy_message(message) { act("copy", `${view.value.room_site}/r/${room.v
             <component :is="card.armed ? UTooltip : BareSlot" disable-hoverable-content :ui="KEY_TIP_UI" v-if="message.text && !message.withdrawn" :text="t('复制正文')"><UButton icon="i-lucide-copy" size="xs" color="neutral" variant="ghost" :aria-label="t('复制正文')" @click="act('copy', message.text)" /></component>
             <component :is="card.armed ? UTooltip : BareSlot" disable-hoverable-content :ui="KEY_TIP_UI" v-if="!is_share" :text="t('回复')"><UButton icon="i-lucide-corner-up-left" size="xs" color="neutral" variant="ghost" :aria-label="t('回复 #{value1}', { value1: message.id })" @click="reply_to(message)" /></component>
             <component :is="card.armed ? UTooltip : BareSlot" disable-hoverable-content :ui="KEY_TIP_UI" v-if="card.can_branch && message.author !== '用户'" :text="t('从这里分支')"><UButton icon="i-lucide-git-branch" size="xs" color="neutral" variant="ghost" :aria-label="t('从这里分支')" @click="act('fork_room', message.id)" /></component>
+            <component :is="card.armed ? UTooltip : BareSlot" disable-hoverable-content :ui="KEY_TIP_UI" v-if="has_side_chat(message)" :text="t('侧聊：只与 {name} 从此回答起只读追问', { name: bridge.display_name(message.author) })"><UButton icon="i-lucide-message-square-dashed" size="xs" color="neutral" variant="ghost" :aria-label="t('侧聊')" @click="open_message_side_chat(message)" /></component>
             <component :is="card.armed ? UTooltip : BareSlot" disable-hoverable-content :ui="KEY_TIP_UI" v-if="card.can_take_back && !card.editing" :text="t('从这里回退')"><UButton icon="i-lucide-history" size="xs" color="neutral" variant="ghost" :aria-label="t('从消息 #{value1} 回退', { value1: message.id })" aria-expanded="false" @click="start_edit(message)" /></component>
             <component :is="card.armed ? UTooltip : BareSlot" disable-hoverable-content :ui="KEY_TIP_UI" v-if="card.can_retract && !card.editing" :text="t('撤回')"><UButton icon="i-lucide-undo-2" class="channel-retract-key" size="xs" color="neutral" variant="ghost" :aria-label="t('撤回 #{value1}', { value1: message.id })" @click="retract(message.id)" :loading="card.retracting" /></component>
             <UDropdownMenu v-if="card.armed" :open="card.menu_open" :items="card.actions" :content="{ align: 'start', sideOffset: 5, onCloseAutoFocus: menu_close_focus }" :ui="{ content: 'channel-menu' }" @update:open="(open) => menu_open_id = open ? message.id : 0"><UButton icon="i-lucide-ellipsis" size="xs" color="neutral" variant="ghost" :aria-label="t('消息 #{value1} 的更多操作', { value1: message.id })" /></UDropdownMenu>

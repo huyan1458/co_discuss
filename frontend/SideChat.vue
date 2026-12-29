@@ -134,19 +134,19 @@ function schedule_poll() {
 }
 
 async function handle_new_chat() {
-  if (creating.value || !room_id.value) return;
-  const parent = resolve_side_chat_parent(room.value);
-  const check = can_create_side_chat(room.value, parent, view.value.messages);
-  if (!check.ok) {
-    bridge.notify("warning", check.reason === "first_turn_running" ? t("首轮回复完成后可用") : t("当前没有可分叉的成员"));
+  if (creating.value || !room_id.value || !active_chat.value) return;
+  const parent = parent_member.value;
+  if (!parent) {
+    bridge.notify("warning", t("当前没有可分叉的成员"));
     return;
   }
+  const fork_id = active_chat.value.fork_after_message_id ?? null;
   creating.value = true;
   try {
     const created = await create_side_chat(bridge, room_id.value, {
       parent_member_id: parent.id,
       mode: "portable",
-      fork_after_message_id: check.fork_after_message_id,
+      fork_after_message_id: fork_id,
     }, { key: room_key.value, activate: true });
     if (created?.id != null) {
       nextTick(() => composer_el.value?.focus());
@@ -166,6 +166,9 @@ function handle_select_tab(id) {
 async function handle_close_tab(id) {
   try {
     await close_side_chat(bridge, room_id.value, id, { key: room_key.value, delete_unused: true });
+    if (!session.value.open_ids.length) {
+      document.dispatchEvent(new CustomEvent("discuss:close-side-chat"));
+    }
   } catch (error) {
     bridge.notify("error", error.message || t("关闭侧聊失败"));
   }
@@ -298,14 +301,15 @@ onBeforeUnmount(() => {
         />
       </UDropdownMenu>
       <UButton
+        v-if="active_chat && parent_label"
         icon="i-lucide-plus"
         size="xs"
         variant="ghost"
         color="neutral"
         class="side-chat-new"
         :loading="creating"
-        :aria-label="t('新建侧聊')"
-        :title="t('新建侧聊')"
+        :aria-label="t('在 {name} 下新建侧聊分支', { name: parent_label })"
+        :title="t('在 {name} 下新建侧聊分支', { name: parent_label })"
         @click="handle_new_chat"
       />
     </header>
@@ -326,17 +330,8 @@ onBeforeUnmount(() => {
     <div ref="scroller" class="side-chat-messages">
       <div v-if="!active_chat" class="side-chat-empty">
         <UIcon name="i-lucide-message-square-dashed" />
-        <p>{{ t("打开一个侧聊，可在不影响主任务的情况下连续追问。") }}</p>
-        <p class="side-chat-empty-hint">{{ t("主输入框支持 /btw 或 /side 直接发起侧聊。") }}</p>
-        <UButton
-          icon="i-lucide-plus"
-          :label="t('新建侧聊')"
-          size="sm"
-          color="neutral"
-          variant="soft"
-          :loading="creating"
-          @click="handle_new_chat"
-        />
+        <p>{{ t("在任意专家的回答卡片上点「侧聊」，仅与该专家从此回答起进行只读多轮追问。") }}</p>
+        <p class="side-chat-empty-hint">{{ t("主输入框支持 /btw 或 /side 默认锚定最近一条成员回答。") }}</p>
       </div>
 
       <div v-else-if="!active_messages.length" class="side-chat-empty">

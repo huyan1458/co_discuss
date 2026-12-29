@@ -132,6 +132,30 @@ export function can_create_side_chat(room, parent_member, messages = []) {
   return { ok: true, fork_after_message_id: null, reason: "" };
 }
 
+/**
+ * Resolve the latest non-withdrawn member answer card for `/btw` and `/side` quick commands.
+ * Returns `{ member, message_id }` when found, otherwise `null`.
+ */
+export function resolve_latest_member_answer(room, messages = []) {
+  const members = (room?.free?.members || []).filter((item) => item && item.status !== "removed");
+  if (!members.length) return null;
+  const by_name = new Map(members.map((item) => [item.name, item]));
+  const list = Array.isArray(messages) ? messages : [];
+  for (let i = list.length - 1; i >= 0; i -= 1) {
+    const msg = list[i];
+    if (!msg || msg.withdrawn || !msg.author || msg.author === "用户" || msg.kind === "receipt") continue;
+    const member = by_name.get(msg.author);
+    if (member && msg.id) return { member, message_id: msg.id };
+  }
+  const completed = (room?.free?.executions || [])
+    .filter((item) => item && item.status === "completed" && item.answer_id && by_name.has(item.member))
+    .sort((a, b) => b.answer_id - a.answer_id);
+  if (completed.length) {
+    return { member: by_name.get(completed[0].member), message_id: completed[0].answer_id };
+  }
+  return null;
+}
+
 /** Build the compact one-line mode/base status label shown at the top of a side chat pane. */
 export function side_chat_status_label(chat, t) {
   if (!chat) return "";
