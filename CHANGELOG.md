@@ -2,6 +2,11 @@
 
 This changelog records major changes by npm package version. Entries before 0.5.0 cover selected milestones. The Chinese edition is available in `CHANGELOG.zh-CN.md`. The version number at the top left of the website links to the changelog.
 
+## 0.7.41 (2026-12-30 00:30)
+
+- New: Question cards now support skipping the entire card (“Skip and stop relay” when holding a relay), and fold the accompanying explanation inside the card.
+- Changed: Host timed check-ins now allow intervals down to 1 minute and support one-shot delayed checks (5–7200 seconds, optionally cancelled on new messages).
+
 ## 0.7.40 (2026-12-29 23:20)
 
 - Fixed: The “Tone” input in speech settings is no longer clipped when switching tabs, providers, or window widths.
