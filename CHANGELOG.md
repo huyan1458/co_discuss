@@ -2,6 +2,10 @@
 
 This changelog records major changes by npm package version. Entries before 0.5.0 cover selected milestones. The Chinese edition is available in `CHANGELOG.zh-CN.md`. The version number at the top left of the website links to the changelog.
 
+## 0.7.34 (2026-12-29 12:34)
+
+- Changed: Added direct “Side chat” entry on member reply cards, and /btw or /side in the main composer now anchors to the latest member reply by default.
+
 ## 0.7.33 (2026-12-29 11:54)
 
 - New: Added “Side chat” (via /btw or /side in the main composer) for read-only multi-turn follow-ups anchored to a member’s last completed turn, with “Quote to main chat”.
