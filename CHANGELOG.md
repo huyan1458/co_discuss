@@ -2,6 +2,11 @@
 
 This changelog records major changes by npm package version. Entries before 0.5.0 cover selected milestones. The Chinese edition is available in `CHANGELOG.zh-CN.md`. The version number at the top left of the website links to the changelog.
 
+## 0.7.42 (2026-12-30 01:12)
+
+- Changed: On phones, message card actions are grouped into the “…” menu with short text labels.
+- Fixed: Account settings now prefill the current account name instead of leaving Display Name blank.
+
 ## 0.7.41 (2026-12-30 00:30)
 
 - New: Question cards now support skipping the entire card (“Skip and stop relay” when holding a relay), and fold the accompanying explanation inside the card.
