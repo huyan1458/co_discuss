@@ -2,6 +2,11 @@
 
 This changelog records major changes by npm package version. Entries before 0.5.0 cover selected milestones. The Chinese edition is available in `CHANGELOG.zh-CN.md`. The version number at the top left of the website links to the changelog.
 
+## 0.7.40 (2026-12-29 23:20)
+
+- Fixed: The “Tone” input in speech settings is no longer clipped when switching tabs, providers, or window widths.
+- Changed: Reduced unnecessary full-page redraws when switching rooms, tabs, or refreshing in the background.
+
 ## 0.7.39 (2026-12-29 21:51)
 
 - Fixed: The sidebar “Workflows” alert dot no longer flickers or reappears when switching rooms, and dismissed items are remembered individually.
