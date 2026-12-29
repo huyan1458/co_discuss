@@ -1762,6 +1762,111 @@ test('native inline media hints without switching or aborting before metadata', 
   assert.equal(button.disabled, false);
 });
 
+test('failed media reports error code, adds one retry button for small cards, and retries freshly', () => {
+  const source = readFileSync(join(ROOT, 'web', 'app.js'), 'utf8');
+  const script = source.slice(source.indexOf('function mark_failed_media('), source.indexOf('function load_requested_attachment_media('));
+  const format = (text, params = {}) => text.replace(/\{(\w+)\}/g, (_m, key) => params[key]);
+  const make_el = (tag) => {
+    const el = {
+      tagName: tag.toUpperCase(),
+      dataset: {},
+      children: [],
+      textContent: '',
+      className: '',
+      hidden: false,
+      disabled: false,
+      replaceChildren(...nodes) { this.children = nodes; },
+      append(...nodes) { this.children.push(...nodes); },
+      querySelector(sel) {
+        if (sel === '.attachment-media-failed-text') return this.children.find(c => c.className === 'attachment-media-failed-text') || null;
+        if (sel === '[data-attachment-retry]') return this.children.find(c => c.dataset?.attachmentRetry) || null;
+        if (sel === '[data-cloud-load]') return this.children.find(c => c.dataset?.cloudLoad) || null;
+        return null;
+      },
+    };
+    return el;
+  };
+  const label = make_el('span');
+  const link = { dataset: { attachmentRoom: 'r1', attachmentId: 'a1', fileName: 'clip.mp4', fileSize: '1024', storage: '' } };
+  const retried = [], loads = [];
+  const relay_files = new Map([['/api/rooms/r1/attachments/a1/content', 'blob:stale']]);
+  relay_files.own = new Set();
+  const box = {
+    dataset: {},
+    querySelector(sel) {
+      if (sel === '.attachment-media-failed') return label;
+      if (sel === '[data-attachment-load]:not([data-cloud-load])') return null;
+      if (sel === '[data-attachment-retry]') return label.querySelector(sel);
+      if (sel === '[data-cloud-load]') return label.querySelector(sel);
+      if (sel === '.attachment-media-bar a[data-attachment-id]') return link;
+      if (sel === 'audio, video') return media;
+      return null;
+    },
+  };
+  const media = {
+    tagName: 'VIDEO',
+    readyState: 0,
+    error: { code: 3 },
+    dataset: { relaySrc: '/api/rooms/r1/attachments/a1/content', relayFailed: '1' },
+    closest: sel => sel === '.attachment-media' ? box : null,
+    removeAttribute(name) { this[name] = null; },
+    load() { loads.push(true); },
+  };
+  const ctx = runInNewContext(script + '({ mark_failed_media, retry_failed_attachment_media })', {
+    HTMLMediaElement: { HAVE_METADATA: 1 },
+    document: { createElement: make_el },
+    t: format,
+    can_cloud_load_attachment: () => true,
+    attachment_link_file: el => ({ room_id: el.dataset.attachmentRoom, id: el.dataset.attachmentId, file_name: el.dataset.fileName, size: Number(el.dataset.fileSize) }),
+    relay_files,
+    release_relay_media: () => {},
+    load_relay_media: (target, options) => retried.push([target, options]),
+  });
+
+  // Error code 1 (aborted) is ignored.
+  media.error = { code: 1 };
+  ctx.mark_failed_media({ target: media });
+  assert.equal(box.dataset.failed, undefined);
+
+  // Error code 3 shows decode message with code, Retry button, then cloud button.
+  media.error = { code: 3 };
+  ctx.mark_failed_media({ target: media });
+  assert.equal(box.dataset.failed, '1');
+  assert.equal(label.children[0].textContent, '媒体解码失败，请重试或下载。（错误码 3）');
+  assert.equal(label.children[1].dataset.attachmentRetry, '1');
+  assert.equal(label.children[2].dataset.cloudLoad, '1');
+
+  // Error code 4 before and after metadata updates text in place without duplicating buttons.
+  media.error = { code: 4 };
+  media.readyState = 0;
+  ctx.mark_failed_media({ target: media });
+  assert.equal(label.children[0].textContent, '媒体加载失败或格式不支持，请重试或下载。（错误码 4）');
+  assert.equal(label.children.length, 3);
+  media.readyState = 2;
+  ctx.mark_failed_media({ target: media });
+  assert.equal(label.children[0].textContent, '浏览器无法播放这个文件的格式，请点下面的文件名下载后用本机软件打开。（错误码 4）');
+  assert.equal(label.children.length, 3);
+
+  // Clicking Retry clears failure flags, drops stale cached URL, and reloads with fresh: true.
+  const retry_btn = { dataset: { attachmentRetry: '1' }, closest: sel => sel === '[data-attachment-retry]' ? retry_btn : sel === '.attachment-media' ? box : null };
+  ctx.retry_failed_attachment_media({ target: retry_btn, preventDefault() {} });
+  assert.equal(box.dataset.failed, undefined);
+  assert.equal(media.dataset.relayFailed, undefined);
+  assert.equal(relay_files.has('/api/rooms/r1/attachments/a1/content'), false);
+  assert.equal(media.src, null);
+  assert.equal(retried.length, 1);
+  assert.equal(retried[0][0], media);
+  assert.equal(retried[0][1].fresh, true);
+  assert.equal(loads.length, 0);
+
+  // Own local blob falls back to media.load() instead of discarding the sender's file.
+  relay_files.set('/api/rooms/r1/attachments/a1/content', 'blob:own');
+  relay_files.own.add('/api/rooms/r1/attachments/a1/content');
+  ctx.retry_failed_attachment_media({ target: retry_btn, preventDefault() {} });
+  assert.equal(relay_files.get('/api/rooms/r1/attachments/a1/content'), 'blob:own');
+  assert.equal(loads.length, 1);
+});
+
 test('slow downloads switch once after silence, with a bounded hosted path', async () => {
   const source = readFileSync(join(ROOT, 'web', 'app.js'), 'utf8');
   const script = source.slice(source.indexOf('const CLOUD_LOAD_HINT_MS'), source.indexOf('function download_relay_file('));
@@ -2065,7 +2170,7 @@ function paired_image_card_fixture({ use_observer = true } = {}) {
   const path = '/api/rooms/room/attachments/animation/content';
   const signed = 'https://storage.example/card.gif?signature=short-lived';
   const { clock, timers, advance } = attachment_test_clock();
-  const cards = [], reads = [], stored = [], cloud = [], watched = [], unwatched = [];
+  const cards = [], reads = [], stored = [], cloud = [], watched = [], unwatched = [], media_reports = [];
   let intersect;
   const relay_files = new Map(), relay_file_queue = [], relay_cache_checks = new Map();
   const card = (source_path = path, tagName = 'IMG') => {
@@ -2079,6 +2184,7 @@ function paired_image_card_fixture({ use_observer = true } = {}) {
       getAttribute(name) { return this[name] ?? null; },
       removeAttribute(name) { delete this[name]; },
       addEventListener: (name, callback) => events.set(name, callback),
+      removeEventListener: name => events.delete(name),
       fire: name => events.get(name)?.(),
     };
     cards.push(media);
@@ -2108,6 +2214,8 @@ function paired_image_card_fixture({ use_observer = true } = {}) {
         unobserve(box) { unwatched.push(box); }
       } : undefined,
       RELAY_MEDIA_MARGIN: '0px', RELAY_MEDIA_TIMEOUT_MS: 90_000, room_site: () => 'https://paired.example',
+      report_media_open: (file_info, timing) => media_reports.push({ file: file_info, timing }),
+      HTMLMediaElement: { HAVE_METADATA: 1 },
       cloud_copied: new Set(), Image: class { decode() { return Promise.resolve(); } },
       RELAY_FILE_CONCURRENCY: 1, RELAY_THUMBNAIL_CONCURRENCY: 1, RELAY_URGENT_PARTS: 3, RELAY_EXPECTED_PART_BYTES: 700 * 1024, relay_box_distance: () => 0,
       relay_files, relay_file_queue, relay_cache_checks, relay_file_reads: new Map(), relay_file_running: { original: 0, thumbnail: 0 },
@@ -2130,7 +2238,7 @@ function paired_image_card_fixture({ use_observer = true } = {}) {
     return pending;
   };
   const visibility = (media, isIntersecting) => intersect([{ target: media.closest('.attachment-image, .attachment-media'), isIntersecting }]);
-  return { app, file, path, signed, card, reads, stored, cloud, timers, watched, unwatched, visibility,
+  return { app, file, path, signed, card, reads, stored, cloud, timers, watched, unwatched, visibility, media_reports,
     relay_files, relay_file_queue, relay_cache_checks, CLOUD_SWITCH: app.CLOUD_SWITCH, start, settle, fire_switch, advance };
 }
 
@@ -2157,6 +2265,54 @@ test('a stalled paired image card shares the cloud switch without caching a clou
   assert.equal(f.timers.size, 0);
   assert.equal(f.relay_files.has(f.path), false);
   assert.equal(f.stored.length, 0);
+});
+
+test('a paired video whose cloud link fails before metadata falls back once to relay and reports media_open', async () => {
+  const f = paired_image_card_fixture();
+  const video = f.card(f.path, 'VIDEO');
+  video.readyState = 0;
+  video.error = { code: 4 };
+  await f.start(video);
+  assert.equal(f.reads.length, 1);
+  const switching = f.fire_switch();
+  await f.settle();
+  f.cloud[0].resolve({ status: 'completed', cloud_file: { id: 'cloud' } });
+  await f.settle();
+  f.cloud[1].resolve({ url: f.signed });
+  await switching;
+  await f.settle();
+  assert.equal(video.src, f.signed);
+  assert.equal(video.dataset.cloudFallbackPending, '1');
+
+  // Simulate cloud URL failing before HAVE_METADATA: mark_failed_media must not flash error; load_relay_media falls back once.
+  const source = readFileSync(join(ROOT, 'web', 'app.js'), 'utf8');
+  const mark_failed_media = runInNewContext(
+    source.slice(source.indexOf('function mark_failed_media('), source.indexOf('function show_attachment_media_error(')) + 'mark_failed_media',
+    { HTMLMediaElement: { HAVE_METADATA: 1 }, t: String, show_attachment_media_error: () => assert.fail('must not show error before relay fallback') },
+  );
+  mark_failed_media({ target: video });
+  video.fire('error');
+  await f.settle();
+
+  assert.equal(video.dataset.cloudFallbackPending, undefined);
+  assert.equal(f.media_reports.length, 1);
+  assert.equal(f.media_reports[0].timing.route, 'cloud');
+  assert.equal(f.media_reports[0].timing.result, 'failed');
+  assert.equal(f.media_reports[0].timing.error_code, 4);
+  assert.equal(f.media_reports[0].timing.auto, true);
+  assert.equal(f.reads.length, 2, 'must retry via direct relay once');
+  f.reads[1].resolve('video-bytes');
+  await f.settle();
+  assert.equal(video.src, 'blob:video-bytes');
+  // A second failure on the fallback route must NOT fall back again, and reports cloud-media-fallback.
+  video.error = { code: 3 };
+  video.fire('error');
+  await f.settle();
+  assert.equal(f.reads.length, 2);
+  assert.equal(f.media_reports.length, 2);
+  assert.equal(f.media_reports[1].timing.route, 'cloud-media-fallback');
+  assert.equal(f.media_reports[1].timing.error_code, 3);
+  assert.equal(f.media_reports[1].timing.auto, true);
 });
 
 test('opening a paired image cancels the card relay immediately and backfills only the completed foreground read', async () => {

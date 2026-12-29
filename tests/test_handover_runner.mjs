@@ -275,3 +275,138 @@ test('handover scan prefers the room view handover record without another reques
   assert.deepEqual(info, { id: '5', message_id: 7, cutoff: 6, stale: true,
     new_member_names: ['New'], stopped_execution_ids: [50] });
 });
+
+test('handover scan reads doc mode attachment and retained roster from the room view', async () => {
+  const info = await FreeRoomRunner.prototype.scan_handover.call({ config: {} }, {
+    free: { handover: { id: 12, message_id: 8, cutoff_id: 7, stale: false, mode: 'doc',
+      attachment_id: 'a2', attachment_message_id: 12, file_name: 'HANDOFF.md',
+      host: 'Host', members: ['Host', 'Old'], member_map: { Host: 1, Old: 2 },
+      away_ids: [3], removed_ids: [4], host_analyzing: true, stopped_execution_ids: [] } },
+  });
+  assert.equal(info.mode, 'doc');
+  assert.equal(info.attachment_id, 'a2');
+  assert.equal(info.attachment_message_id, 12);
+  assert.equal(info.file_name, 'HANDOFF.md');
+  assert.equal(info.host, 'Host');
+  assert.deepEqual(info.members, ['Host', 'Old']);
+  assert.deepEqual(info.away_ids, [3]);
+  assert.deepEqual(info.removed_ids, [4]);
+  assert.equal(info.host_analyzing, true);
+});
+
+test('a doc handover injects HANDOFF.md only for newly invited members once', async t => {
+  const directory = temp_dir(t, 'handover-doc-', false);
+  const project = join(directory, 'project');
+  mkdirSync(project);
+  const cards = {
+    7: { id: 7, kind: 'handover', author: '系统', source: 'system', withdrawn: '', text: 'HANDOFF CARD TEXT',
+      handover: { mode: 'doc', cutoff_id: 6, host: 'Host', members: ['Host', 'Old'], removed_ids: [3], away_ids: [4],
+        owner_note: 'keep focus', attachment_id: 'a1', attachment_message_id: 12, file_name: 'HANDOFF.md', host_analyzing: true },
+      attachments: [{ id: 'a1', file_name: 'HANDOFF.md', content_type: 'text/markdown; charset=utf-8', size: 128 }] },
+  };
+  const mock = await mock_server(t, call => {
+    const match = /^\/api\/rooms\/r1\/messages\/(\d+)$/.exec(call.path);
+    if (match && cards[match[1]]) return [200, cards[match[1]]];
+    return [404, { error: 'not found' }];
+  });
+  const config = { site: mock.site, room: 'r1', token: 'a'.repeat(64), directory, project: resolve('.'), cwd: project,
+    api_home: directory,
+    participants: { Host: { adapter: 'claude', project_access: 'write', cwd: project },
+      Old: { adapter: 'claude', project_access: 'write', cwd: project },
+      New: { adapter: 'claude', project_access: 'write', cwd: project } },
+    members: { Host: { token: 'b'.repeat(64) }, Old: { token: 'c'.repeat(64) }, New: { token: 'd'.repeat(64) } } };
+  const store = new DiscussionStore(directory);
+  t.after(() => { store.close(); rmSync(directory, { recursive: true, force: true }); });
+  const runner = new FreeRoomRunner(config, store, async () => ({ status: 'accepted', session_id: 'fresh' }));
+  runner.handover_info = { id: '11', message_id: 7, cutoff: 6, stale: false, mode: 'doc',
+    attachment_id: 'a1', file_name: 'HANDOFF.md' };
+  const doc = await runner.handover_for_execution({ id: 9, name: 'New', label: '新专家', role: 'member' }, {}, {});
+  assert.deepEqual(doc, { mode: 'doc', id: '11', message_id: 7, cutoff: 6, attachment_id: 'a1', file_name: 'HANDOFF.md',
+    attachment_message_id: 12, owner_note: 'keep focus', host_analyzing: true });
+  assert.equal(await runner.handover_for_execution({ id: 1, name: 'Host', role: 'host' }, {}, {}), null, 'host does not get it');
+  assert.equal(await runner.handover_for_execution({ id: 2, name: 'Old', role: 'member' }, {}, {}), null, 'retained expert does not get it');
+  assert.equal(await runner.handover_for_execution({ id: 3, name: 'Removed', role: 'member' }, {}, {}), null, 'member moved out does not get it');
+  runner.remember_handover_delivered('New', 7);
+  assert.ok(store.db.prepare('SELECT 1 FROM metadata WHERE key=?').get('handover-delivered:New:7'));
+  const before = mock.calls.filter(call => call.path === '/api/rooms/r1/messages/7').length;
+  assert.equal(await runner.handover_for_execution({ id: 9, name: 'New', label: '新专家', role: 'member' }, {}, {}), null);
+  assert.equal(mock.calls.filter(call => call.path === '/api/rooms/r1/messages/7').length, before, 'marker prevents a second injection');
+
+  const task = free_task_files(config, { name: 'New', role: 'member' }, { id: 1, read_until: 0, requests: [{ id: 1, message_id: 9, purpose: 'ask' }] }, {},
+    { handover: doc });
+  const written = JSON.parse(readFileSync(task.task_path, 'utf8'));
+  assert.deepEqual(written.handover, { id: '11', message_id: 7, cutoff: 6, mode: 'doc', attachment_id: 'a1',
+    file_name: 'HANDOFF.md', attachment_message_id: 12 });
+  assert.match(task.prompt, /#7/);
+  assert.match(task.prompt, /HANDOFF\.md/);
+  assert.match(task.prompt, /attachment download r1 a1/);
+  assert.match(task.prompt, /message view/);
+  assert.match(task.prompt, /不从头通读|do not read the whole history/);
+  const withPath = free_task_files(config, { name: 'New', role: 'member' }, { id: 2, read_until: 0, requests: [{ id: 2, message_id: 9, purpose: 'ask' }] }, {},
+    { handover: { ...doc, attachment_path: join(directory, 'HANDOFF.md') } });
+  assert.match(withPath.prompt, /HANDOFF\.md/);
+  assert.ok(withPath.prompt.includes(join(directory, 'HANDOFF.md')));
+});
+
+test('a doc handover with no roster excludes members present when it appeared and admits later joiners', async t => {
+  const directory = temp_dir(t, 'handover-doc-refresh-', false);
+  const project = join(directory, 'project');
+  mkdirSync(project);
+  const card = { id: 8, kind: 'handover', author: '系统', source: 'system', withdrawn: '', text: 'DOC CARD',
+    handover: { mode: 'doc', cutoff_id: 7, attachment_id: 'a2', file_name: 'HANDOFF.md' },
+    attachments: [{ id: 'a2', file_name: 'HANDOFF.md', content_type: 'text/markdown; charset=utf-8', size: 20 }] };
+  const mock = await mock_server(t, call => {
+    if (call.path === '/api/rooms/r1/messages/8') return [200, card];
+    return [404, { error: 'not found' }];
+  });
+  const config = { site: mock.site, room: 'r1', token: 'a'.repeat(64), directory, project: resolve('.'), cwd: project,
+    participants: { Host: { adapter: 'claude', project_access: 'write', cwd: project },
+      Old: { adapter: 'claude', project_access: 'write', cwd: project },
+      New: { adapter: 'claude', project_access: 'write', cwd: project } },
+    members: { Host: { token: 'b'.repeat(64) }, Old: { token: 'c'.repeat(64) }, New: { token: 'd'.repeat(64) } } };
+  const store = new DiscussionStore(directory);
+  t.after(() => { store.close(); rmSync(directory, { recursive: true, force: true }); });
+  const runner = new FreeRoomRunner(config, store, async () => ({ status: 'accepted', session_id: 'fresh' }));
+  const room = { id: 'r1', latest_id: 8, free: { handover: { id: 14, message_id: 8, cutoff_id: 7, stale: false,
+    mode: 'doc', attachment_id: 'a2', file_name: 'HANDOFF.md' } } };
+  const oldInbox = { members: [{ id: 1, name: 'Host', role: 'host' }, { id: 2, name: 'Old', role: 'member' }] };
+  await runner.refresh_handover(oldInbox, room);
+  assert.equal(runner.handover_info.mode, 'doc');
+  assert.ok(store.db.prepare('SELECT 1 FROM metadata WHERE key=?').get('handover-before:Host:8'));
+  assert.ok(store.db.prepare('SELECT 1 FROM metadata WHERE key=?').get('handover-before:Old:8'));
+  assert.equal(await runner.handover_for_execution({ id: 1, name: 'Host', role: 'host' }, {}, {}), null);
+  assert.equal(await runner.handover_for_execution({ id: 2, name: 'Old', role: 'member' }, {}, {}), null);
+  const newInbox = { members: [...oldInbox.members, { id: 3, name: 'New', role: 'member' }] };
+  await runner.refresh_handover(newInbox, room);
+  assert.equal(store.db.prepare('SELECT 1 FROM metadata WHERE key=?').get('handover-before:New:8'), undefined);
+  const doc = await runner.handover_for_execution({ id: 3, name: 'New', role: 'member' }, {}, {});
+  assert.equal(doc.mode, 'doc');
+  assert.equal(doc.message_id, 8);
+  assert.equal(doc.attachment_id, 'a2');
+});
+
+test('a withdrawn doc handover card is skipped and remembered', async t => {
+  const directory = temp_dir(t, 'handover-doc-withdrawn-', false);
+  const project = join(directory, 'project');
+  mkdirSync(project);
+  const mock = await mock_server(t, call => {
+    if (call.path === '/api/rooms/r1/messages/9') return [200, { id: 9, kind: 'handover', author: '系统', source: 'system',
+      withdrawn: 'rewound', text: 'OLD CARD', handover: { mode: 'doc', attachment_id: 'a9', file_name: 'HANDOFF.md' } }];
+    return [404, { error: 'not found' }];
+  });
+  const config = { site: mock.site, room: 'r1', token: 'a'.repeat(64), directory, project: resolve('.'), cwd: project,
+    participants: { New: { adapter: 'claude', project_access: 'write', cwd: project } },
+    members: { New: { token: 'd'.repeat(64) } } };
+  const store = new DiscussionStore(directory);
+  t.after(() => { store.close(); rmSync(directory, { recursive: true, force: true }); });
+  const runner = new FreeRoomRunner(config, store, async () => ({ status: 'accepted', session_id: 'fresh' }));
+  runner.handover_info = { id: '16', message_id: 9, cutoff: 8, stale: false, mode: 'doc', attachment_id: 'a9', file_name: 'HANDOFF.md' };
+  assert.equal(await runner.handover_for_execution({ id: 5, name: 'New', role: 'member' }, {}, {}), null);
+  assert.ok(store.db.prepare('SELECT 1 FROM metadata WHERE key=?').get('handover-delivered:New:9'));
+  const before = mock.calls.length;
+  assert.equal(await runner.handover_for_execution({ id: 5, name: 'New', role: 'member' }, {}, {}), null);
+  assert.equal(mock.calls.length, before);
+  runner.handover_info = { id: '17', message_id: 10, cutoff: 9, stale: true, mode: 'doc', attachment_id: 'a10', file_name: 'HANDOFF.md' };
+  assert.equal(await runner.handover_for_execution({ id: 5, name: 'New', role: 'member' }, {}, {}), null);
+  assert.ok(!mock.calls.some(call => call.path === '/api/rooms/r1/messages/10'));
+});

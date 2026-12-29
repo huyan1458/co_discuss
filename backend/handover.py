@@ -35,10 +35,15 @@ def build_handover_card(plan, note, count, render):
                 return block
             chosen.pop()
 
-    add(220, render(Text("第 {number} 次交接 · 截至 #{end} · {old} → {new} 人。以下材料仅供参考，以原文为准。", number=data["number"],
-                         end=cutoff, old=len(plan["members"]), new=count)))
+    if "roster" in plan:
+        add(220, "# HANDOFF.md", render(Text("截至 #{end}，请按需回查原消息。以下内容仅供参考。", end=cutoff)))
+    else:
+        add(220, render(Text("第 {number} 次交接 · 截至 #{end} · {old} → {new} 人。以下材料仅供参考，以原文为准。", number=data["number"],
+                             end=cutoff, old=len(plan["members"]), new=count)))
     if note:
         add(520, render(Text("房主嘱咐")), note)
+    if "roster" in plan:
+        add(600, *plan["roster"])
     add(480, render(Text("目标")), clip(data["goal"], 300), render(Text("原始需求")), clip(data["request"], 150))
     briefs = []
     for text, until, lag, size in data["briefs"]:
@@ -74,6 +79,12 @@ def build_handover_card(plan, note, count, render):
                      [clip(path, 80) for path in data["files"]], 250, 12))
     add(150, render(Text("#1..#{end} · 跳过 {skipped} 张交接卡 · message list --after / message view", end=cutoff,
                          skipped=data["number"] - 1)), omitted)
+    if "roster" in plan:
+        # Leave the file list and the source index intact when the roster is long.
+        overflow = len("\n\n".join(sections)) - 4000
+        if overflow > 0:
+            index = max(range(3 if note else 2, len(sections) - 2), key=lambda i: len(sections[i]))
+            sections[index] = clip(sections[index], len(sections[index]) - overflow)
     return "\n\n".join(sections)[:4000]
 
 
@@ -194,18 +205,27 @@ def preview(db, room, params, render):
     count = int(params.get("new_count", len(plan["members"])))
     if not 0 <= count <= free.MAX_ROOM_AGENTS:
         raise ValueError(Text("房间成员须为列表，且不超过成员上限"))
-    plan.update(card(plan, params.get("owner_note", ""), count, render))
+    if params.get("mode") == "doc":
+        selection = {key: [int(i) for i in params.get(key, "").split(",") if i] for key in ("away_ids", "remove_ids")}
+        selection["owner_note"] = params.get("owner_note", "")
+        plan.update(document_card(plan, selection, render)[0])
+    else:
+        plan.update(card(plan, params.get("owner_note", ""), count, render))
     plan["blockers"] = [render(b) for b in plan["blockers"]]
     return plan
 
 
-def validate(plan, payload):
+def check_plan(plan, payload):
     if not payload.get("revision"):
         raise ValueError(Text("请先读取交接预览并带上 revision。"))
     if payload["revision"] != plan["revision"]:
         raise FileExistsError(Text("房间已有变化，请重新预览交接。"))
     if plan["blockers"]:
         raise FileExistsError(plan["blockers"][0])
+
+
+def validate(plan, payload):
+    check_plan(plan, payload)
     old = {m["id"]: m for m in plan["members"]}
     ids = payload.get("retire_ids")
     if not isinstance(ids, list) or any(type(i) is not int for i in ids) or set(ids) != old.keys() or len(ids) != len(old):
@@ -280,6 +300,86 @@ def admit(db, room, members, host_name, previous, now):
     return host, mapping
 
 
+def document_card(plan, payload, render):
+    """Plan selective departures without changing any retained seat or session."""
+    away, removed = payload.get("away_ids", []), payload.get("remove_ids", [])
+    active = {m["id"]: m for m in plan["members"]}
+    for ids in (away, removed):
+        if not isinstance(ids, list) or any(type(i) is not int or i not in active for i in ids):
+            raise ValueError(Text("请选择在场的本机成员。"))
+    if len(set(away + removed)) != len(away + removed):
+        raise ValueError(Text("同一成员只能选择一种离开方式。"))
+    if plan["host_id"] in away + removed:
+        raise ValueError(Text("不能移出当前主持人，请先更换主持人。"))
+    if not isinstance(payload.get("ask_host", True), bool):
+        raise ValueError(Text("ask_host 须为布尔值"))
+    kept = [m for i, m in active.items() if i not in away + removed]
+
+    def names(ids):
+        return ", ".join(active[i]["label"] for i in ids) or "—"
+
+    roster = [render(Text("保留原会话的成员为 {names}", names=names([m["id"] for m in kept]))),
+              render(Text("暂离的成员为 {names}", names=names(away))),
+              render(Text("移除的成员为 {names}", names=names(removed)))]
+    doc_plan = dict(plan, roster=roster, review=plan["transfer"] + plan["review"])
+    content = card(doc_plan, payload.get("owner_note", ""), len(kept), render)
+    content["summary"] = render(Text("交接文档 HANDOFF.md · 保留 {kept} 人，移出 {out} 人 · 截至 #{end}",
+                                     kept=len(kept), out=len(away + removed), end=plan["cutoff_id"]))
+    return content, kept
+
+
+def document_facts(db, receipt):
+    """Resolve the host's answer only via the specific analysis request."""
+    result = {k: receipt[k] for k in ("mode", "attachment_id", "file_name", "away_ids", "removed_ids", "host_request_id")}
+    request = db.execute("SELECT status,answer_id FROM member_requests WHERE id=?", (receipt["host_request_id"],)).fetchone()
+    result["host_analyzing"] = bool(request and request["status"] in ("pending", "delivering"))
+    if request and request["answer_id"]:
+        updated = db.execute("""SELECT id FROM attachments a WHERE message_id=? AND file_name='HANDOFF.md'
+            AND private_scope=0 AND cleared_at IS NULL AND NOT EXISTS
+            (SELECT 1 FROM message_withdrawals w WHERE w.message_id=a.message_id) ORDER BY position LIMIT 1""",
+            (request["answer_id"],)).fetchone()
+        if updated:
+            result.update(attachment_id=updated["id"], attachment_message_id=request["answer_id"])
+    return result
+
+
+def commit_document(db, room, token, payload, submission, now, render, attach):
+    """Store the draft and optionally schedule its review without replacing the team."""
+    fingerprint = digest(["doc", payload])
+    previous = replay(db, room, submission, fingerprint)
+    if previous:
+        return previous
+    plan, live, _ = snapshot(db, room)
+    check_plan(plan, payload)
+    content, kept = document_card(plan, payload, render)
+    away, removed = payload.get("away_ids", []), payload.get("remove_ids", [])
+    for action, ids in (("away", away), ("remove", removed)):
+        for mid in ids:
+            free.record_cancel_reasons(db, """member_id=? AND status='failed' AND NOT EXISTS
+                (SELECT 1 FROM request_cancel_reasons WHERE request_id=member_requests.id)""",
+                (mid,), "member_away" if action == "away" else "member_removed")
+            free.member_action(db, room, mid, token, {"action": action}, return_view=False)
+    message_id = insert_card(db, room, submission, content, now)
+    attachment_id = attach(message_id, content["card_text"])
+    host = next(m for m in kept if m["id"] == plan["host_id"])
+    request_id = None
+    if payload.get("ask_host", True) and host["access"] == "runner":
+        task = Text("请基于交接卡 #{mid}（含房主嘱咐与初稿），按需用 message view 核对关键原话与工作区。本次只做交接与分析，不派活、不调整成员。请分开完成两项交付：1）房间回答（面向房主）：精炼说明当前总进度、剩余核心任务与阻塞，重点给出调度判断（在场老专家各管什么、移出成员留下的空缺、建议谁先接手及理由），不重复粘贴整份文档；2）新版 HANDOFF.md（面向新进专家）：写在草稿区，以精确文件名 HANDOFF.md 上传并随本次回答公开附上（不写入项目目录）。写清：总目标与阶段、房主嘱咐与已拍板决策（仅限房主确认，关键结论附 #消息号，推测或冲突单列）、硬约束与踩坑、已完成改动及文件边界、在场老专家分工与待接手任务/顺序/验收条件。", mid=message_id)
+        notice = free.write_notice(db, room, f"handover-doc:{message_id}", task)
+        request_id = free.insert_request(db, room, host["id"], notice, message_id, "notice", "system")
+    receipt = dict(mode="doc", duplicate=False, message_id=message_id, attachment_id=attachment_id,
+                   file_name="HANDOFF.md", away_ids=away, removed_ids=removed, host_request_id=request_id,
+                   host_id=host["id"], member_map={m["name"]: m["id"] for m in kept},
+                   stopped_execution_ids=[e["id"] for e in live if e["member_id"] in away + removed])
+    last = db.execute("SELECT COALESCE(MAX(id),0) FROM member_executions WHERE room_id=?", (room,)).fetchone()[0]
+    event = dict(mode="doc", receipt=receipt, fingerprint=fingerprint, cutoff_id=plan["cutoff_id"],
+                 message_id=message_id, note_chars=len(payload.get("owner_note", "")), cutoff_execution_id=last,
+                 host=host["name"], members=list(receipt["member_map"]))
+    db.execute("INSERT INTO room_events(room_id,at,kind,data) VALUES(?,?,'handover.completed',?)",
+               (room, int(time.time()*1000), json.dumps(event, ensure_ascii=False)))
+    return receipt
+
+
 def message_facts(db, message):
     """Use the historical roster, and never recover a redacted note from the event log."""
     row = db.execute("""SELECT data FROM room_events WHERE room_id=? AND kind='handover.completed'
@@ -292,8 +392,11 @@ def message_facts(db, message):
     host = next((name for name, mid in members.items() if mid == receipt["host_id"]), "")
     # P1 follows the header and a translated single-line heading. A masked card has no P1.
     note_section = message["text"].partition("\n\n")[2].partition("\n")[2]
-    return dict(host=host, members=list(members), cutoff_id=event["cutoff_id"],
-                owner_note=note_section[:event.get("note_chars", 0)])
+    facts = dict(host=host, members=list(members), cutoff_id=event["cutoff_id"],
+                 owner_note=note_section[:event.get("note_chars", 0)])
+    if event.get("mode") == "doc":
+        facts.update(document_facts(db, receipt))
+    return facts
 
 
 def insert_card(db, room, submission, content, now):
@@ -304,10 +407,9 @@ def insert_card(db, room, submission, content, now):
     return mid
 
 
-def commit(db, room, payload, submission, now, render):
+def replay(db, room, submission, fingerprint):
     """Replay the saved receipt before checking a possibly superseded preview revision."""
     begin_write(db)
-    fingerprint = digest(payload)
     prior = db.execute("SELECT id FROM messages WHERE room_id=? AND submission_id=?", (room,submission)).fetchone()
     if prior:
         event = db.execute("""SELECT data FROM room_events WHERE room_id=? AND kind='handover.completed'
@@ -316,6 +418,13 @@ def commit(db, room, payload, submission, now, render):
         if saved.get("fingerprint") != fingerprint:
             raise FileExistsError(Text("提交编号已使用，请核对交接记录。"))
         return dict(saved["receipt"], duplicate=True)
+
+
+def commit(db, room, payload, submission, now, render):
+    fingerprint = digest(payload)
+    previous = replay(db, room, submission, fingerprint)
+    if previous:
+        return previous
     plan, live, handoffs = snapshot(db, room)
     members = validate(plan, payload)
     note = payload.get("owner_note", "")

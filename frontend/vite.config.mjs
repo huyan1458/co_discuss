@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
 import { cp, mkdir, readdir, writeFile } from "node:fs/promises";
 
@@ -67,10 +68,19 @@ function pdf_assets() {
 function katex_assets() {
   return { name: "local-katex-assets", async closeBundle() {
     await mkdir("web/katex/fonts", { recursive: true });
-    for (const name of ["katex.min.css", "../LICENSE"]) await cp(`node_modules/katex/dist/${name}`, `web/katex/${name.replace("../", "")}`);
+    const font_hashes = new Map();
     for (const name of await readdir("node_modules/katex/dist/fonts")) {
-      if (name.endsWith(".woff2")) await cp(`node_modules/katex/dist/fonts/${name}`, `web/katex/fonts/${name}`);
+      if (!name.endsWith(".woff2")) continue;
+      const bytes = readFileSync(`node_modules/katex/dist/fonts/${name}`);
+      font_hashes.set(name, createHash("sha256").update(bytes).digest("hex").slice(0, 12));
+      await writeFile(`web/katex/fonts/${name}`, bytes);
     }
+    const css = readFileSync("node_modules/katex/dist/katex.min.css", "utf8").replace(
+      /url\((['"]?)(fonts\/([^'")?#]+\.woff2))\1\)/g,
+      (match, quote, rel, name) => (font_hashes.has(name) ? `url(${quote}${rel}?v=${font_hashes.get(name)}${quote})` : match),
+    );
+    await writeFile("web/katex/katex.min.css", css, "utf8");
+    await cp("node_modules/katex/LICENSE", "web/katex/LICENSE");
   } };
 }
 

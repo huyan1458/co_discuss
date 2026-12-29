@@ -1,4 +1,5 @@
 <script setup>
+import { icon_url } from "./icon-url.js";
 /**
  * An external user to be invited (invite dialog), on the shared turning frame (FlipCard.vue), as the external expert
  * card: the front sums up who is invited, for how long, what they may see and how the room's AIs are held back; 设置
@@ -52,7 +53,7 @@ const uid = useId();
 </script>
 
 <template>
-  <FlipCard :label="t('邀请外部用户')" :title="t('外部用户')" :subtitle="t('对方用浏览器打开链接，限时进入本房间直接和 AI 对话')" icon="/icons/external-user.svg"
+  <FlipCard :label="t('邀请外部用户')" :title="t('外部用户')" :subtitle="t('对方用浏览器打开链接，限时进入本房间直接和 AI 对话')" :icon="icon_url('/icons/external-user.svg')"
     :facts="facts" :style="locale === 'en' ? { '--flip-label': '6em' } : undefined" @remove="emit('remove')" @open="remember" @cancel="restore">
     <template #back>
       <label class="expert-card-field">

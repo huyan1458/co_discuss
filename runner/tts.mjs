@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import { read_saved_api_key, saved_api_keys } from './discussion_api.mjs';
 import { atomic_json } from './files.mjs';
 import { t } from './i18n.mjs';
-import { provider_release, provider_speak, STT_PROVIDERS, TTS_PROVIDERS } from './tts_providers.mjs';
+import { local_service_installed, provider_release, provider_speak, STT_PROVIDERS, TTS_PROVIDERS } from './tts_providers.mjs';
 
 // Volcengine's key root; its key also serves voice input.
 export const TTS_BASE_URL = 'https://openspeech.bytedance.com';
@@ -66,9 +66,11 @@ function provider_settings(provider, saved = {}) {
  * level before each service kept its own.
  * The chosen service's key reference and voices are also given at the top level for readers that only play.
  * The local service's token is saved by the setup skill, so without a reference it uses the latest saved for its address;
- * so does OpenAI, whose key is usually saved already for model API members.
+ * so does OpenAI, whose key is usually saved already for model API members. A local service counts as ready (and as the
+ * default when nothing was picked) only when its executable is actually installed, so a leftover token never shows the
+ * composer buttons or reports the service as configured after uninstalling it.
  * Voice input chooses its own service (`stt_provider`); `stt_key_ref` is the key reference of the one chosen, empty
- * until it is set up: a cloud service's key from its reading part of the same id, the local service's token as its skill saved it.
+ * until it is set up: a cloud service's key from its reading part of the same id, the local service's token once installed.
  */
 export function tts_settings(home) {
   const path = join(home, SETTINGS_FILE);
@@ -79,7 +81,8 @@ export function tts_settings(home) {
   const keys = saved_api_keys(home);
   const providers = Object.fromEntries(TTS_PROVIDERS.map(provider => {
     const own = provider_settings(provider, Object.fromEntries(Object.entries(stored[provider.id] || {}).filter(([, value]) => value !== undefined)));
-    return [provider.id, { ...own, api_key_ref: speech_key_ref(keys, provider, own.api_key_ref) }];
+    const api_key_ref = provider.local && !local_service_installed(home, 'tts') ? '' : speech_key_ref(keys, provider, own.api_key_ref);
+    return [provider.id, { ...own, api_key_ref }];
   }));
   // Never chosen: the service on this computer once installed (it needs no key), unless an older file holds a Volcengine key.
   const provider = PROVIDER_IDS.includes(saved.provider) ? saved.provider
@@ -87,13 +90,14 @@ export function tts_settings(home) {
   const active = providers[provider];
   const ready = Boolean(active.api_key_ref && (!provider_of(provider).region || active.region));
   const local_stt = STT_PROVIDERS.find(item => item.local);
-  const stt_provider = STT_IDS.includes(saved.stt_provider) ? saved.stt_provider : speech_key_ref(keys, local_stt) ? local_stt.id : 'volcengine';
+  const local_stt_ref = local_service_installed(home, 'stt') ? speech_key_ref(keys, local_stt) : '';
+  const stt_provider = STT_IDS.includes(saved.stt_provider) ? saved.stt_provider : local_stt_ref ? local_stt.id : 'volcengine';
   const stt = STT_PROVIDERS.find(item => item.id === stt_provider);
   // Switched off in "Settings → Speech": the service stays configured, but the pages hide its buttons on every device.
   return { provider, speech_rate: saved.speech_rate ?? 0, providers, catalog: TTS_PROVIDERS,
     reading_enabled: saved.reading_enabled !== false, input_enabled: saved.input_enabled !== false,
     api_key_ref: ready ? active.api_key_ref : '', speaker: active.speaker, member_voices: active.member_voices, file_voice: active.file_voice,
-    stt_provider, stt_catalog: STT_PROVIDERS, stt_key_ref: stt.local ? speech_key_ref(keys, stt) : providers[stt.id]?.api_key_ref || '' };
+    stt_provider, stt_catalog: STT_PROVIDERS, stt_key_ref: stt.local ? local_stt_ref : providers[stt.id]?.api_key_ref || '' };
 }
 
 /** Validate one service's part as the page sent it. */

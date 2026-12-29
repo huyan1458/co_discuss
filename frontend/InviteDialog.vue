@@ -1,4 +1,5 @@
 <script setup>
+import { icon_url } from "./icon-url.js";
 import { short_clock_time } from "./timezone.js";
 /**
  * Invite dialog shared by the room boards and workflow quick start: the new-room panel's full-screen picker (RosterPicker) in one step,
@@ -119,8 +120,8 @@ const outside_entries = computed(() => [
     label: t("外部专家"),
     subtitle: external_mode.value === "hire" ? t("凭码借用") : t("待签到"),
     description: t("对方电脑上的 AI，只读本房间开放的内容"),
-    icon: "/icons/external-expert.svg",
-    portrait: "/icons/external-expert-card.webp",
+    icon: icon_url("/icons/external-expert.svg"),
+    portrait: icon_url("/icons/external-expert-card.webp"),
     tone: "#a855f7",
     single: external_mode.value === "hire",
     disabled: false,
@@ -131,8 +132,8 @@ const outside_entries = computed(() => [
     label: t("外部用户"),
     subtitle: guest_occupied.value ? t("已有外部用户在场") : t("待生成链接"),
     description: t("对方用浏览器打开链接，限时进入本房间直接和 AI 对话"),
-    icon: "/icons/external-user.svg",
-    portrait: "/icons/external-user-card.webp",
+    icon: icon_url("/icons/external-user.svg"),
+    portrait: icon_url("/icons/external-user-card.webp"),
     tone: "#38bdf8",
     single: true,
     disabled: guest_occupied.value,
@@ -146,8 +147,8 @@ const outside_slots = computed(() => [
     mode: "invite",
     item,
     label: external_drafts.value.length > 1 ? `${t("外部专家")} ${idx + 1}` : t("外部专家"),
-    icon: "/icons/external-expert.svg",
-    portrait: "/icons/external-expert-card.webp",
+    icon: icon_url("/icons/external-expert.svg"),
+    portrait: icon_url("/icons/external-expert-card.webp"),
     tone: "#a855f7",
   })),
   ...(hire_card.value ? [{
@@ -155,8 +156,8 @@ const outside_slots = computed(() => [
     entryKey: "external",
     mode: "hire",
     label: hire_card.value.preview?.expert?.name || t("借用专家"),
-    icon: "/icons/external-expert.svg",
-    portrait: "/icons/external-expert-card.webp",
+    icon: icon_url("/icons/external-expert.svg"),
+    portrait: icon_url("/icons/external-expert-card.webp"),
     tone: "#a855f7",
     warn: Boolean(hire_card.value.preview?.full),
   }] : []),
@@ -164,8 +165,8 @@ const outside_slots = computed(() => [
     key: "guest",
     entryKey: "guest",
     label: guest_card.value.draft.label || t("外部用户"),
-    icon: "/icons/external-user.svg",
-    portrait: "/icons/external-user-card.webp",
+    icon: icon_url("/icons/external-user.svg"),
+    portrait: icon_url("/icons/external-user-card.webp"),
     tone: "#38bdf8",
     warn: guest_occupied.value,
   }] : []),
@@ -619,13 +620,13 @@ async function refresh_after(invited_any) {
               <UButton :icon="launch_copied === name ? 'i-lucide-check' : 'i-lucide-rocket'" :label="launch_copied === name ? t('已复制') : t('复制启动指令')" size="sm" :color="launch_copied === name ? 'success' : 'primary'" variant="soft" class="pb-launch-button" :loading="is_running('copy_member_launch_quiet')" @click="copy_launch(name)" />
             </li>
             <li v-for="id in invited_external" :key="`seat-${id}`">
-              <UAvatar src="/icons/external-expert.svg" :alt="t('外部专家')" size="xs" class="channel-avatar external" />
+              <UAvatar :src="icon_url('/icons/external-expert.svg')" :alt="t('外部专家')" size="xs" class="channel-avatar external" />
               <strong>{{ seat_record(id) ? bridge.display_name(seat_record(id).name) : t('外部专家') }}</strong>
               <small :class="{ 'is-registered': seat_record(id) && !external_of(seat_record(id)).pending }">{{ seat_record(id) && !external_of(seat_record(id)).pending ? t('已签到') : t('待签到') }}</small>
               <UButton :icon="launch_copied === `seat:${id}` ? 'i-lucide-check' : 'i-lucide-link'" :label="launch_copied === `seat:${id}` ? t('已复制') : t('复制邀请链接')" size="sm" :color="launch_copied === `seat:${id}` ? 'success' : 'primary'" variant="soft" class="pb-launch-button" @click="copy_seat(id)" />
             </li>
             <li v-if="invited_guest || adding_guest" :role="adding_guest ? 'status' : undefined">
-              <UAvatar src="/icons/external-user.svg" :alt="t('外部用户')" size="xs" class="channel-avatar external" />
+              <UAvatar :src="icon_url('/icons/external-user.svg')" :alt="t('外部用户')" size="xs" class="channel-avatar external" />
               <strong>{{ invited_guest?.label || t('外部用户') }}</strong>
               <small>{{ adding_guest ? t('正在生成链接…') : t('待打开') }}</small>
               <UButton v-if="invited_guest" icon="i-lucide-qr-code" :label="guest_qr ? t('收起二维码') : t('二维码')" size="sm" color="neutral" variant="ghost" @click="guest_qr = !guest_qr" />
@@ -634,13 +635,13 @@ async function refresh_after(invited_any) {
             <!-- eslint-disable-next-line vue/no-v-html -- an SVG this page rendered from the computer's own link -->
             <li v-if="invited_guest && guest_qr" class="pb-invite-qr" role="img" :aria-label="t('邀请二维码')" v-html="invited_guest.svg" />
             <li v-for="item in adding_seats" :key="`adding-${item.id}`" role="status">
-              <UAvatar src="/icons/external-expert.svg" :alt="t('外部专家')" size="xs" class="channel-avatar external" />
+              <UAvatar :src="icon_url('/icons/external-expert.svg')" :alt="t('外部专家')" size="xs" class="channel-avatar external" />
               <strong>{{ t('外部专家') }}</strong>
               <small>{{ t('正在添加席位…') }}</small>
               <UButton icon="i-lucide-link" :label="t('复制邀请链接')" size="sm" color="primary" variant="soft" class="pb-launch-button" loading disabled />
             </li>
             <li v-if="hired || adding_hire" class="pb-invite-hire" :role="adding_hire ? 'status' : undefined">
-              <UAvatar src="/icons/external-expert.svg" :alt="t('外部专家')" size="xs" class="channel-avatar external" />
+              <UAvatar :src="icon_url('/icons/external-expert.svg')" :alt="t('外部专家')" size="xs" class="channel-avatar external" />
               <span class="pb-invite-hire-main">
                 <strong>{{ hired?.expert?.name || hiring?.name || t('外部专家') }}</strong>
                 <small :class="{ 'is-registered': hired }">{{ adding_hire ? hire_progress_text : [hired.expert?.model, t('{time} 到期', { time: short_clock_time(time_ms(hired.expires_at)) })].filter(Boolean).join(' · ') }}</small>

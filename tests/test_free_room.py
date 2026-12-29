@@ -126,6 +126,123 @@ class FreeRoomTests(unittest.TestCase):
 
 
 class HandoverTests(FreeRoomTests):
+    def doc(self, plan, expected=200, **options):
+        payload = dict(revision=plan["revision"], submission_id=uuid.uuid4().hex)
+        payload.update(options)
+        status, result = self.request(self.path + "/handover/doc", payload, self.owner)
+        self.assertEqual(status, expected, result)
+        return result
+
+    def test_doc_download_and_host_review(self):
+        plan = self.plan()
+        result = self.doc(plan, owner_note="先核对进度🙂")
+        info = result["free"]["handover"]
+        self.assertEqual(info["mode"], "doc")
+        self.assertTrue(info["host_analyzing"])
+        card = self.request(f"{self.path}/messages/{result['message_id']}")[1]
+        self.assertEqual((card["kind"], card["author"], card["source"]), ("handover", "系统", "system"))
+        self.assertEqual(card["handover"]["owner_note"], "先核对进度🙂")
+        file = card["attachments"][0]
+        self.assertEqual(file["id"], result["attachment_id"])
+        self.assertEqual(file["file_name"], "HANDOFF.md")
+        self.assertEqual(file["content_type"], "text/markdown; charset=utf-8")
+        with urlopen(self.base + file["download_url"], timeout=10) as response:
+            self.assertEqual(response.read().decode(), card["text"])
+        request = next(r for r in result["free"]["requests"] if r["id"] == result["host_request_id"])
+        text = self.request(f"{self.path}/messages/{request['message_id']}")[1]["text"]
+        self.assertIn("调度判断", text)
+        self.assertIn("不派活、不调整成员", text)
+        self.assertIn("HANDOFF.md", text)
+        execution = self.reserve()[1]
+        upload = Request(f"{self.base}{self.path}/attachments?actor=Claude&file_name=HANDOFF.md&submission_id={uuid.uuid4().hex}",
+                         data=b"updated", headers={"Content-Type": "text/markdown", "X-Discussion-Token": self.member})
+        with urlopen(upload, timeout=10) as response:
+            updated = json.load(response)["attachment"]["id"]
+        self.assertEqual(self.answer(execution["id"], attachment_ids=[updated])[0], 201)
+        latest = self.request(self.path)[1]["free"]["handover"]
+        self.assertFalse(latest["host_analyzing"])
+        self.assertEqual(latest["attachment_id"], updated)
+
+    def test_doc_preserves_running_members(self):
+        tokens = {name: uuid.uuid4().hex for name in ("Codex", "Claude-2", "Claude-3")}
+        for name, token in tokens.items():
+            self.request(self.path + "/members", dict(name=name, adapter="claude", token=token), self.owner)
+        ids = {m["name"]: m["id"] for m in self.plan()["members"]}
+        executions = {}
+        for name, mid in ids.items():
+            self.say("进行中", to=[name])
+            executions[name] = self.request(self.path + "/executions", dict(member_id=mid, client_id=uuid.uuid4().hex), self.owner)[1]["id"]
+        result = self.doc(self.plan(), away_ids=[ids["Claude-2"]], remove_ids=[ids["Claude-3"]], ask_host=False)
+        self.assertIsNone(result["host_request_id"])
+        self.assertEqual(result["free"]["handover"]["members"], ["Claude", "Codex"])
+        self.assertEqual(self.answer(executions["Claude"])[0], 201)
+        for name, token in tokens.items():
+            status, _ = self.request(self.path + "/messages", dict(author=name, text="继续", source="cli",
+                                     execution_id=executions[name], submission_id=uuid.uuid4().hex), token)
+            self.assertEqual(status == 201, name == "Codex")
+        with closing(sqlite3.connect(self.database)) as db:
+            self.assertEqual(dict(db.execute("SELECT name,status FROM room_members WHERE status!='active'")),
+                             {"Claude-2":"away", "Claude-3":"removed"})
+            self.assertEqual(sorted(r[0] for r in db.execute("SELECT reason FROM request_cancel_reasons")),
+                             ["member_away", "member_removed"])
+
+    def test_doc_validation_and_replay(self):
+        plan = self.plan()
+        for fields in (dict(revision=None), dict(away_ids=[plan["host_id"]]), dict(remove_ids=[plan["host_id"]]),
+                       dict(away_ids=[False]), dict(owner_note="字"*501), dict(ask_host="false")):
+            self.doc(plan, 400, **fields)
+        self.assertEqual(self.request(self.path + "/handover/doc", {}, self.member)[0], 403)
+        sid = uuid.uuid4().hex
+        first = self.doc(plan, submission_id=sid)
+        again = self.doc(plan, submission_id=sid)
+        self.assertTrue(again["duplicate"])
+        for field in ("message_id", "attachment_id", "host_request_id"):
+            self.assertEqual(first[field], again[field])
+        self.doc(plan, 409, submission_id=sid, owner_note="不同")
+        self.doc(plan, 409)
+        self.assertEqual(len(self.request(self.path + "/messages?kind=handover")[1]["messages"]), 1)
+
+    def test_doc_rollback_and_previous_card(self):
+        plan = self.plan()
+        with mock.patch("backend.free_room.write_notice", side_effect=ValueError("rollback")):
+            self.doc(plan, 400)
+        self.assertFalse(list(Path(str(self.database) + ".attachments").iterdir()))
+        self.assertEqual(self.plan(), plan)
+        first = self.doc(plan, ask_host=False)
+        anchor = self.say("回退锚点")[1]["message"]["id"]
+        self.doc(self.plan(), ask_host=False)
+        revision = self.request(f"{self.path}/rewind?message_id={anchor}", token=self.owner)[1]["revision"]
+        self.assertEqual(self.request(self.path + "/rewind", dict(message_id=anchor, revision=revision), self.owner)[0], 200)
+        self.assertEqual(self.request(self.path)[1]["free"]["handover"]["message_id"], first["message_id"])
+
+    def test_doc_source_retraction_hides_download(self):
+        anchor = self.say("待撤回内容")[1]["message"]["id"]
+        result = self.doc(self.plan())
+        self.assertEqual(self.request(f"{self.path}/messages/{anchor}/retract", {}, self.owner)[0], 200)
+        self.assertTrue(self.request(self.path)[1]["free"]["handover"]["stale"])
+        path = f"{self.path}/attachments/{result['attachment_id']}/content"
+        self.assertEqual(self.request(path)[0], 404)
+
+    def test_doc_preview_matches_departures_and_seals_failure(self):
+        token = uuid.uuid4().hex
+        self.request(self.path + "/members", dict(name="Codex", adapter="codex_cli", token=token), self.owner)
+        member_id = next(m["id"] for m in self.plan()["members"] if m["name"] == "Codex")
+        self.say("核对", to=["Codex"])
+        eid = self.request(self.path + "/executions", dict(member_id=member_id, client_id=uuid.uuid4().hex), self.owner)[1]["id"]
+        self.assertEqual(self.request(f"{self.path}/executions/{eid}", {"action":"fail","reason":"timeout"}, self.owner)[0], 200)
+        note = "核对未完成的任务"
+        path = f"{self.path}/handover/doc?away_ids={member_id}&owner_note={quote(note)}"
+        status, plan = self.request(path, token=self.owner)
+        self.assertEqual(status, 200, plan)
+        self.doc(plan, 400, away_ids=[member_id], remove_ids=[member_id])
+        result = self.doc(plan, away_ids=[member_id], owner_note=note, ask_host=False)
+        card = self.request(f"{self.path}/messages/{result['message_id']}")[1]
+        self.assertEqual(card["text"], plan["card_text"])
+        self.assertIn("Codex", card["text"])
+        with closing(sqlite3.connect(self.database)) as db:
+            self.assertEqual(db.execute("""SELECT reason FROM request_cancel_reasons c
+                JOIN member_requests r ON r.id=c.request_id WHERE r.execution_id=?""", (eid,)).fetchone()[0], "member_away")
+
     def test_local_handover_routes(self):
         self.server.local_launch = True
         self.server.connections_file = Path(self.directory.name) / "connections.json"

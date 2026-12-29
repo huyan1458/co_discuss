@@ -149,7 +149,7 @@ export function relay_outcome(home, site, timing, failed) {
   if (failed) count_failure(home, site, seen);
 }
 
-const MEDIA_ROUTES = new Set(['direct', 'cloud', 'cloud-fallback', 'cloud-button', 'cloud-file']);
+const MEDIA_ROUTES = new Set(['direct', 'cloud', 'cloud-fallback', 'cloud-media-fallback', 'cloud-button', 'cloud-file']);
 const MEDIA_RESULTS = new Set(['ready', 'failed', 'cancelled']);
 const media_reports = new Set();
 
@@ -159,11 +159,14 @@ function media_open_event(home, site, key, report) {
   media_reports.add(key);
   if (media_reports.size > 1024) media_reports.delete(media_reports.values().next().value);
   const valid_ms = value => Number.isInteger(value) && value >= 0 && value <= 600000 ? value : null;
+  const error_code = Number.isInteger(report.error_code) && report.error_code >= 0 && report.error_code <= 4 ? report.error_code : null;
   const at = Number.isSafeInteger(report.at) && Math.abs(Date.now() - report.at) < 86400000 ? report.at : Date.now();
   network_event(home, site, 'media_open', {
     route: MEDIA_ROUTES.has(report.route) ? report.route : 'other', result: MEDIA_RESULTS.has(report.result) ? report.result : 'other',
     size: Number.isSafeInteger(report.size) && report.size >= 0 ? report.size : null,
     switch_ms: valid_ms(report.switch_ms), source_ms: valid_ms(report.source_ms), ready_ms: valid_ms(report.ready_ms),
+    ...(error_code !== null ? { error_code } : {}),
+    ...(report.auto === true ? { auto: true } : {}),
   }, at);
 }
 

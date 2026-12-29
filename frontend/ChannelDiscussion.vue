@@ -3406,14 +3406,20 @@ function grow_rows() {
     open_min_rows.value = WINDOW_MIN_ROWS;
     return;
   }
+  const element = transcript.value;
+  const marker = transcript_end.value;
+  const keep_tail = Boolean(element && marker && follow_tail.value && !prepend_anchor && !toggle_hold && !reader_busy() && !glide.isAnimating());
+  const before_top = keep_tail ? marker.getBoundingClientRect().top : 0;
   open_min_rows.value = Math.min(WINDOW_MIN_ROWS, open_min_rows.value + WINDOW_OPEN_STEP);
-  // Align before paint so prepending older rows above the viewport never flashes a 1-frame vertical jump.
-  nextTick(() => {
-    const element = transcript.value;
-    if (!element || !follow_tail.value || prepend_anchor || toggle_hold || reader_busy() || glide.isAnimating()) return;
-    const destination = follow_destination(element);
-    if (Math.abs(element.scrollTop - destination) > device_pixel()) write_scroll(element, destination);
-  });
+  // Align before paint using the exact fractional delta of the bottom marker,
+  // avoiding scrollHeight integer rounding drift when older rows prepend above the viewport.
+  if (keep_tail) {
+    nextTick(() => {
+      if (element !== transcript.value || !marker.isConnected || !follow_tail.value || prepend_anchor || toggle_hold || reader_busy() || glide.isAnimating()) return;
+      const drift = marker.getBoundingClientRect().top - before_top;
+      if (Math.abs(drift) > device_pixel() * 0.5) write_scroll(element, element.scrollTop + drift);
+    });
+  }
   if (open_min_rows.value < WINDOW_MIN_ROWS) grow_frame = requestAnimationFrame(grow_rows);
 }
 function start_open_rows() {
@@ -6994,8 +7000,9 @@ function copy_message(message) { act("copy", `${view.value.room_site}/r/${room.v
 .channel-latest-anchor { grid-area: 2 / 2 / 3 / 3; align-self: end; justify-self: center; z-index: 4; display: flex; justify-content: flex-end; width: 100%; max-width: var(--channel-reading-width); padding: 0 max(16px, calc(var(--message-inset-end, 16px) - var(--message-action-gap, 0px) - var(--message-action-width, 0px) / 2 - 16px)) 12px 16px; pointer-events: none; }
 .channel-latest-anchor > * { pointer-events: auto; }
 /* Desktop: the key sat right under the action column and covered the last card's hover keys (2026-12-04), so it moves
-   out past the column's right edge when the window has room; a narrow window keeps it at the column's edge. */
-@media (min-width: 701px) {
+   out past the column's right edge when the window has the hover column; touch screens have no column, so they stay
+   inside the reading column lined up above the composer's send key. */
+@media (min-width: 701px) and (hover: hover) and (pointer: fine) {
   .channel-latest-anchor { max-width: calc(var(--channel-reading-width) + 64px); padding-right: 8px; }
 }
 .composer-card-anchor {
@@ -7036,6 +7043,12 @@ function copy_message(message) { act("copy", `${view.value.room_site}/r/${room.v
 /* Phones: a fingertip-sized key. */
 @media (max-width: 700px) {
   .channel-latest-anchor { padding-bottom: 20px; }
+  .channel-latest-anchor :deep(.channel-latest-button) { width: 40px; height: 40px; }
+  .channel-latest-anchor :deep(.channel-latest-button > [data-slot="leadingIcon"]) { width: 20px; height: 20px; }
+}
+/* Wider touch screens (tablets/foldables): no hover action rail, so align the 40px fingertip key above the 38px send key. */
+@media (min-width: 701px) and (hover: none), (min-width: 701px) and (pointer: coarse) {
+  .channel-latest-anchor { padding-right: 26px; }
   .channel-latest-anchor :deep(.channel-latest-button) { width: 40px; height: 40px; }
   .channel-latest-anchor :deep(.channel-latest-button > [data-slot="leadingIcon"]) { width: 20px; height: 20px; }
 }

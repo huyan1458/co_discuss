@@ -672,11 +672,19 @@ test('a device media open is logged once with fixed labels and bounded times', (
   const { data } = fixture(), site = 'https://probe.example';
   const report = { id: '00000000-0000-4000-8000-000000000009', kind: 'media_open', at: Date.now(), size: 8340997,
     route: 'cloud', result: 'ready', switch_ms: 1800, source_ms: 3200, ready_ms: 4100, name: 'story.mp4' };
-  device_feedback(data, site, 'phone', [report, report, { ...report, id: '00000000-0000-4000-8000-00000000000a', route: '<x>', ready_ms: -1 }]);
+  device_feedback(data, site, 'phone', [
+    report,
+    report,
+    { ...report, id: '00000000-0000-4000-8000-00000000000a', route: '<x>', ready_ms: -1 },
+    { ...report, id: '00000000-0000-4000-8000-00000000000b', route: 'cloud-media-fallback', result: 'failed', error_code: 4, auto: true },
+    { ...report, id: '00000000-0000-4000-8000-00000000000c', route: 'direct', result: 'failed', error_code: 99, auto: 'yes' },
+  ]);
   const events = readFileSync(join(data, 'network.jsonl'), 'utf8').trim().split('\n').map(JSON.parse);
-  assert.deepEqual(events.map(({ event, route, result, size, switch_ms, source_ms, ready_ms, name }) => ({ event, route, result, size, switch_ms, source_ms, ready_ms, name })), [
-    { event: 'media_open', route: 'cloud', result: 'ready', size: 8340997, switch_ms: 1800, source_ms: 3200, ready_ms: 4100, name: undefined },
-    { event: 'media_open', route: 'other', result: 'ready', size: 8340997, switch_ms: 1800, source_ms: 3200, ready_ms: null, name: undefined },
+  assert.deepEqual(events.map(({ event, route, result, size, switch_ms, source_ms, ready_ms, error_code, auto, name }) => ({ event, route, result, size, switch_ms, source_ms, ready_ms, error_code, auto, name })), [
+    { event: 'media_open', route: 'cloud', result: 'ready', size: 8340997, switch_ms: 1800, source_ms: 3200, ready_ms: 4100, error_code: undefined, auto: undefined, name: undefined },
+    { event: 'media_open', route: 'other', result: 'ready', size: 8340997, switch_ms: 1800, source_ms: 3200, ready_ms: null, error_code: undefined, auto: undefined, name: undefined },
+    { event: 'media_open', route: 'cloud-media-fallback', result: 'failed', size: 8340997, switch_ms: 1800, source_ms: 3200, ready_ms: 4100, error_code: 4, auto: true, name: undefined },
+    { event: 'media_open', route: 'direct', result: 'failed', size: 8340997, switch_ms: 1800, source_ms: 3200, ready_ms: 4100, error_code: undefined, auto: undefined, name: undefined },
   ]);
 });
 

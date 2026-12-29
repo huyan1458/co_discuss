@@ -3,6 +3,7 @@
  * 3:4 cards offered under 官方, the source of a saved portrait, and cutting an uploaded picture to the cards' size so it
  * stays small enough to be kept inline with the preset (专属).
  */
+import { icon_url } from "./icon-url.js";
 import { t } from "./i18n.js";
 
 const PORTRAIT_WIDTH = 512, PORTRAIT_HEIGHT = 683, MAX_PORTRAIT = 160000, PORTRAIT_QUALITIES = [0.85, 0.75, 0.6, 0.45];
@@ -14,7 +15,7 @@ export function builtin_cards() {
 }
 
 /** A portrait's picture source: a built-in card, an uploaded picture, or "" for the platform's pet. */
-export const portrait_src = (portrait) => !portrait ? "" : portrait.startsWith("data:") ? portrait : `/icons/${portrait}.webp`;
+export const portrait_src = (portrait) => !portrait ? "" : portrait.startsWith("data:") ? portrait : icon_url(`/icons/${portrait}.webp`);
 
 /** Whether a portrait is an uploaded (专属) picture rather than a built-in card. */
 export const custom_portrait = (portrait) => typeof portrait === "string" && portrait.startsWith("data:") ? portrait : "";

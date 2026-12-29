@@ -653,6 +653,19 @@
   "已换新一批专家接手：{host}（主持）等 {count} 人 · 交接截至 #{until}": "A new team took over: {host} (host) and others, {count} in all · handover up to #{until}",
   "已换新一批专家接手：{host}（主持）等 {count} 人": "A new team took over: {host} (host) and others, {count} in all",
   "交接卡片": "Handover card",
+  "交接文档": "Handover doc",
   "展开或收起交接内容": "Show or hide the handover",
-  "含房主嘱咐": "Owner's note"
+  "含房主嘱咐": "Owner's note",
+  "主持人分析中…": "Host analyzing…",
+  "初稿 · 等待主持人补充分析": "Draft · waiting for host analysis",
+  "房间附件": "Room attachment",
+  "预览 {name}": "Preview {name}",
+  "下载 {name}": "Download {name}",
+  "未能下载 {name}": "Could not download {name}",
+  "未能获取附件下载链接": "Could not get the attachment download link",
+  "已生成交接文档 {file} · 保留 {kept} 人 · 移出 {out} 人 · 截至 #{until}": "Generated {file} · kept {kept} · removed {out} · up to #{until}",
+  "已生成交接文档 {file} · 保留 {kept} 人 · 移出 {out} 人": "Generated {file} · kept {kept} · removed {out}",
+  "已生成交接文档 {file} · 保留 {kept} 人 · 截至 #{until}": "Generated {file} · kept {kept} · up to #{until}",
+  "已生成交接文档 {file} · 保留 {kept} 人": "Generated {file} · kept {kept}",
+  "已生成交接文档 {file}": "Generated {file}"
 }

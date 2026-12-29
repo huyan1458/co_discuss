@@ -4,6 +4,7 @@ const session_titles = new Map();
 </script>
 
 <script setup>
+import { portrait_src as portrait_url } from "./expert-portraits.js";
 import { t } from './i18n.js';
 /** Show one participant instance and its actual software configuration boundary. */
 import { computed, inject, nextTick, onBeforeUnmount, ref, watch } from "vue";
@@ -255,7 +256,7 @@ const summary_title = computed(() => [...facts.value.filter((fact) => BADGE_ONLY
   .map((fact) => `${fact.label}：${fact.title || fact.value}`).join("\n"));
 // The card picture: a built-in card (`card-NN`) or an uploaded one; without it the platform's pet (room #35702).
 const portrait = computed(() => preset.value ? preset.value.portrait || "" : view.value && bridge.portrait_draft(props.name));
-const portrait_src = computed(() => !portrait.value ? "" : portrait.value.startsWith("data:") ? portrait.value : `/icons/${portrait.value}.webp`);
+const portrait_src = computed(() => portrait_url(portrait.value));
 const PET_CHOICE = "pet";
 const BUILTIN_CARDS = [t('主持人'), t('产品经理'), t('架构师'), t('前端工程师'), t('测试质检'), t('安全审查'), t('UI 设计师'), t('3D 设计师'), t('文案编辑'), t('技术调研'), t('数据顾问'), t('通用助手'), t('独立评审'), t('运维工程师'), t('运营策划'), t('算法研究员')]
   .map((label, index) => ({ label, value: `card-${String(index + 1).padStart(2, "0")}` }));

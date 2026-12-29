@@ -598,6 +598,14 @@ test('read-aloud on the local service uses the token the setup skill saved and s
     save_tts_settings(fresh, { speech_rate: 20, providers: tts_settings(fresh).providers });
     save_api_key(fresh, { base_url: 'http://127.0.0.1/yovoice', api_key: 'local-token' });
     save_api_key(fresh, { base_url: 'http://127.0.0.1/crispasr', api_key: 'local-stt-token' });
+    // A saved token without the installed executable does not make a local service the default or ready.
+    assert.deepEqual([tts_settings(fresh).provider, tts_settings(fresh).stt_provider], ['volcengine', 'volcengine']);
+    assert.deepEqual([tts_settings(fresh).providers.local.api_key_ref, tts_settings(fresh).stt_key_ref], ['', '']);
+    const exe = process.platform === 'win32' ? '.exe' : '';
+    mkdirSync(join(fresh, 'yovoice', 'cli'), { recursive: true });
+    writeFileSync(join(fresh, 'yovoice', 'cli', `yovoice${exe}`), '');
+    mkdirSync(join(fresh, 'crispasr', 'cli'), { recursive: true });
+    writeFileSync(join(fresh, 'crispasr', 'cli', `crispasr${exe}`), '');
     assert.deepEqual([tts_settings(fresh).provider, tts_settings(fresh).stt_provider], ['local', 'local']);
     save_tts_settings(fresh, { provider: 'volcengine', providers: tts_settings(fresh).providers });
     save_tts_settings(fresh, { speech_rate: 0, providers: tts_settings(fresh).providers });
@@ -606,15 +614,18 @@ test('read-aloud on the local service uses the token the setup skill saved and s
     save_tts_settings(home, { provider: 'local', providers: { local: { context: '慢一点' } } });
     assert.equal(tts_settings(home).api_key_ref, '', 'not ready before the skill saves a token');
     await assert.rejects(tts_speak(home, { text: '你好' }), { message: t('本机语音尚未安装，请在语音设置中选择“让 MOSS 安装”') });
-    // A token saved before the service's port could change is bound to its former fixed port, and still serves.
+    // A token saved before the service's port could change is bound to its former fixed port, and still serves once installed.
     const token = save_api_key(home, { base_url: 'http://127.0.0.1:18765', api_key: 'local-token' }).api_key_ref;
+    assert.equal(tts_settings(home).api_key_ref, '', 'a leftover token alone is not ready without the executable');
+    await assert.rejects(tts_speak(home, { text: '你好' }), { message: t('本机语音尚未安装，请在语音设置中选择“让 MOSS 安装”') });
+    mkdirSync(join(home, 'yovoice', 'cli'), { recursive: true });
+    writeFileSync(join(home, 'yovoice', 'cli', `yovoice${exe}`), '');
     assert.equal(tts_settings(home).api_key_ref, token, 'the saved token is picked up without the page');
     // A 24 kHz mono 16-bit WAV with two samples; 1 ms of trailing silence adds 24 more.
     const wav = Buffer.alloc(48);
     wav.write('RIFF', 0); wav.writeUInt32LE(40, 4); wav.write('WAVEfmt ', 8); wav.writeUInt32LE(16, 16); wav.writeUInt16LE(1, 20);
     wav.writeUInt16LE(1, 22); wav.writeUInt32LE(24000, 24); wav.writeUInt32LE(48000, 28); wav.writeUInt16LE(2, 32); wav.writeUInt16LE(16, 34);
     wav.write('data', 36); wav.writeUInt32LE(4, 40);
-    mkdirSync(join(home, 'yovoice'));
     const lease = join(home, 'yovoice', 'lease');
     // Nothing listens at first; once started, another page request is still generating (409) before this one gets its turn.
     let listening = false, busy = 1, body, converted;
@@ -696,7 +707,10 @@ test('voice input on the local recognizer uses the token its skill saved and sta
     const part = (final) => ({ upload_id: randomUUID(), index: 0, data: Buffer.from([1, 0, 2, 0]).toString('base64'), final });
     await assert.rejects(stt_part(home, part(true)), { message: t('本机语音识别尚未安装，请在语音设置中选择“让 MOSS 安装”') });
     save_api_key(home, { base_url: 'http://127.0.0.1/crispasr', api_key: 'stt-token' });
-    mkdirSync(join(home, 'crispasr'));
+    assert.equal(tts_settings(home).stt_key_ref, '', 'a leftover token alone is not ready without the executable');
+    await assert.rejects(stt_part(home, part(true)), { message: t('本机语音识别尚未安装，请在语音设置中选择“让 MOSS 安装”') });
+    mkdirSync(join(home, 'crispasr', 'cli'), { recursive: true });
+    writeFileSync(join(home, 'crispasr', 'cli', `crispasr${process.platform === 'win32' ? '.exe' : ''}`), '');
     // The port recorded when the service started is where requests go.
     writeFileSync(join(home, 'crispasr', 'port'), '50123');
     let listening = false, sent;

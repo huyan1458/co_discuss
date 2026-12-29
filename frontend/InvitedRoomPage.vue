@@ -1,4 +1,5 @@
 <script setup>
+import { icon_url } from "./icon-url.js";
 import { format_datetime, format_date, calendar_day, short_clock_time } from "./timezone.js";
 /**
  * The middle of an invited room: the other room's chat, read only, as far as this member may read it there, laid out
@@ -20,7 +21,7 @@ const messages = ref([]), roster = ref([]), error = ref(""), loading = ref(false
 // Whether the other room has messages before the first one shown, and whether they are being read.
 const earlier = ref(false), loading_older = ref(false);
 const REFRESH_MS = 5000;
-const AI_ICON = "/icons/external-expert.svg";
+const AI_ICON = icon_url("/icons/external-expert.svg");
 // A single missed read is retried on the next pass; the notice appears only when the next one misses too.
 const OFFLINE_AFTER_MISSES = 2;
 // Within this distance of the top the next earlier page is read; within this distance of the end new messages follow.
@@ -296,7 +297,7 @@ function reason_class(item) {
           <UChatMessage v-if="entry.message" :id="`invited-message-${entry.message.id}`" :data-page-anchor="entry.key" :data-author="identity(entry.message).style" :role="entry.message.author === OWNER_AUTHOR ? 'user' : 'assistant'" :parts="[]" side="left" variant="naked" color="neutral" class="channel-message" :class="{ 'is-asked': entry.asked || mine(entry.message) }" :ui="{ root: () => 'relative w-full scroll-mt-4 sm:scroll-mt-6', header: 'channel-message-header', container: 'channel-message-container', body: 'channel-message-body' }">
             <template #body>
               <div class="channel-message-byline">
-                <UAvatar :src="identity(entry.message).icon" :text="identity(entry.message).initials || '?'" :alt="speaker(entry.message)" size="md" class="channel-avatar" :class="identity(entry.message).style" />
+                <UAvatar :src="icon_url(identity(entry.message).icon)" :text="identity(entry.message).initials || '?'" :alt="speaker(entry.message)" size="md" class="channel-avatar" :class="identity(entry.message).style" />
                 <div class="channel-message-meta">
                   <div class="channel-message-author"><strong>{{ speaker(entry.message) }}</strong></div>
                 </div>

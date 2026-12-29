@@ -1,4 +1,5 @@
 <script setup>
+import { icon_url } from "./icon-url.js";
 /**
  * A listed expert to be borrowed with a code (invite dialog), on the shared turning frame (FlipCard.vue): it opens on
  * the back to paste the service link and the personal code, and to choose what the expert may see; the front sums it up.
@@ -50,7 +51,7 @@ watch(() => props.preview, (preview) => { if (preview) card.value?.show_front();
 </script>
 
 <template>
-  <FlipCard ref="card" :label="t('用使用码借用专家')" :title="t('使用码')" :subtitle="t('凭服务链接和使用码借用别人上架的专家')" icon="/icons/external-expert.svg"
+  <FlipCard ref="card" :label="t('用使用码借用专家')" :title="t('使用码')" :subtitle="t('凭服务链接和使用码借用别人上架的专家')" :icon="icon_url('/icons/external-expert.svg')"
     :facts="facts" :style="locale === 'en' ? { '--flip-label': '5em' } : undefined" start-back @remove="emit('remove')" @open="saved = { text, level }" @cancel="restore">
     <template #back>
       <label class="expert-card-field is-top">

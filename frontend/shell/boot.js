@@ -1447,9 +1447,19 @@ async function mount_verified_session({ manifest, verified, sw, session, native_
 
   const app_html = new TextDecoder().decode(loaded_core.get("/index.app.html").bytes);
   if (sw_ready) {
+    const icon_versions = {};
+    for (const [asset_path, entry] of Object.entries(manifest.files || {})) {
+      if (asset_path.startsWith("/icons/") && typeof entry?.sha256 === "string" && entry.sha256.length >= 12) {
+        icon_versions[asset_path] = entry.sha256.slice(0, 12);
+      }
+    }
+    window.__CODISCUSS_ICON_VERSIONS__ = icon_versions;
     mount_workspace_html(app_html, undefined);
   } else {
     // No-SW memory/Blob fallback (plain IP HTTP, restricted WebView, or first-load before SW controller claims).
+    // Known boundary: native HTML/CSS subresource loads (`<img>` for `/icons/*` and `@font-face` for KaTeX `.woff2`)
+    // bypass `window.fetch` and go straight to the entry origin; we intentionally avoid preloading ~1.2 MB of
+    // portraits/fonts over relay before mount in fallback mode.
     const blob_map = new Map();
     for (const [path, { bytes, entry }] of loaded_core.entries()) {
       if (path === "/index.app.html") continue;

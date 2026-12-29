@@ -20,6 +20,7 @@ export const SHELL_VERSION = 1;
 export const CAS_CACHE_NAME = "codiscuss-cas-v1";
 export const META_CACHE_NAME = "codiscuss-shell-meta-v1";
 export const WORKER_MANIFEST_PARAM = "_sw_m";
+export const PIN_STALE_TTL_MS = 24 * 60 * 60 * 1000;
 
 export const OFFICIAL_WEB_PUBLIC_JWK = Object.freeze({
   kty: "OKP",
@@ -94,6 +95,21 @@ export async function verify_bytes_sha256(bytes, expected_hex) {
   return actual === expected_hex;
 }
 
+function asset_cache_control(lookup_path, entry, url) {
+  const version = url?.searchParams?.get("v") || "";
+  const is_immutable_asset = lookup_path.startsWith("/icons/")
+    || (lookup_path.startsWith("/katex/fonts/") && lookup_path.endsWith(".woff2"));
+  if (
+    is_immutable_asset
+    && /^[0-9a-f]{12,64}$/.test(version)
+    && typeof entry?.sha256 === "string"
+    && entry.sha256.startsWith(version)
+  ) {
+    return "private, max-age=31536000, immutable";
+  }
+  return "no-store";
+}
+
 function should_bypass_pathname(pathname) {
   if (BYPASS_EXACT.has(pathname)) return true;
   return BYPASS_PREFIXES.some((prefix) => pathname.startsWith(prefix));
@@ -136,7 +152,7 @@ export function create_sw_runtime({
   const trusted_public_jwk = Object.freeze({ ...public_jwk });
   // In-memory hot caches (backed by META_CACHE_NAME across SW restarts).
   const manifests = new Map(); // manifest_hash -> manifest
-  const client_pins = new Map(); // client_id -> { hash, owner_id }
+  const client_pins = new Map(); // client_id -> { hash, owner_id, at }
   const pending_relay_fetches = new Map();
 
   const cas_url = (sha256) => `${origin}/_cas/${sha256}`;
@@ -214,7 +230,54 @@ export function create_sw_runtime({
     }
   }
 
-  async function read_cas(entry) {
+  async function prune_stale_pins({ max_age_ms = PIN_STALE_TTL_MS, now = Date.now() } = {}) {
+    if (!clients_api || typeof clients_api.matchAll !== "function") return 0;
+    let live_clients;
+    try {
+      live_clients = await clients_api.matchAll({ type: "all", includeUncontrolled: true });
+    } catch {
+      return 0;
+    }
+    const live_ids = new Set(Array.from(live_clients || [], (c) => c?.id).filter(Boolean));
+    const prefix = `${origin}/_meta/client/`;
+    const candidates = new Map(); // client_id -> record | null
+
+    for (const [cid, record] of client_pins.entries()) {
+      candidates.set(cid, record);
+    }
+
+    let meta = null;
+    if (caches_api) {
+      try {
+        meta = await caches_api.open(META_CACHE_NAME);
+        if (typeof meta.keys === "function") {
+          for (const req of await meta.keys()) {
+            const req_url = typeof req === "string" ? req : req?.url || "";
+            if (!req_url.startsWith(prefix)) continue;
+            const cid = decodeURIComponent(req_url.slice(prefix.length));
+            if (cid && !candidates.has(cid)) {
+              const hit = await meta.match(req_url);
+              const record = hit ? await hit.json().catch(() => null) : null;
+              candidates.set(cid, record);
+            }
+          }
+        }
+      } catch { /* fail safe: skip persistent scan */ }
+    }
+
+    let removed = 0;
+    for (const [cid, record] of candidates.entries()) {
+      // Never evict an active tab/worker, or a dedicated worker whose owning window tab is still alive.
+      if (live_ids.has(cid) || (record?.owner_id && live_ids.has(record.owner_id))) continue;
+      const pin_age = now - (Number(record?.at) || 0);
+      if (pin_age < max_age_ms) continue;
+      await delete_client_pin(cid);
+      removed += 1;
+    }
+    return removed;
+  }
+
+  async function read_cas(entry, cache_control = "no-store") {
     if (!caches_api) return null;
     const cache = await caches_api.open(CAS_CACHE_NAME);
     const hit = await cache.match(cas_url(entry.sha256));
@@ -228,7 +291,7 @@ export function create_sw_runtime({
       status: 200,
       headers: {
         "Content-Type": entry.type || "application/octet-stream",
-        "Cache-Control": "no-store",
+        "Cache-Control": cache_control,
         "X-CoDiscuss-CAS": entry.sha256,
       },
     });
@@ -251,7 +314,7 @@ export function create_sw_runtime({
     }
   }
 
-  async function try_same_origin_static(pathname, entry) {
+  async function try_same_origin_static(pathname, entry, cache_control = "no-store") {
     const target = `${origin}${pathname}?_cas_probe=${entry.sha256.slice(0, 12)}`;
     try {
       const response = await network_fetch(target, { cache: "no-store" });
@@ -264,7 +327,7 @@ export function create_sw_runtime({
         status: 200,
         headers: {
           "Content-Type": entry.type || "application/octet-stream",
-          "Cache-Control": "no-store",
+          "Cache-Control": cache_control,
           "X-CoDiscuss-CAS": entry.sha256,
         },
       });
@@ -311,11 +374,11 @@ export function create_sw_runtime({
     return null;
   }
 
-  async function resolve_asset(pathname, entry, manifest_hash, owner_client_id) {
-    const cached = await read_cas(entry);
+  async function resolve_asset(pathname, entry, manifest_hash, owner_client_id, cache_control = "no-store") {
+    const cached = await read_cas(entry, cache_control);
     if (cached) return cached;
 
-    const same_origin = await try_same_origin_static(pathname, entry);
+    const same_origin = await try_same_origin_static(pathname, entry, cache_control);
     if (same_origin) return same_origin;
 
     const win_client = await find_relay_window_client(manifest_hash, owner_client_id);
@@ -327,7 +390,7 @@ export function create_sw_runtime({
           status: 200,
           headers: {
             "Content-Type": entry.type || "application/octet-stream",
-            "Cache-Control": "no-store",
+            "Cache-Control": cache_control,
             "X-CoDiscuss-CAS": entry.sha256,
           },
         });
@@ -434,7 +497,9 @@ export function create_sw_runtime({
     }
 
     // Navigation requests (/, /r/<room>, /index.html, /o/..., /guest/...) always bypass to let the entry
-    // serve the thin shell (or public page); if an old clientId is navigating anew, drop its old pin on navigate.
+    // serve the thin shell (or public page). Do NOT delete `clientId`'s pin here: per Fetch spec, a navigate
+    // event's `clientId` identifies the initiating page (which may still be active), not the new document.
+    // Orphaned pins are cleaned up later by `prune_stale_pins()` after confirming they are no longer live.
     if (request.mode === "navigate" && url.pathname !== "/index.app.html") {
       return null;
     }
@@ -462,7 +527,8 @@ export function create_sw_runtime({
         });
       }
 
-      const resolved = await resolve_asset(lookup_path, entry, pin.hash, pin.owner_id);
+      const cache_control = asset_cache_control(lookup_path, entry, url);
+      const resolved = await resolve_asset(lookup_path, entry, pin.hash, pin.owner_id, cache_control);
       if (resolved) return resolved;
       return new Response("Pinned web asset unavailable", {
         status: 502,
@@ -474,6 +540,7 @@ export function create_sw_runtime({
   return {
     handle_message,
     match_fetch,
+    prune_stale_pins,
     _state: { manifests, client_pins },
   };
 }
@@ -491,7 +558,9 @@ if (typeof self !== "undefined" && typeof self.addEventListener === "function" &
   });
 
   self.addEventListener("activate", (event) => {
-    event.waitUntil(self.clients.claim());
+    event.waitUntil(
+      self.clients.claim().then(() => runtime.prune_stale_pins()).catch(() => {}),
+    );
   });
 
   self.addEventListener("message", (event) => {

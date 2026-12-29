@@ -204,24 +204,37 @@ function ensure_open_tab(session, id, activate = true) {
   session.float_dismissed = false;
 }
 
+/** Whether a side chat is a real persisted chat that has actually sent at least one message. */
+function is_real_sent_side_chat(session, id) {
+  if (id == null || is_draft_side_chat_id(id)) return false;
+  const detail = session.details?.get(id);
+  if (detail?.is_draft) return false;
+  const summary = (Array.isArray(session.chats) ? session.chats : []).find((item) => item.id === id);
+  const message_count = detail?.messages ? detail.messages.length : (summary?.message_count ?? 0);
+  return message_count > 0;
+}
+
 /**
  * Decide what the floating side chat capsule should show, or `null` when it must stay hidden.
+ * Unsent drafts and empty side chats never create a floating capsule.
  */
 export function side_chat_float_target(session, { is_share = false, pane_visible = false } = {}) {
   if (!session || is_share || pane_visible || session.float_dismissed) return null;
-  const open_ids = Array.isArray(session.open_ids) ? session.open_ids : [];
-  const chats = Array.isArray(session.chats) ? session.chats : [];
+  const open_ids = (Array.isArray(session.open_ids) ? session.open_ids : [])
+    .filter((id) => is_real_sent_side_chat(session, id));
+  const sent_chats = (Array.isArray(session.chats) ? session.chats : [])
+    .filter((item) => is_real_sent_side_chat(session, item?.id));
   let target_id = null;
   if (session.active_id != null && open_ids.includes(session.active_id)) {
     target_id = session.active_id;
   } else if (open_ids.length) {
     target_id = open_ids[open_ids.length - 1];
-  } else if (chats.length && chats[0]?.id != null) {
-    target_id = chats[0].id;
+  } else if (sent_chats.length && sent_chats[0]?.id != null) {
+    target_id = sent_chats[0].id;
   }
   if (target_id == null) return null;
-  const chat = session.details?.get(target_id) || chats.find((item) => item.id === target_id) || { id: target_id };
-  const count = open_ids.length || chats.length;
+  const chat = session.details?.get(target_id) || sent_chats.find((item) => item.id === target_id) || { id: target_id };
+  const count = open_ids.length || sent_chats.length;
   return { id: target_id, chat, count };
 }
 

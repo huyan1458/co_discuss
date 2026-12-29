@@ -582,13 +582,24 @@ async function kill_tree(pid) {
 }
 
 /**
+ * Whether the local speech program (`tts` or `stt`) is installed in its configured directory.
+ * @param {string} home The service home.
+ * @param {'tts' | 'stt'} id The local service.
+ * @returns {boolean} True when its executable exists.
+ */
+export function local_service_installed(home, id) {
+  const { program } = LOCAL_SERVICES[id];
+  return existsSync(join(speech_directory(home, id), 'cli', `${program}${LOCAL_EXE}`));
+}
+
+/**
  * One local service's state: `running` (its program listens), `other` (another program holds the port recorded for it,
  * left by a start whose supervisor was killed) or `stopped`. Without a recorded port it is not running: every start
  * records one, so another program on its preferred port only makes the next start pick another port.
  */
 async function local_service_status(home, id, { find, probe }) {
   const { program } = LOCAL_SERVICES[id];
-  const installed = existsSync(join(speech_directory(home, id), 'cli', `${program}${LOCAL_EXE}`));
+  const installed = local_service_installed(home, id);
   const port = local_port(home, id);
   if (!port) return { installed, port: LOCAL_SERVICES[id].port, pid: null, name: '', state: 'stopped' };
   const owner = await find(port);

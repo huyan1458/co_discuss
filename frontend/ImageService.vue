@@ -41,6 +41,7 @@ export function write_media_settings(bridge, scope, mode, input) {
 </script>
 
 <script setup>
+import { icon_url } from "./icon-url.js";
 import { use_model_search } from "./ModelEffortPicker.vue";
 /**
  * Image or video generation service for a room: adding it in Create Room or switching it on in Collaboration Settings
@@ -74,7 +75,7 @@ const unavailable = ref("");
 const add_row = ref(null);
 const description = computed(() => props.modelService ? t("用 Tripo 生成三维模型。")
   : props.video ? t("用兼容 OpenAI 的接口生视频。") : t("配置 API 生图，不影响订阅生图。"));
-const add_items = computed(() => [{ value: service_mode, name: LABEL, initials: props.modelService ? "T" : "OI", icon: props.modelService ? "/icons/tripo.svg" : "/icons/openai.svg", style: "codex",
+const add_items = computed(() => [{ value: service_mode, name: LABEL, initials: props.modelService ? "T" : "OI", icon: props.modelService ? icon_url("/icons/tripo.svg") : icon_url("/icons/openai.svg"), style: "codex",
   disabled: props.disabled || (props.video && Boolean(unavailable.value)), selected: props.enabled,
   title: unavailable.value ? t("需连接本机服务：{value1}", { value1: unavailable.value }) : props.enabled ? t("已添加") : LABEL,
   aria_label: props.modelService ? t("添加 Tripo") : props.video ? t("添加视频服务") : t("添加生图服务 {value1}", { value1: LABEL }) }]);
@@ -265,7 +266,7 @@ function remove() {
     :label="modelService ? t('添加 Tripo') : video ? t('添加视频服务') : t('添加生图服务')" :items="add_items" @add="add">
     <CapabilitySlot v-if="!enabled" empty>{{ modelService ? t('未添加。房间里的成员不能生成三维模型。') : video ? t('未添加。房间里的成员不能生成视频。') : t('未添加。此房间不能调用 API 生图。') }}</CapabilitySlot>
     <CapabilitySlot v-else-if="!editing" :name="active_label" :status="status" :detail="card_detail"
-      :icon="modelService ? '/icons/tripo.svg' : '/icons/openai.svg'" avatar-style="codex"
+      :icon="modelService ? icon_url('/icons/tripo.svg') : icon_url('/icons/openai.svg')" avatar-style="codex"
       :disabled="disabled" :settings-label="action_label" removable :remove-label="remove_label"
       @settings="open_settings" @remove="remove" />
     <ModelSettings v-else-if="modelService" :status="status" :disabled="disabled" @close="close_settings" @remove="remove">
@@ -278,7 +279,7 @@ function remove() {
       </label>
     </ModelSettings>
 
-    <CapabilitySlot v-else editing :name="active_label" :status="status" icon="/icons/openai.svg" avatar-style="codex"
+    <CapabilitySlot v-else editing :name="active_label" :status="status" :icon="icon_url('/icons/openai.svg')" avatar-style="codex"
       :disabled="disabled" :saving="saving" removable :remove-label="remove_label"
       @remove="remove" @cancel="cancel_settings" @done="finish_settings">
       <template #tools>

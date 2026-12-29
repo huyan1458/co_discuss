@@ -2102,16 +2102,24 @@ def free_view_snapshot(connection, room_id):
 
 def latest_handover(connection, room_id):
     """Allow runner restarts to find the last change even after the event page has moved on."""
-    row = connection.execute("""SELECT id,data FROM room_events WHERE room_id=? AND kind='handover.completed'
-                                ORDER BY id DESC LIMIT 1""", (room_id,)).fetchone()
+    row = connection.execute("""SELECT e.id,e.data FROM room_events e WHERE room_id=? AND kind='handover.completed'
+        AND NOT EXISTS (SELECT 1 FROM message_withdrawals w WHERE w.message_id=json_extract(e.data,'$.message_id'))
+        ORDER BY e.id DESC LIMIT 1""", (room_id,)).fetchone()
+    if not row:
+        row = connection.execute("""SELECT id,data FROM room_events WHERE room_id=? AND kind='handover.completed'
+                                    ORDER BY id DESC LIMIT 1""", (room_id,)).fetchone()
     if not row:
         return None
     data = json.loads(row["data"])
     receipt = data["receipt"]
     stale = connection.execute("SELECT 1 FROM message_withdrawals WHERE message_id=?", (data["message_id"],)).fetchone()
-    return {"id": row["id"], "message_id": data["message_id"], "cutoff_id": data["cutoff_id"],
+    result = {"id": row["id"], "message_id": data["message_id"], "cutoff_id": data["cutoff_id"],
             "member_map": receipt["member_map"], "stopped_execution_ids": receipt["stopped_execution_ids"],
             "stale": bool(stale)}
+    if data.get("mode") == "doc":
+        from .handover import document_facts
+        result.update(document_facts(connection, receipt), host=data["host"], members=data["members"])
+    return result
 
 
 def require_member(connection, room_id, token, name=None):
@@ -6352,6 +6360,16 @@ def retract_message(connection, room_id, message_id, token):
     # (e.g. the original request). Retain their audit headers, discard stale excerpts.
     for card in connection.execute("""SELECT m.id FROM messages m JOIN message_details d ON d.message_id=m.id
             WHERE m.room_id=? AND m.id>? AND d.kind='handover'""", (room_id, message_id)).fetchall():
+        # An immutable HANDOFF.md may contain the same excerpt. Withdraw its reference
+        # and stop any unclaimed review; do not interrupt unrelated host work.
+        if connection.execute("""SELECT 1 FROM attachments WHERE message_id=? AND actor='系统'
+                                 AND file_name='HANDOFF.md'""", (card["id"],)).fetchone():
+            connection.execute("""INSERT OR IGNORE INTO message_withdrawals(message_id,kind,created_at)
+                                  VALUES (?,'retracted',?)""", (card["id"], int(time.time())))
+            connection.execute("""UPDATE member_requests SET status='cancelled' WHERE room_id=?
+                                  AND chain_id=? AND purpose='notice' AND status='pending' AND message_id=(
+                                    SELECT id FROM messages WHERE room_id=? AND submission_id=?)""",
+                               (room_id, card["id"], room_id, f"notice-handover-doc:{card['id']}"))
         hidden = Text("来源消息已撤回，交接内容已隐藏。")
         connection.execute("UPDATE messages SET text=? WHERE id=?", (hidden, card["id"]))
         save_text(connection, "message", card["id"], "text", hidden)

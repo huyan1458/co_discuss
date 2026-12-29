@@ -773,7 +773,7 @@ function room_timing_mark(status, detail = {}) {
 }
 const room_reads = new Map();
 const DEFAULT_USER_LABEL = "User";
-const DEFAULT_USER_ICON = "/icons/user.svg";
+const DEFAULT_USER_ICON = "data:image/svg+xml;charset=utf-8,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%2224%22%20height%3D%2224%22%20viewBox%3D%220%200%2024%2024%22%20fill%3D%22none%22%3E%20%3Ctitle%3EUser%3C%2Ftitle%3E%20%3Crect%20width%3D%2224%22%20height%3D%2224%22%20fill%3D%22%230f8f83%22%2F%3E%20%3Cg%20transform%3D%22translate(1.2%201.2)%20scale(.9)%22%20stroke%3D%22%23fff5df%22%20stroke-width%3D%221.6%22%20stroke-linecap%3D%22round%22%3E%20%3Cpath%20d%3D%22M6.7%207.3A6%206%200%200%201%2018%2010.1V12c0%202.4-.4%204.7-1.2%206.8%22%2F%3E%20%3Cpath%20d%3D%22M6%2010.8c0%202.8-.4%204.8-1.2%206.5%22%2F%3E%20%3Cpath%20d%3D%22M8%2018.1c1-2%201.4-4.3%201.4-7.3a2.6%202.6%200%200%201%205.2%200c0%203.6-.4%206.3-1.6%209%22%2F%3E%20%3Cpath%20d%3D%22M12%2010.8c0%203.2-.4%205.4-1.4%207.5%22%2F%3E%20%3C%2Fg%3E%20%3C%2Fsvg%3E";
 // How a manual member learns it is its turn: it is pulled by the member.
 const MANUAL_TRIGGER_INSTRUCTION = "首次复制后，可由人工或软件原生定时触发；自行提交，不必每轮复制回答。";
 const MANAGEMENT_LOGIN_HINT = t('需要登录管理员账号或使用创建该房间的浏览器');
@@ -782,7 +782,7 @@ const THEMES = ["channel", "channel-light"];
 const SOURCE_LABELS = { room_relay_sent: t('跨房发送'), host_action: t('主持人操作'), demo: t('示例'), user: t('本人发言'), proxy: t('用户代发'), cli: t('CLI 发言'), api: t('API 发言'), url: t('历史 URL 发言'), host_proxy: t('主持人代发'), goal: "Goal" };
 const TURN_LABELS = { pending: t('待处理'), notified: t('已通知，待回答'), answered: t('已回答'), cancelled: t('已取消') };
 const PLATFORM_IDENTITIES = {
-  "用户": { label: "User", initials: "U", style: "user", icon: "/icons/user.svg", description: t('发起与协助') },
+  "用户": { label: "User", initials: "U", style: "user", icon: DEFAULT_USER_ICON, description: t('发起与协助') },
   Claude: { initials: "CL", style: "claude", icon: "/icons/claude.svg", description: t('AI 身份') },
   Codex: { initials: "CX", style: "codex", icon: "/icons/openai.svg", description: t('AI 身份') },
   CodeBuddy: { initials: "CB", style: "codebuddy", icon: "/icons/codebuddy.svg", description: t('AI 身份') },
@@ -809,10 +809,34 @@ const IDENTITIES = guest_identities(by_platform(PLATFORM_IDENTITIES, (identity, 
  * An external user writes as "guest:<id>", a name no platform owns: it shows the name the owner or the guest chose (the
  * room view's `labels`) and the external user mark, never the id.
  */
+function versioned_icon(path) {
+  const version = globalThis.__CODISCUSS_ICON_VERSIONS__?.[path];
+  return typeof path === "string" && path.startsWith("/icons/") && typeof version === "string" && /^[0-9a-f]{12,64}$/.test(version) && !path.includes("?")
+    ? `${path}?v=${version}`
+    : path;
+}
 function guest_identities(table) {
-  return new Proxy(table, { get: (target, name) => typeof name === "string" && name.startsWith("guest:")
-    ? { label: state.room?.labels?.[name] || t('外部用户'), icon: "/icons/external-user.svg", style: "external", description: t('外部用户') }
-    : target[name] });
+  const versioned_cache = new WeakMap();
+  const with_icon = (entry, cacheable) => {
+    if (!entry?.icon) return entry;
+    const icon = versioned_icon(entry.icon);
+    if (icon === entry.icon) return entry;
+    if (cacheable) {
+      const cached = versioned_cache.get(entry);
+      if (cached && cached.icon === icon && cached.label === entry.label && cached.style === entry.style && cached.description === entry.description) return cached;
+      const next = { ...entry, icon };
+      versioned_cache.set(entry, next);
+      return next;
+    }
+    return { ...entry, icon };
+  };
+  return new Proxy(table, { get: (target, name) => {
+    if (typeof name === "string" && name.startsWith("guest:")) {
+      return { label: state.room?.labels?.[name] || t('外部用户'), icon: versioned_icon("/icons/external-user.svg"), style: "external", description: t('外部用户') };
+    }
+    const entry = target[name];
+    return typeof name === "string" && Object.hasOwn(target, name) ? with_icon(entry, true) : with_icon(entry, false);
+  } });
 }
 
 /** An external member shows the vendor its computer reports; a custom endpoint, or none reported yet, shows the external mark. */
@@ -5275,6 +5299,42 @@ async function handover_room({ revision, submission_id, retire_ids, rows, host_k
   return result;
 }
 
+/**
+ * Generate a HANDOFF.md handover document without resetting kept members' sessions (#42822).
+ * Optionally moves non-host members to 已离开 or removed, and asks the current host for a task/scheduling analysis.
+ * @param {{ revision: string, submission_id: string, owner_note?: string, away_ids?: number[], remove_ids?: number[], ask_host?: boolean }} plan
+ * @returns {Promise<object>} The site's receipt (`message_id`, `attachment_id`, `file_name`, `free`, ...).
+ */
+async function handover_room_doc({ revision, submission_id, owner_note, away_ids, remove_ids, ask_host = true }) {
+  const room = shown_room(), room_id = room.id;
+  const result = await request_json(`/api/rooms/${encodeURIComponent(room_id)}/handover/doc`, {
+    method: "POST",
+    body: {
+      revision,
+      submission_id,
+      ...(owner_note ? { owner_note } : {}),
+      away_ids: Array.isArray(away_ids) ? away_ids : [],
+      remove_ids: Array.isArray(remove_ids) ? remove_ids : [],
+      ask_host: Boolean(ask_host),
+    },
+  });
+  const roster = result?.free || result?.free_view || null;
+  if (state.room?.id === room_id && roster && state.room.free) {
+    state.room.free = roster;
+    if (Array.isArray(roster.members)) state.room.members = roster.members;
+    if (roster.labels && typeof roster.labels === "object") state.room.labels = { ...state.room.labels, ...roster.labels };
+    if (roster.descriptions && typeof roster.descriptions === "object") state.room.descriptions = { ...state.room.descriptions, ...roster.descriptions };
+    const active_host = Array.isArray(roster.members) ? roster.members.find(item => item.role === "host" && item.status === "active") : null;
+    if (active_host) state.room.host = active_host.name;
+  }
+  room_config_versions.set(room_id, room_config_version(room_id) + 1);
+  if (state.room?.id === room_id) {
+    void refresh_room().catch(() => {});
+  }
+  publish_view();
+  return result;
+}
+
 /** Clear only the composer that produced the saved message. */
 async function finish_message(result, job) {
   const { room_id } = job;
@@ -9622,7 +9682,7 @@ function abort_relay_file(path, reason) {
 }
 
 /** Read once, sharing both in-flight reads and completed object URLs with the viewer. */
-function relay_file_url(path, { urgent = false, size = 0, box = null, cloud = null, on_progress } = {}) {
+function relay_file_url(path, { urgent = false, size = 0, box = null, cloud = null, on_progress, fresh = false, relay_only = false } = {}) {
   if (!relay_files.has(path)) {
     const controller = new AbortController(), { signal } = controller;
     relay_file_reads.set(path, controller);
@@ -9632,11 +9692,11 @@ function relay_file_url(path, { urgent = false, size = 0, box = null, cloud = nu
     const read_network = () => queue_relay_file(path, (parallel, promoted_size) => {
       if (PROJECT_MEDIA_PATH.test(path)) return read_project_media(path);
       const read = (read_signal, progress) => relay_room_bytes(path, { parallel, size: promoted_size || interest.size, signal: read_signal, on_progress: progress });
-      return cloud ? adaptive_attachment_read(cloud.file, signal, read, cloud) : read(signal, on_progress);
+      return cloud && !relay_only ? adaptive_attachment_read(cloud.file, signal, read, cloud) : read(signal, on_progress);
     }, interest.urgent, box, interest);
     const read = async () => {
       if (SHARE && !PROJECT_MEDIA_PATH.test(path)) return relay_room_bytes(path, { signal });
-      if (!cacheable) return read_network();
+      if (!cacheable || fresh) return read_network();
       relay_cache_checks.set(path, interest);
       const cached = await lookup_cached_attachment(scope, path);
       if (relay_cache_checks.get(path) !== interest) return null;
@@ -9838,13 +9898,21 @@ function backfill_attachment_image(file, path, url) {
 }
 
 /** Give one relayed image or media element its file; one that cannot be read keeps its name. */
-async function load_relay_media(media) {
+async function load_relay_media(media, { fresh = false, relay_only = false } = {}) {
   if (!media.isConnected || media.getAttribute("src") || relay_media_reads.has(media)) return;
   if (media.tagName === "IMG" && media.dataset.relayFailed) return;
   const path = media.dataset.relaySrc, box = relay_media_box(media);
+  const opened = Date.now();
+  let media_route = relay_only ? "cloud-media-fallback" : "direct", cloud_at = null, reported = false;
+  const report_auto_failure = (file_info, error_code = null) => {
+    if (reported || !file_info || image) return;
+    reported = true;
+    report_media_open(file_info, { opened, result: "failed", route: media_route, cloud_at, error_code, auto: true });
+  };
   const mark_failed = () => {
     if (media.isConnected && !media.getAttribute("src")) {
       media.dataset.relayFailed = "1";
+      report_auto_failure(file);
       if (media.tagName !== "IMG") show_attachment_media_error(media, t("媒体加载失败，请重试或下载。"));
     }
   };
@@ -9861,11 +9929,15 @@ async function load_relay_media(media) {
   const control = image ? box : box.querySelector("[data-attachment-more]") || box.querySelector("a[data-attachment-id]");
   const file = control && path.endsWith("/content") && relay_attachment_path(path) ? attachment_link_file(control) : null;
   if (file && !image && !file.content_type) file.content_type = `${media.tagName.toLowerCase()}/unknown`;
-  const cloud = file && can_cloud_open_attachment(file) ? {
+  const cloud = file && !relay_only && can_cloud_open_attachment(file) ? {
     file, native: !image, paint: image ? decode_cloud_image : (url, signal) => load_cloud_media_metadata(media.tagName, url, signal),
+    on_cloud: (enabled = true) => {
+      media_route = enabled ? "cloud" : "cloud-fallback";
+      if (enabled) cloud_at = Date.now();
+    },
   } : null;
   try {
-    const url = await relay_file_url(path, { box, ...(cloud ? { size: file.size, cloud } : {}) });
+    const url = await relay_file_url(path, { box, fresh, relay_only, ...(cloud ? { size: file.size, cloud } : {}) });
     if (!url || relay_media_reads.get(media) !== release) return;
     const scroller = media.closest(".channel-transcript");
     // Decoded first, the image has its size the moment it gets its file, so the growth and its offset share one frame.
@@ -9873,10 +9945,40 @@ async function load_relay_media(media) {
       new Promise(resolve => setTimeout(resolve, RELAY_MEDIA_DECODE_MS))]);
     await transcript_settled(scroller);
     if (relay_media_reads.get(media) === release) {
-      if (attachment_url_is_external(url)) media.addEventListener("error", () => {
+      const external = attachment_url_is_external(url);
+      if (external && image) media.addEventListener("error", () => {
         media.dataset.relayFailed = "1";
         media.removeAttribute("src");
       }, { once: true });
+      else if (!image && file) {
+        // Cloud links can fail between metadata probing and real mount (network reset, expired signature, truncated
+        // tail on non-faststart MP4). Fall back once to a direct relay blob without flashing the error card.
+        const can_fallback = external && !relay_only;
+        if (can_fallback) media.dataset.cloudFallbackPending = "1";
+        const on_error = () => {
+          media.removeEventListener("loadedmetadata", on_ready);
+          const code = Number(media.error?.code) || null;
+          if (code === 1) { delete media.dataset.cloudFallbackPending; return; }
+          const pending_fallback = media.dataset.cloudFallbackPending === "1";
+          delete media.dataset.cloudFallbackPending;
+          report_auto_failure(file, code);
+          if (pending_fallback || external) {
+            media.removeAttribute("src");
+            if (pending_fallback && media.readyState < HTMLMediaElement.HAVE_METADATA) {
+              delete media.dataset.relayFailed;
+              load_relay_media(media, { fresh: true, relay_only: true });
+            } else {
+              media.dataset.relayFailed = "1";
+            }
+          }
+        };
+        const on_ready = () => {
+          media.removeEventListener("error", on_error);
+          delete media.dataset.cloudFallbackPending;
+        };
+        media.addEventListener("error", on_error, { once: true });
+        media.addEventListener("loadedmetadata", on_ready, { once: true });
+      }
       finish_relay_media(media, url);
     }
   } catch { if (relay_media_reads.get(media) === release) mark_failed(); }
@@ -10030,7 +10132,14 @@ function mark_failed_media(event) {
   const media = event.target;
   const error = media.error;
   if (error?.code === 1) return;
-  const message = error?.code === 2 ? t("媒体加载失败，请重试或下载。")
+  // Let a pending cloud-to-relay fallback retry once silently before showing the error card.
+  if (media.dataset.cloudFallbackPending === "1" && media.readyState < HTMLMediaElement.HAVE_METADATA) return;
+  const code = Number(error?.code) || 0;
+  const message = code === 2 ? t("媒体加载失败，请重试或下载。")
+    : code === 3 ? t("媒体解码失败，请重试或下载。（错误码 {code}）", { code })
+    : code === 4 ? (media.readyState < HTMLMediaElement.HAVE_METADATA
+      ? t("媒体加载失败或格式不支持，请重试或下载。（错误码 {code}）", { code })
+      : t("浏览器无法播放这个文件的格式，请点下面的文件名下载后用本机软件打开。（错误码 {code}）", { code }))
     : media.readyState < HTMLMediaElement.HAVE_METADATA ? t("媒体加载失败或格式不支持，请重试或下载。")
     : t("浏览器无法播放这个文件的格式，请点下面的文件名下载后用本机软件打开。");
   show_attachment_media_error(media, message);
@@ -10050,7 +10159,16 @@ function show_attachment_media_error(media, message) {
     text.textContent = message;
   }
   box.dataset.failed = "1";
-  const retry = box.querySelector("[data-attachment-load]");
+  const manual_load = box.querySelector("[data-attachment-load]:not([data-cloud-load])");
+  let retry = box.querySelector("[data-attachment-retry]");
+  if (!manual_load && !retry && label) {
+    retry = document.createElement("button");
+    retry.type = "button";
+    retry.className = "attachment-media-retry";
+    retry.dataset.attachmentRetry = "1";
+    retry.textContent = t("重试");
+    label.append(retry);
+  }
   let load = box.querySelector("[data-cloud-load]");
   if (!load && label) {
     const link = box.querySelector(".attachment-media-bar a[data-attachment-id]");
@@ -10066,8 +10184,31 @@ function show_attachment_media_error(media, message) {
       label.append(load);
     }
   }
+  if (manual_load) manual_load.hidden = false;
   if (retry) retry.hidden = false;
   if (load) load.hidden = false;
+}
+
+function retry_failed_attachment_media(event) {
+  const button = event.target.closest?.("[data-attachment-retry]");
+  if (!button || button.disabled) return;
+  const box = button.closest(".attachment-media");
+  const media = box?.querySelector("audio, video");
+  if (!media) return;
+  event.preventDefault();
+  delete box.dataset.failed;
+  delete media.dataset.relayFailed;
+  const path = media.dataset.relaySrc;
+  if (path && !relay_files.own?.has(path)) {
+    release_relay_media(media);
+    const cached = relay_files.get(path);
+    // Drop the stale URL entry so retry fetches fresh bytes; do not revoke in case another element still uses it.
+    if (typeof cached === "string") relay_files.delete(path);
+    media.removeAttribute("src");
+    load_relay_media(media, { fresh: true });
+    return;
+  }
+  media.load();
 }
 
 function load_requested_attachment_media(event) {
@@ -10136,8 +10277,10 @@ function report_media_open(file, timing) {
   const machine = relay_machine;
   if (!machine || !state.remote_rooms) return;
   const since = at => at ? at - timing.opened : null;
+  const error_code = Number.isInteger(timing.error_code) ? timing.error_code : null;
   queue_relay_report(machine, { id: crypto.randomUUID(), kind: "media_open", at: Date.now(), size: Number(file.size) || 0,
-    route: timing.route, result: timing.result, switch_ms: since(timing.cloud_at), source_ms: since(timing.source_at), ready_ms: since(timing.ready_at) });
+    route: timing.route, result: timing.result, switch_ms: since(timing.cloud_at), source_ms: since(timing.source_at), ready_ms: since(timing.ready_at),
+    ...(error_code !== null ? { error_code } : {}), ...(timing.auto ? { auto: true } : {}) });
 }
 
 /** Time only a requested inline open, not media that a message happens to preload. */
@@ -10165,7 +10308,12 @@ function open_requested_attachment_media(media, box, button, file) {
     if (!timing.reported) { timing.reported = true; report_media_open(file, timing); }
   };
   const success = () => { timing.result = "ready"; timing.ready_at = Date.now(); first_hint?.(true); cloud_finish?.("native"); release(); };
-  const failed = () => { timing.result = "failed"; cloud_finish?.("failed"); release(); };
+  const failed = () => {
+    timing.result = "failed";
+    timing.error_code = Number(media.error?.code) || null;
+    cloud_finish?.("failed");
+    release();
+  };
   const show = async () => {
     try {
       if (manual_cloud) cloud_started = Date.now();
@@ -14889,6 +15037,7 @@ function preview_clicked_attachment(event) {
 function watch_room_files() {
   document.addEventListener("click", download_relay_file, true);
   document.addEventListener("click", load_requested_attachment_media, true);
+  document.addEventListener("click", retry_failed_attachment_media, true);
   // Media events do not bubble; captured here they still reach the document.
   document.addEventListener("play", load_played_attachment_media, true);
   document.addEventListener("click", download_object_file, true);
@@ -15980,7 +16129,7 @@ window.discuss_view = { snapshot: view_snapshot, write_field: write_view_field, 
     machines: admin_machines, create_machine_setup, release_machine: release_admin_machine, object_storage: admin_object_storage },
   device: { recent_timings: () => recent_relay_times.slice(), request: device_request, pair: pair_this_device, take_scanned: take_scanned_pairing, totp: device_totp, renew: renew_this_device, forget: forget_pairing,
     label: device_label, prompt_confirm: () => state.device.prompt?.run(), prompt_cancel: () => state.device.prompt?.cancel() },
-  request: request_json, handover_room, room_patch, rewind_plan, load_earlier_messages, load_messages_until, can_retract_message, identities: IDENTITIES, platform_identity: name => PLATFORM_IDENTITIES[name], display_name, mention_handles, mentioned_members, render_room_markdown, sources: SOURCE_LABELS,
+  request: request_json, handover_room, handover_room_doc, room_patch, rewind_plan, load_earlier_messages, load_messages_until, can_retract_message, identities: IDENTITIES, platform_identity: name => PLATFORM_IDENTITIES[name], display_name, mention_handles, mentioned_members, render_room_markdown, sources: SOURCE_LABELS,
   set_member_access, set_member_model, set_member_prompt, manage_experience, start_experience_intent, refine_with_moss, chat_with_moss, cancel_experience_reference, read_system_prompts, read_prompt_preview, read_experience_dispatches, save_system_prompts, set_member_adapter, reload_room_models, experience_notification_link, save_intervention_reason, service_tier_label, participant_speed_tier, speed_tier_badge, load_storage, clean_storage, read_attachment_usage, clear_attachments, read_member_skills, read_room_files, manage_room_files, room_daemons, save_project_to_cloud, project_cloud_status, upload_project_via_cloud, upload_to_cloud_space, save_cloud_thumbnail, cloud_thumbnail_url, download_project_via_cloud, download_project_entry, preview_cloud_file, opened_on_this_computer, can_open_local, is_local_open_blocked, open_project_local, upload_project_file, upload_project_file_local, download_project_file, download_project_folder, room_title, read_room_page, can_cloud_open_project_page, local_page_info, local_page_url, open_project_preview, uses_direct_project_preview, read_room_media, read_room_thumbnail, project_media_route, project_media_url, read_execution_details, interject_execution, read_member_chat, send_member_chat, stop_member_chat, read_side_chats, create_side_chat, read_side_chat, delete_side_chat, send_side_chat_message, stop_side_chat_message, decide_chat_approval, decide_execution_approval, pause_execution, limits_label, stop_reason_label, participant_model, participant_files, participant_session_hint, participant_access,
   turn_label, turn_guidance, round_groups, limit_rounds, progress_speaker, brief_meta, max_message_length: MAX_MESSAGE_LENGTH, provenance: message_provenance, format_time,
   download_private_attachment, discard_draft_upload, copy_text,

@@ -416,6 +416,15 @@ function edit_extras(value) {
   extras_dirty.value = JSON.stringify(value) !== JSON.stringify(saved_extra_directories.value);
 }
 const directories_editable = computed(() => view.value.access?.can_manage && !room.value.archived && view.value.launch.available);
+/** Short label for the locked main directory prefix: saved project name if matched, else the folder's own name. */
+const main_folder_label = computed(() => {
+  const path = saved.value?.project_directory || "";
+  if (!path) return "";
+  const normalize = (value) => String(value || "").replace(/[\\/]+$/, "").toLowerCase();
+  const key = normalize(path);
+  const project = (view.value.launch.projects || []).find((item) => normalize(item.path) === key);
+  return project?.name || path.split(/[\\/]+/).filter(Boolean).at(-1) || path;
+});
 
 /** Save the room's main project directory (once) or its extra ones; members work with them from their next execution. */
 async function save_directories() {
@@ -1104,8 +1113,8 @@ watch(() => [room.value.id, is_bot_window.value], () => {
           <!-- MOSS 主理人's working folder can be moved (its MEMORY.md moves with it); a missing folder can be re-selected or cleared. -->
           <ProjectDirectoryField v-if="(room.system_kind === 'steward' || saved.project_directory_missing || main_dirty) && directories_editable" :model-value="main_dirty ? main_draft : saved.project_directory" compact :disabled="saving_directories"
             @update:model-value="edit_main" />
-          <!-- Shaped like the extra directory rows below, but locked: the lock replaces the project picker, copy replaces removal. -->
-          <div v-else class="overview-main-box" :title="t('主目录，设置后不能更改')"><span class="overview-main-prefix"><UIcon name="i-lucide-lock" /></span>
+          <!-- Shaped like the extra directory rows below, but locked: the lock icon precedes the folder label, copy replaces removal. -->
+          <div v-else class="overview-main-box" :title="t('主目录，设置后不能更改')"><span class="overview-main-prefix"><UIcon name="i-lucide-lock" /><span class="overview-main-label">{{ main_folder_label }}</span></span>
             <span class="overview-main-path">{{ bridge.display_path(saved.project_directory) }}</span><span class="overview-main-tag">{{ t("主目录") }}</span>
             <UButton v-if="!view.launch.projects_restricted" icon="i-lucide-copy" color="neutral" variant="ghost" size="xs" class="self-center" :aria-label="t('复制项目目录')" :title="t('复制路径')" @click="act('copy', saved.project_directory)" /></div>
           <ExtraDirectoriesField :model-value="directories_draft" :disabled="!directories_editable || saving_directories" @update:model-value="edit_extras" />
@@ -1613,8 +1622,9 @@ watch(() => [room.value.id, is_bot_window.value], () => {
 .overview-main-box { display: flex; flex: 1; align-items: stretch; min-width: 0; min-height: 32px; border: 1px solid var(--ui-border-muted);
   border-radius: 6px; background: color-mix(in srgb, var(--ui-bg) 55%, transparent); cursor: default; }
 /* Matches ProjectDirectoryField's .project-prefix width (132px) so stacked directory paths line up. */
-.overview-main-prefix { display: inline-flex; flex-shrink: 0; align-items: center; justify-content: center; width: 132px; border-right: 1px solid var(--ui-border-muted); color: var(--ui-text-dimmed); }
-.overview-main-prefix > [class*="icon"] { width: 13px; height: 13px; }
+.overview-main-prefix { display: inline-flex; flex-shrink: 0; align-items: center; gap: 5px; width: 132px; padding: 0 8px 0 10px; border-right: 1px solid var(--ui-border-muted); color: var(--ui-text-muted); font-size: 12px; white-space: nowrap; }
+.overview-main-prefix > [class*="icon"] { flex-shrink: 0; width: 13px; height: 13px; color: var(--ui-text-dimmed); }
+.overview-main-label { flex: 1; min-width: 0; overflow: hidden; text-align: left; text-overflow: ellipsis; }
 .overview-main-path { flex: 1; min-width: 0; align-self: center; padding-inline: 10px; overflow: hidden; color: var(--ui-text); font-size: 14px; white-space: nowrap; text-overflow: ellipsis; }
 .overview-main-tag { flex-shrink: 0; align-self: center; margin-right: 8px; padding: 1px 6px; border-radius: 4px; background: var(--ui-bg-accented, rgba(255,255,255,.06)); color: var(--ui-text-muted); font-size: 11px; }
 .overview-directories-actions { display: flex; justify-content: flex-end; gap: 6px; }
@@ -1679,7 +1689,6 @@ watch(() => [room.value.id, is_bot_window.value], () => {
   .overview-project { padding: 10px; }
   .overview-project-head { margin-bottom: 8px; }
   .overview-directories { gap: 6px; }
-  .overview-main-prefix { width: 30px; }
   .overview-main-path { padding-inline: 8px; font-size: 13px; }
   /* A phone gives each setting the full width: its name sits above the value instead of a 112px column beside it. */
   .overview-settings > div { flex-direction: column; align-items: stretch; gap: 2px; padding: 7px 10px; }
@@ -1687,6 +1696,12 @@ watch(() => [room.value.id, is_bot_window.value], () => {
   .overview-group-head { gap: 4px 8px; }
   .overview-group-sync { gap: 4px; }
   .group-member-row { padding: 5px 8px; }
+}
+/* Matches ProjectDirectoryField's 600px layout: prefix and tags share the first line, path takes its own line below. */
+@media (max-width: 600px) {
+  .overview-main-box { flex-wrap: wrap; align-items: center; padding-right: 3px; }
+  .overview-main-prefix { flex: 1 1 0; width: auto; min-width: 0; min-height: 36px; border-right: 0; }
+  .overview-main-path { flex: 1 0 100%; order: 1; padding: 6px 8px; border-top: 1px solid var(--ui-border-muted); }
 }
 /* A member with a nickname also shows its ID, which AI messages, @ and records use. */
 .pb-storage { color: var(--ui-text-dimmed); font-size: 12px; }

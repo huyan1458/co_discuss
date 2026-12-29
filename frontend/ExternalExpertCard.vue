@@ -1,4 +1,5 @@
 <script setup>
+import { icon_url } from "./icon-url.js";
 /**
  * An external expert to be invited (new-room panel, invite dialog), on the shared turning frame (FlipCard.vue): the
  * front sums up what the inviter grants and what protects it (what it opens, the online site the link goes through),
@@ -37,7 +38,7 @@ const uid = useId();
 </script>
 
 <template>
-  <FlipCard :label="t('邀请外部专家')" :title="t('外部专家')" :subtitle="t('对方电脑上的 AI，只读本房间开放的内容')" icon="/icons/external-expert.svg"
+  <FlipCard :label="t('邀请外部专家')" :title="t('外部专家')" :subtitle="t('对方电脑上的 AI，只读本房间开放的内容')" :icon="icon_url('/icons/external-expert.svg')"
     :facts="facts" @remove="emit('remove')" @open="saved = { level }" @cancel="saved && (level = saved.level)">
     <template #back>
       <div class="expert-card-field">

@@ -62,6 +62,9 @@ function memory_cache_store() {
     async delete(url) {
       return map.delete(url);
     },
+    async keys() {
+      return [...map.keys()].map((url) => new Request(url));
+    },
   };
 }
 
@@ -1098,4 +1101,203 @@ test('create_connecting_display skips flash on fast cache hits and holds at leas
     ctrl.cancel();
     assert.equal(ctrl.remaining_ms(), 700);
   }
+});
+
+test('sw allows immutable browser caching only for /icons/* with matching hash query', async (t) => {
+  const root = make_temp(t, 'codiscuss-shell-icon-cache-');
+  const keys = make_ed25519_pair();
+  const icon_svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"></svg>';
+  const rel = await create_computer_release(root, '0.7.36', keys, { 'icons/claude.svg': icon_svg });
+  const icon_entry = rel.manifest.files['/icons/claude.svg'];
+  const app_entry = rel.manifest.files['/app.js'];
+  const icon_hash12 = icon_entry.sha256.slice(0, 12);
+  const app_hash12 = app_entry.sha256.slice(0, 12);
+
+  const sw = create_sw_runtime({
+    origin: SITE,
+    caches_api: memory_caches_api(),
+    public_jwk: keys.public_jwk,
+    network_fetch: async () => new Response('not found', { status: 404 }),
+  });
+  const pinned = await sw.handle_message({ type: 'codiscuss-pin-manifest', manifest: rel.manifest }, 'tab-icon-cache');
+  assert.equal(pinned.ok, true);
+
+  await sw.handle_message({
+    type: 'codiscuss-put-cas',
+    entry: icon_entry,
+    bytes: new TextEncoder().encode(icon_svg),
+  }, 'tab-icon-cache');
+  await sw.handle_message({
+    type: 'codiscuss-put-cas',
+    entry: app_entry,
+    bytes: new Uint8Array(readFileSync(join(rel.dir, 'web', 'app.js'))),
+  }, 'tab-icon-cache');
+
+  const fetch_sw = (path) => sw.match_fetch({
+    request: new Request(`${SITE}${path}`),
+    clientId: 'tab-icon-cache',
+  });
+
+  const hashed_icon = await fetch_sw(`/icons/claude.svg?v=${icon_hash12}`);
+  assert.equal(hashed_icon.status, 200);
+  assert.equal(hashed_icon.headers.get('Cache-Control'), 'private, max-age=31536000, immutable');
+
+  const bare_icon = await fetch_sw('/icons/claude.svg');
+  assert.equal(bare_icon.status, 200);
+  assert.equal(bare_icon.headers.get('Cache-Control'), 'no-store');
+
+  const wrong_hash_icon = await fetch_sw('/icons/claude.svg?v=000000000000');
+  assert.equal(wrong_hash_icon.status, 200);
+  assert.equal(wrong_hash_icon.headers.get('Cache-Control'), 'no-store');
+
+  const hashed_js = await fetch_sw(`/app.js?v=${app_hash12}`);
+  assert.equal(hashed_js.status, 200);
+  assert.equal(hashed_js.headers.get('Cache-Control'), 'no-store');
+});
+
+test('sw caches hashed KaTeX woff2 fonts, always re-verifies CAS SHA-256 on hot read, keeps initiating pin on navigate, and prunes only stale orphan pins', async (t) => {
+  const root = make_temp(t, 'codiscuss-shell-optimizations-');
+  const keys = make_ed25519_pair();
+  const font_bytes = Buffer.from('wOF2-fake-katex-main-regular-font-data');
+  const css_bytes = Buffer.from('@font-face{src:url(fonts/KaTeX_Main-Regular.woff2)}');
+  const rel = await create_computer_release(root, '0.7.36', keys, {
+    'katex/fonts/KaTeX_Main-Regular.woff2': font_bytes,
+    'katex/katex.min.css': css_bytes,
+  });
+  const font_entry = rel.manifest.files['/katex/fonts/KaTeX_Main-Regular.woff2'];
+  const css_entry = rel.manifest.files['/katex/katex.min.css'];
+  const font_hash12 = font_entry.sha256.slice(0, 12);
+  const css_hash12 = css_entry.sha256.slice(0, 12);
+  const shared_caches = memory_caches_api();
+
+  const live_clients = new Map([
+    ['tab-active', { id: 'tab-active', type: 'window' }],
+    ['worker-live', { id: 'worker-live', type: 'worker' }],
+  ]);
+  const clients_api = {
+    async get(id) { return live_clients.get(id) || null; },
+    async matchAll({ type = 'window' } = {}) {
+      const all = [...live_clients.values()];
+      return type === 'all' ? all : all.filter((c) => c.type === type);
+    },
+  };
+
+  let static_font_bytes = null;
+  let sw = create_sw_runtime({
+    origin: SITE,
+    caches_api: shared_caches,
+    clients_api,
+    public_jwk: keys.public_jwk,
+    network_fetch: async (url) => {
+      if (static_font_bytes && String(url).includes('/katex/fonts/KaTeX_Main-Regular.woff2?_cas_probe=')) {
+        return new Response(static_font_bytes, { status: 200 });
+      }
+      return new Response('not found', { status: 404 });
+    },
+  });
+
+  // 1. KaTeX woff2 immutable caching policy
+  assert.equal((await sw.handle_message({ type: 'codiscuss-pin-manifest', manifest: rel.manifest }, 'tab-active')).ok, true);
+  assert.equal((await sw.handle_message({ type: 'codiscuss-put-cas', entry: font_entry, bytes: new Uint8Array(font_bytes) }, 'tab-active')).ok, true);
+  assert.equal((await sw.handle_message({ type: 'codiscuss-put-cas', entry: css_entry, bytes: new Uint8Array(css_bytes) }, 'tab-active')).ok, true);
+
+  const fetch_sw = (path) => sw.match_fetch({ request: new Request(`${SITE}${path}`), clientId: 'tab-active' });
+  const hashed_font = await fetch_sw(`/katex/fonts/KaTeX_Main-Regular.woff2?v=${font_hash12}`);
+  assert.equal(hashed_font.status, 200);
+  assert.equal(hashed_font.headers.get('Cache-Control'), 'private, max-age=31536000, immutable');
+
+  const bare_font = await fetch_sw('/katex/fonts/KaTeX_Main-Regular.woff2');
+  assert.equal(bare_font.status, 200);
+  assert.equal(bare_font.headers.get('Cache-Control'), 'no-store');
+
+  const wrong_font = await fetch_sw('/katex/fonts/KaTeX_Main-Regular.woff2?v=000000000000');
+  assert.equal(wrong_font.status, 200);
+  assert.equal(wrong_font.headers.get('Cache-Control'), 'no-store');
+
+  const hashed_css = await fetch_sw(`/katex/katex.min.css?v=${css_hash12}`);
+  assert.equal(hashed_css.status, 200);
+  assert.equal(hashed_css.headers.get('Cache-Control'), 'no-store');
+
+  // 2. Blocker 1 regression: CAS hot reads always re-verify SHA-256 (same-length tamper, delete+rebuild, failed write)
+  assert.equal(sw._state.verified_cas_hashes, undefined, 'no in-memory hash-skip set retained');
+  const cas_cache = await shared_caches.open('codiscuss-cas-v1');
+  const cas_key = `${SITE}/_cas/${font_entry.sha256}`;
+
+  // 2a. Same-length tampering in shared Cache Storage during same SW lifetime must be evicted and refused (502, no tampered bytes)
+  const tampered_same_len = Buffer.from('X' + font_bytes.subarray(1).toString('utf8'));
+  assert.equal(tampered_same_len.length, font_bytes.length);
+  await cas_cache.put(cas_key, new Response(tampered_same_len));
+  const tampered_res = await fetch_sw(`/katex/fonts/KaTeX_Main-Regular.woff2?v=${font_hash12}`);
+  assert.equal(tampered_res.status, 502, 'same-length tampered CAS entry must never be returned');
+  assert.equal(await cas_cache.match(cas_key), null, 'tampered CAS entry must be evicted immediately');
+
+  // 2b. After eviction, a subsequent request rebuilds cleanly from valid bytes and re-populates CAS
+  static_font_bytes = font_bytes;
+  const rebuilt_res = await fetch_sw(`/katex/fonts/KaTeX_Main-Regular.woff2?v=${font_hash12}`);
+  assert.equal(rebuilt_res.status, 200);
+  assert.equal(Buffer.compare(Buffer.from(await rebuilt_res.arrayBuffer()), font_bytes), 0);
+  assert.ok(await cas_cache.match(cas_key), 'rebuilt valid entry re-cached in CAS');
+  static_font_bytes = null;
+
+  // 2c. Failed write (mismatch or cache.put error) does not poison subsequent reads or skip SHA-256 checks
+  const bad_put = await sw.handle_message({
+    type: 'codiscuss-put-cas',
+    entry: font_entry,
+    bytes: new Uint8Array(tampered_same_len),
+  }, 'tab-active');
+  assert.equal(bad_put.ok, false);
+  const orig_put = cas_cache.put.bind(cas_cache);
+  cas_cache.put = async () => { throw new Error('quota_exceeded'); };
+  try {
+    const quota_put = await sw.handle_message({
+      type: 'codiscuss-put-cas',
+      entry: font_entry,
+      bytes: new Uint8Array(font_bytes),
+    }, 'tab-active');
+    assert.equal(quota_put.ok, false);
+    assert.match(quota_put.error, /quota_exceeded/);
+  } finally {
+    cas_cache.put = orig_put;
+  }
+  const post_fail_res = await fetch_sw(`/katex/fonts/KaTeX_Main-Regular.woff2?v=${font_hash12}`);
+  assert.equal(post_fail_res.status, 200);
+  assert.equal(Buffer.compare(Buffer.from(await post_fail_res.arrayBuffer()), font_bytes), 0);
+
+  // 3. Blocker 2 regression: Navigating from an existing clientId must NOT delete that initiating page's pin
+  assert.equal((await sw.handle_message({ type: 'codiscuss-pin-manifest', manifest: rel.manifest }, 'tab-nav')).ok, true);
+  assert.equal(sw._state.client_pins.has('tab-nav'), true);
+  const nav_result = sw.match_fetch({
+    request: { url: `${SITE}/r/demo`, method: 'GET', mode: 'navigate', referrer: '' },
+    clientId: 'tab-nav',
+  });
+  assert.equal(nav_result, null, 'navigation still returns null synchronously');
+  assert.equal(sw._state.client_pins.has('tab-nav'), true, 'initiating clientId pin stays in memory after navigate');
+  const meta_cache = await shared_caches.open('codiscuss-shell-meta-v1');
+  assert.ok(await meta_cache.match(`${SITE}/_meta/client/tab-nav`), 'initiating clientId pin stays in META_CACHE_NAME after navigate');
+  const after_nav_asset = await sw.match_fetch({
+    request: new Request(`${SITE}/katex/fonts/KaTeX_Main-Regular.woff2?v=${font_hash12}`),
+    clientId: 'tab-nav',
+  });
+  assert.equal(after_nav_asset.status, 200);
+  assert.equal(after_nav_asset.headers.get('X-CoDiscuss-CAS'), font_entry.sha256, 'initiating page continues using its pinned manifest');
+
+  // 4. prune_stale_pins() deletes only expired orphaned pins and preserves active tabs, live workers, and workers of active tabs
+  const now = 1_700_000_000_000;
+  const ttl = 60_000;
+  const manifest_hash = (await verify_manifest_sw(rel.manifest, keys.public_jwk)).hash;
+  await meta_cache.put(`${SITE}/_meta/client/tab-active`, new Response(JSON.stringify({ hash: manifest_hash, owner_id: 'tab-active', at: now - ttl * 10 })));
+  await meta_cache.put(`${SITE}/_meta/client/worker-live`, new Response(JSON.stringify({ hash: manifest_hash, owner_id: 'tab-closed', at: now - ttl * 10 })));
+  await meta_cache.put(`${SITE}/_meta/client/worker-of-active-tab`, new Response(JSON.stringify({ hash: manifest_hash, owner_id: 'tab-active', at: now - ttl * 10 })));
+  await meta_cache.put(`${SITE}/_meta/client/tab-recent-orphan`, new Response(JSON.stringify({ hash: manifest_hash, owner_id: 'tab-recent-orphan', at: now - ttl / 2 })));
+  await meta_cache.put(`${SITE}/_meta/client/tab-expired-orphan`, new Response(JSON.stringify({ hash: manifest_hash, owner_id: 'tab-expired-orphan', at: now - ttl - 1 })));
+  await meta_cache.put(`${SITE}/_meta/client/worker-expired-orphan`, new Response(JSON.stringify({ hash: manifest_hash, owner_id: 'tab-gone', at: now - ttl - 1 })));
+
+  const pruned = await sw.prune_stale_pins({ max_age_ms: ttl, now });
+  assert.equal(pruned, 2);
+  assert.ok(await meta_cache.match(`${SITE}/_meta/client/tab-active`), 'active window tab preserved');
+  assert.ok(await meta_cache.match(`${SITE}/_meta/client/worker-live`), 'live worker preserved even if owner closed');
+  assert.ok(await meta_cache.match(`${SITE}/_meta/client/worker-of-active-tab`), 'worker owned by active tab preserved');
+  assert.ok(await meta_cache.match(`${SITE}/_meta/client/tab-recent-orphan`), 'recent orphan within TTL preserved');
+  assert.equal(await meta_cache.match(`${SITE}/_meta/client/tab-expired-orphan`), null, 'expired orphan tab removed');
+  assert.equal(await meta_cache.match(`${SITE}/_meta/client/worker-expired-orphan`), null, 'expired orphan worker removed');
 });

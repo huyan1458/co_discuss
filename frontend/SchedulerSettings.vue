@@ -1,4 +1,5 @@
 <script setup>
+import { icon_url } from "./icon-url.js";
 import { use_model_search } from "./ModelEffortPicker.vue";
 /**
  * Optional smart scheduling: the new-room form edits the draft for the room to create; the room's settings (`room`) edit
@@ -44,7 +45,7 @@ const providers = computed(() => Object.entries(view.value.launch.scheduler_prov
 const models = computed(() => bridge.sort_model_items((view.value.launch.scheduler_providers?.[scheduler.value.provider]?.models || []).map((id) => ({ label: id, value: id }))));
 const { items: model_items, on_input: search_models, on_open: reset_model_search } = use_model_search(() => models.value);
 // Brand marks for the add row and card; OpenAI's mark reuses the Codex avatar colors.
-const PROVIDER_ICONS = { jev: { icon: "/icons/typesafe.png" }, decisions: { icon: "/icons/openai.svg", style: "codex" } };
+const PROVIDER_ICONS = { jev: { icon: icon_url("/icons/typesafe.png") }, decisions: { icon: icon_url("/icons/openai.svg"), style: "codex" } };
 // Only one decision model per room fills a single slot: choosing another provider replaces the current one.
 const active = computed(() => Boolean(scheduler.value.enabled) && !props.blocker);
 const add_row = ref(null);

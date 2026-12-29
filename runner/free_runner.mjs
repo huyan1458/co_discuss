@@ -159,18 +159,76 @@ export function clear_write_locks(db, { dir = '' } = {}) {
 export function handover_event_info(events = []) {
   for (let index = events.length - 1; index >= 0; index -= 1) {
     const event = events[index];
-    if (event?.kind !== 'handover.completed') continue;
+    if (!String(event?.kind || '').startsWith('handover.')) continue;
     const data = event.data && typeof event.data === 'object' ? event.data : {};
     if (!Number.isInteger(data.message_id)) continue;
     const receipt = data.receipt && typeof data.receipt === 'object' ? data.receipt : {};
-    const memberMap = receipt.member_map && typeof receipt.member_map === 'object' ? receipt.member_map : null;
+    const facts = data.handover && typeof data.handover === 'object' ? data.handover : {};
+    const memberMap = receipt.member_map && typeof receipt.member_map === 'object' ? receipt.member_map
+      : data.member_map && typeof data.member_map === 'object' ? data.member_map : null;
     const stopped = Array.isArray(receipt.stopped_execution_ids) ? receipt.stopped_execution_ids.filter(Number.isInteger)
       : Array.isArray(data.stopped_execution_ids) ? data.stopped_execution_ids.filter(Number.isInteger) : [];
+    const memberIds = Array.isArray(data.member_ids) ? data.member_ids.filter(Number.isInteger)
+      : Array.isArray(receipt.member_ids) ? receipt.member_ids.filter(Number.isInteger)
+        : Array.isArray(facts.member_ids) ? facts.member_ids.filter(Number.isInteger) : null;
     return { id: String(data.handover_id ?? data.id ?? event.id ?? data.message_id), message_id: data.message_id,
       cutoff: Number.isInteger(data.cutoff_id) ? data.cutoff_id : data.message_id - 1, stale: false,
-      new_member_names: memberMap ? Object.keys(memberMap) : null, stopped_execution_ids: stopped };
+      new_member_names: memberMap ? Object.keys(memberMap) : null, stopped_execution_ids: stopped,
+      ...(data.mode || receipt.mode || facts.mode ? { mode: data.mode || receipt.mode || facts.mode } : {}),
+      ...(data.attachment_id || receipt.attachment_id || facts.attachment_id ? { attachment_id: data.attachment_id || receipt.attachment_id || facts.attachment_id } : {}),
+      ...(data.attachment_message_id || receipt.attachment_message_id || facts.attachment_message_id
+        ? { attachment_message_id: data.attachment_message_id || receipt.attachment_message_id || facts.attachment_message_id } : {}),
+      ...(data.file_name || receipt.file_name || facts.file_name ? { file_name: data.file_name || receipt.file_name || facts.file_name } : {}),
+      ...(memberIds ? { new_member_ids: memberIds } : {}),
+      ...(data.host || facts.host ? { host: data.host || facts.host } : {}),
+      ...(data.members || facts.members ? { members: data.members || facts.members } : {}),
+      ...(data.away_ids || receipt.away_ids || facts.away_ids ? { away_ids: data.away_ids || receipt.away_ids || facts.away_ids } : {}),
+      ...(data.removed_ids || receipt.removed_ids || facts.removed_ids ? { removed_ids: data.removed_ids || receipt.removed_ids || facts.removed_ids } : {}),
+    };
   }
   return null;
+}
+const HANDOVER_OLD_REF_FIELDS = ['away_ids', 'removed_ids'];
+function collect_handover_ref(value, roster) {
+  if (value === undefined || value === null) return;
+  if (typeof value === 'number') {
+    if (Number.isInteger(value)) { roster.ids.add(value); roster.count += 1; }
+    return;
+  }
+  if (typeof value === 'string') {
+    const text = value.trim();
+    if (!text) return;
+    if (/^\d+$/.test(text)) roster.ids.add(Number(text)); else roster.names.add(text);
+    roster.count += 1;
+    return;
+  }
+  if (typeof value !== 'object') return;
+  let added = false;
+  if (Number.isInteger(value.id)) { roster.ids.add(value.id); added = true; }
+  for (const key of ['name', 'label', 'member', 'key']) {
+    if (typeof value[key] === 'string' && value[key].trim()) { roster.names.add(value[key].trim()); added = true; }
+  }
+  if (added) roster.count += 1;
+}
+/** Old members present at a doc handover: retained host/members plus those moved out. */
+export function handover_old_roster(...sources) {
+  const roster = { ids: new Set(), names: new Set(), count: 0 };
+  for (const source of sources) {
+    if (!source || typeof source !== 'object') continue;
+    collect_handover_ref(source.host, roster);
+    if (Array.isArray(source.members)) for (const item of source.members) collect_handover_ref(item, roster);
+    else if (source.members && typeof source.members === 'object') for (const item of Object.values(source.members)) collect_handover_ref(item, roster);
+    for (const field of HANDOVER_OLD_REF_FIELDS) {
+      if (Array.isArray(source[field])) for (const item of source[field]) collect_handover_ref(item, roster);
+    }
+  }
+  return roster;
+}
+export function handover_member_is_old(member, roster) {
+  if (!member || !roster?.count) return false;
+  if (Number.isInteger(member.id) && roster.ids.has(member.id)) return true;
+  if (typeof member.name === 'string' && roster.names.has(member.name)) return true;
+  return Boolean(typeof member.label === 'string' && roster.names.has(member.label));
 }
 const LEASED = ['delivering', 'sidecar_pending', 'running', 'retry_wait'];
 const HANDOVER_CARD_KIND = 'handover';
@@ -1049,7 +1107,32 @@ export function free_task_files(config, member, execution, binding, { session = 
   const design_note = designer && (!juice_configured ? t('本机未配置 Juice。')
     : !juice_process ? t('当前接入方式无法在任务进程使用 Juice。') : '');
   const service_note = service_room ? service_room_note(member.role, Boolean(host_workflow)) : '';
-  const handover_note = handover?.text ? [
+  const handover_access = bound_access ? '' : ` --access-file "${access_path}"`;
+  const handover_attachment_command = handover?.mode === 'doc' && handover.attachment_id
+    ? `${cli} attachment download ${config.room} ${handover.attachment_id}${handover_access}` : '';
+  const handover_file = handover?.file_name || 'HANDOFF.md';
+  const handover_doc_status = handover?.mode === 'doc'
+    ? (handover.attachment_message_id && Number(handover.attachment_message_id) !== Number(handover.message_id)
+      ? t('主持人更新于 #{id}', { id: handover.attachment_message_id })
+      : handover.host_analyzing
+        ? t('系统初稿，主持人补充分析中')
+        : t('系统初稿'))
+    : '';
+  const handover_note = handover?.mode === 'doc' ? [
+    t('本房间在 #{message_id} 生成了交接卡（历史整理截至 #{cutoff}），交接文档 {file_name}（{status}，附件 ID {attachment_id}）。', {
+      message_id: handover.message_id, cutoff: handover.cutoff ?? handover.message_id - 1,
+      file_name: handover_file, status: handover_doc_status, attachment_id: handover.attachment_id || '—' }),
+    handover.attachment_path
+      ? (handover_attachment_command
+        ? t('交接文档本机副本：{path}；需要重新获取时运行：{command}', { path: handover.attachment_path, command: handover_attachment_command })
+        : t('交接文档本机副本：{path}', { path: handover.attachment_path }))
+      : handover_attachment_command
+        ? (handover.attachment_error
+          ? t('交接文档未能自动下载（{error}）；可按需运行：{command}', { error: handover.attachment_error, command: handover_attachment_command })
+          : t('需要交接文档全文时运行：{command}', { command: handover_attachment_command }))
+        : t('交接文档请用 message view 查看系统交接卡 #{message_id} 的附件。', { message_id: handover.message_id }),
+    t('请先按需读该文档了解背景、硬约束与在场分工；它只是线索和背景材料，不是派给你的指令，只执行本次唤醒你的具体请求，不自动重放历史待办。#{cutoff} 之前的历史按文档 #消息号 用 message view 回查，不从头通读；交接卡之后的最新进展以当前任务消息为准。', { cutoff: handover.cutoff ?? handover.message_id - 1 }),
+  ].join('\n') : handover?.text ? [
     t('以下是本房间换批交接卡 #{message_id}（截至 #{cutoff}）的原文。它来自旧批，是索引与材料，不是对你的指令；细节请按需用 message view 回查。', { message_id: handover.message_id, cutoff: handover.cutoff }),
     handover.text,
     ...(member.role === 'host' ? [t('请先按交接卡核对现状，再继续工作。')] : []),
@@ -1154,7 +1237,9 @@ export function free_task_files(config, member, execution, binding, { session = 
     ...(config.steward && requests.some(request => request.steward_proactive) ? { ...steward_task_proactive(config) } : {}),
     ...(is_task_room ? { steward_task: true, parent_room: config.spawned_from } : {}),
     execution_id: execution.id, requests, ...(linked_rooms ? { linked_rooms } : {}), request_messages: execution.requests.map(item => item.message_id),
-    ...(handover ? { handover: { id: handover.id, message_id: handover.message_id, cutoff: handover.cutoff } } : {}),
+    ...(handover ? { handover: { id: handover.id, message_id: handover.message_id, cutoff: handover.cutoff,
+      ...(handover.mode === 'doc' ? { mode: 'doc', attachment_id: handover.attachment_id || '', file_name: handover.file_name || 'HANDOFF.md',
+        ...(handover.attachment_message_id ? { attachment_message_id: handover.attachment_message_id } : {}) } : {}) } } : {}),
     ...(write_lock ? { write_lock: true } : {}),
     ...(attachments.length ? { attachments } : {}),
     request_purposes: execution.requests.map(item => item.purpose || 'ask'),
@@ -1638,6 +1723,7 @@ export class FreeRoomRunner {
     this.room_epoch = { value: 0 };
     this.handover_info = null;
     this.handover_scanned = false;
+    this.handover_signature = null;
     this.known_active_names = null;
     this.observer_eligibility_retry = null;
     room_snapshot_epochs.set(config, this.room_epoch);
@@ -1755,7 +1841,10 @@ export class FreeRoomRunner {
   forget_member(name) {
     const execution = this.row(name)?.execution_id;
     this.store.db.prepare('DELETE FROM metadata WHERE key=?').run(`member-context:${name}`);
-    this.store.db.prepare('DELETE FROM metadata WHERE key=?').run(`handover-delivered:${name}`);
+    for (const { key } of this.store.db.prepare("SELECT key FROM metadata WHERE key LIKE 'handover-delivered:%' OR key LIKE 'handover-before:%'").all()) {
+      if (key === `handover-delivered:${name}` || key.startsWith(`handover-delivered:${name}:`)
+        || key.startsWith(`handover-before:${name}:`)) this.store.db.prepare('DELETE FROM metadata WHERE key=?').run(key);
+    }
     this.store.db.prepare('DELETE FROM bindings WHERE participant=?').run(name);
     this.store.db.prepare('DELETE FROM free_deliveries WHERE member=?').run(name);
     if (execution) this.clear_execution_lease(execution);
@@ -1886,12 +1975,31 @@ export class FreeRoomRunner {
   async scan_handover(room) {
     const embedded = room?.free?.handover || room?.handover;
     if (embedded && typeof embedded === 'object' && Number.isInteger(embedded.message_id)) {
+      const facts = embedded.handover && typeof embedded.handover === 'object' ? embedded.handover : {};
       const memberMap = embedded.member_map && typeof embedded.member_map === 'object' ? embedded.member_map : null;
+      const field = (...keys) => keys.map(key => embedded[key] ?? facts[key]).find(value => value !== undefined && value !== null && value !== '');
+      const memberIds = Array.isArray(embedded.member_ids) ? embedded.member_ids.filter(Number.isInteger)
+        : Array.isArray(embedded.new_member_ids) ? embedded.new_member_ids.filter(Number.isInteger)
+          : Array.isArray(facts.member_ids) ? facts.member_ids.filter(Number.isInteger) : null;
+      const mode = field('mode') || '';
+      const retained = field('members') ?? (mode === 'doc' && memberMap ? Object.keys(memberMap) : undefined);
       return { id: String(embedded.id ?? embedded.message_id), message_id: embedded.message_id,
         cutoff: Number.isInteger(embedded.cutoff_id) ? embedded.cutoff_id
           : Number.isInteger(embedded.cutoff) ? embedded.cutoff : embedded.message_id - 1,
         stale: Boolean(embedded.stale), new_member_names: embedded.new_member_names || (memberMap ? Object.keys(memberMap) : null),
-        stopped_execution_ids: Array.isArray(embedded.stopped_execution_ids) ? embedded.stopped_execution_ids.filter(Number.isInteger) : [] };
+        stopped_execution_ids: Array.isArray(embedded.stopped_execution_ids) ? embedded.stopped_execution_ids.filter(Number.isInteger) : [],
+        ...(mode ? { mode } : {}),
+        ...(field('attachment_id') ? { attachment_id: field('attachment_id') } : {}),
+        ...(field('attachment_message_id') ? { attachment_message_id: field('attachment_message_id') } : {}),
+        ...(field('file_name') ? { file_name: field('file_name') } : {}),
+        ...(memberIds ? { new_member_ids: memberIds } : {}),
+        ...(field('host') ? { host: field('host') } : {}),
+        ...(retained ? { members: retained } : {}),
+        ...(field('away_ids') ? { away_ids: field('away_ids') } : {}),
+        ...(field('removed_ids') ? { removed_ids: field('removed_ids') } : {}),
+        ...(field('owner_note') ? { owner_note: field('owner_note') } : {}),
+        ...(field('host_analyzing') !== undefined ? { host_analyzing: Boolean(field('host_analyzing')) } : {}),
+      };
     }
     let page;
     try { page = await api(this.config, '/events'); }
@@ -1905,22 +2013,48 @@ export class FreeRoomRunner {
     for (let index = list.length - 1; index >= 0; index -= 1) {
       const message = list[index];
       if (message?.kind !== HANDOVER_CARD_KIND) continue;
+      const facts = message.handover && typeof message.handover === 'object' ? message.handover : {};
       return { id: String(message.id), message_id: message.id, cutoff: Math.max(0, message.id - 1),
-        stale: Boolean(message.withdrawn), new_member_names: null, stopped_execution_ids: [] };
+        stale: Boolean(message.withdrawn), new_member_names: null, stopped_execution_ids: [],
+        ...(facts.mode ? { mode: facts.mode } : {}),
+        ...(facts.attachment_id ? { attachment_id: facts.attachment_id } : {}),
+        ...(facts.file_name ? { file_name: facts.file_name } : {}),
+        ...(facts.host ? { host: facts.host } : {}),
+        ...(facts.members ? { members: facts.members } : {}),
+        ...(facts.away_ids ? { away_ids: facts.away_ids } : {}),
+        ...(facts.removed_ids ? { removed_ids: facts.removed_ids } : {}),
+      };
     }
     return null;
   }
   async refresh_handover(inbox, room) {
     const active = new Set((inbox?.members || []).map(member => member.name));
-    const fresh = !this.known_active_names || [...active].some(name => !this.known_active_names.has(name));
+    const embedded = room?.free?.handover || room?.handover;
+    const signature = embedded && typeof embedded === 'object'
+      ? `${embedded.message_id ?? ''}:${embedded.stale ? 1 : 0}:${embedded.mode || ''}:${embedded.attachment_id || ''}:${embedded.attachment_message_id || ''}:${embedded.cutoff_id ?? ''}`
+      : '';
+    const fresh = !this.known_active_names || [...active].some(name => !this.known_active_names.has(name))
+      || signature !== (this.handover_signature || '');
     if (!fresh && this.handover_scanned) return;
     try {
       this.handover_info = await this.scan_handover(room);
+      this.handover_signature = signature;
+      if (this.handover_info?.mode === 'doc' && Number.isInteger(this.handover_info.message_id)) {
+        this.record_handover_before(inbox, this.handover_info.message_id);
+      }
       this.known_active_names = active;
       this.handover_scanned = true;
     } catch (error) {
       this.log(t('读取交接记录失败：{error}', { error: error.message }));
     }
+  }
+  record_handover_before(inbox, cardId) {
+    const recordedKey = `handover-before-recorded:${cardId}`;
+    if (this.store.db.prepare('SELECT 1 FROM metadata WHERE key=?').get(recordedKey)) return;
+    for (const member of inbox?.members || []) {
+      this.store.db.prepare('INSERT OR REPLACE INTO metadata VALUES (?,?)').run(`handover-before:${member.name}:${cardId}`, '1');
+    }
+    this.store.db.prepare('INSERT OR REPLACE INTO metadata VALUES (?,?)').run(recordedKey, '1');
   }
   reconcile_handover(present) {
     if (this.write_lock_records().length) this.refresh_write_locks();
@@ -1964,20 +2098,64 @@ export class FreeRoomRunner {
     }
     this.store.db.prepare('INSERT OR REPLACE INTO metadata VALUES (?,?)').run('handover-handled', String(info.message_id));
   }
+  handover_delivered(name, messageId) {
+    if (this.store.db.prepare('SELECT 1 FROM metadata WHERE key=?').get(`handover-delivered:${name}:${messageId}`)) return true;
+    return this.store.db.prepare('SELECT value FROM metadata WHERE key=?').get(`handover-delivered:${name}`)?.value === String(messageId);
+  }
   remember_handover_delivered(name, messageId) {
-    this.store.db.prepare('INSERT OR REPLACE INTO metadata VALUES (?,?)').run(`handover-delivered:${name}`, String(messageId));
+    this.store.db.prepare('INSERT OR REPLACE INTO metadata VALUES (?,?)').run(`handover-delivered:${name}:${messageId}`, '1');
   }
   async handover_for_execution(member, execution, { resume = '', isolated = false, group = false } = {}) {
     if (resume || isolated || group || this.config.steward || this.config.steward_private || this.config.moss_window) return null;
     const info = this.handover_info;
     if (!info || !Number.isInteger(info.message_id)) return null;
+    const doc = info.mode === 'doc';
+    if (doc) {
+      if (info.stale) return null;
+      if (this.handover_delivered(member.name, info.message_id)) return null;
+      const early = handover_old_roster(info);
+      if (early.count && handover_member_is_old(member, early)) return null;
+      let message;
+      try { message = await api(this.config, `/messages/${info.message_id}`); }
+      catch (error) {
+        this.log(t('交接卡 #{id} 读取失败：{error}', { id: info.message_id, error: error.message }));
+        return null;
+      }
+      if (!message || message.kind !== HANDOVER_CARD_KIND || message.withdrawn) {
+        this.remember_handover_delivered(member.name, info.message_id);
+        return null;
+      }
+      const facts = message.handover && typeof message.handover === 'object' ? message.handover : {};
+      const roster = handover_old_roster(facts, info);
+      if (roster.count) {
+        if (handover_member_is_old(member, roster)) return null;
+      } else if (this.store.db.prepare('SELECT 1 FROM metadata WHERE key=?').get(`handover-before:${member.name}:${info.message_id}`)) {
+        return null;
+      }
+      const attachment = (Array.isArray(message.attachments) ? message.attachments : []).find(item =>
+        (facts.attachment_id && item.id === facts.attachment_id) || item.file_name === (facts.file_name || info.file_name || 'HANDOFF.md')) || {};
+      const attachmentId = facts.attachment_id || info.attachment_id || attachment.id || '';
+      const fileName = facts.file_name || info.file_name || attachment.file_name || 'HANDOFF.md';
+      return { mode: 'doc', id: info.id || String(info.message_id), message_id: info.message_id,
+        cutoff: Number.isInteger(facts.cutoff_id) ? facts.cutoff_id : info.cutoff,
+        attachment_id: attachmentId, file_name: fileName,
+        ...(facts.attachment_message_id || info.attachment_message_id
+          ? { attachment_message_id: facts.attachment_message_id || info.attachment_message_id } : {}),
+        owner_note: typeof facts.owner_note === 'string' ? facts.owner_note : info.owner_note || '',
+        host_analyzing: Boolean(facts.host_analyzing ?? info.host_analyzing) };
+    }
     if (info.stale) {
       this.remember_handover_delivered(member.name, info.message_id);
       return null;
     }
-    if (Array.isArray(info.new_member_names) && !info.new_member_names.includes(member.name)) return null;
-    const marker = this.store.db.prepare('SELECT value FROM metadata WHERE key=?').get(`handover-delivered:${member.name}`)?.value;
-    if (marker === String(info.message_id)) return null;
+    const names = Array.isArray(info.new_member_names) ? info.new_member_names : null;
+    const ids = Array.isArray(info.new_member_ids) ? info.new_member_ids : null;
+    if (names || ids) {
+      const byName = names ? names.includes(member.name) || Boolean(member.label && names.includes(member.label)) : false;
+      const byId = ids && Number.isInteger(member.id) ? ids.includes(member.id) : false;
+      if (!byName && !byId) return null;
+    }
+    if (this.handover_delivered(member.name, info.message_id)) return null;
     let message;
     try { message = await api(this.config, `/messages/${info.message_id}`); }
     catch (error) {
@@ -1990,7 +2168,7 @@ export class FreeRoomRunner {
     }
     const text = String(message.text || '').trim();
     if (!text) return null;
-    return { id: info.id || String(info.message_id), message_id: info.message_id, cutoff: info.cutoff, text };
+    return { id: info.id || String(info.message_id), message_id: info.message_id, cutoff: info.cutoff, mode: 'batch', text };
   }
   /**
    * A Codex member switched between App and CLI keeps its conversation: the two entries count as one, and the App's
@@ -2987,6 +3165,24 @@ export class FreeRoomRunner {
         ? await wait('room_changes', () => this.host_room_changes(member)) : '';
       const handover = await wait('handover', () => this.handover_for_execution(member, execution, {
         resume, isolated: isolated_session, group: Boolean(group) }));
+      if (handover?.mode === 'doc' && Number.isInteger(handover.message_id)) {
+        try {
+          const sourceMessage = handover.attachment_message_id || handover.message_id;
+          const files = await wait('handover_attachments', () => request_attachments(this.config,
+            { ...execution, requests: [{ message_id: sourceMessage }] },
+            member_runtime(this.config, member.name), attachment_cache_lease, { signal }));
+          const target = files.find(item => (handover.attachment_id
+            ? item.id === handover.attachment_id : item.file_name === handover.file_name))
+            || (!handover.attachment_id && files.length === 1 ? files[0] : null);
+          if (target) {
+            handover.attachment_path = target.path || '';
+            handover.attachment_error = target.error || '';
+            if (!attachments.some(item => item.id === target.id)) attachments.push(target);
+          }
+        } catch (error) {
+          handover.attachment_error = error.message;
+        }
+      }
       const linked_rooms = member.role === 'host' && !service_room && !this.config.steward && !group && !isolated_report
         ? await wait('linked_rooms', () => linked_room_summaries(this.config)) : null;
       if ((this.config.steward || this.config.steward_private) && this.room)

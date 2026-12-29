@@ -302,10 +302,16 @@ test("side chat float capsule visibility, dismiss, and reopen", () => {
   // Hidden when empty.
   assert.equal(side_chat_float_target(session, { is_share: false, pane_visible: false }), null);
 
-  // Shows when a draft exists and pane is hidden.
+  // Unsent drafts and empty side chats never create a floating capsule.
   const draft = open_side_chat_draft({ room_id: "room-float", parent_member_id: 1, fork_after_message_id: 99 }, { key });
+  assert.equal(side_chat_float_target(session, { is_share: false, pane_visible: false }), null);
+  session.chats.push({ id: 54, mode: "native", fork_after_message_id: 98, message_count: 0 });
+  assert.equal(side_chat_float_target(session, { is_share: false, pane_visible: false }), null);
+
+  // Shows once a persisted side chat actually has sent messages and pane is hidden.
+  session.chats.push({ id: 55, mode: "native", fork_after_message_id: 99, message_count: 1 });
   const t1 = side_chat_float_target(session, { is_share: false, pane_visible: false });
-  assert.equal(t1.id, draft.id);
+  assert.equal(t1.id, 55);
   assert.equal(t1.count, 1);
 
   // Hidden when share page or side chat pane is visible.
@@ -313,13 +319,12 @@ test("side chat float capsule visibility, dismiss, and reopen", () => {
   assert.equal(side_chat_float_target(session, { is_share: false, pane_visible: true }), null);
 
   // Dismiss drops draft and keeps persisted history intact.
-  session.chats.push({ id: 55, mode: "native", fork_after_message_id: 99, message_count: 1 });
   dismiss_side_chat_float({ key });
   assert.equal(side_chat_float_target(session, { is_share: false, pane_visible: false }), null);
   assert.equal(session.details.has(draft.id), false);
-  assert.equal(session.chats.length, 1);
+  assert.equal(session.chats.length, 2);
 
-  // Reopening a history tab clears dismissed flag and restores the capsule when hidden again.
+  // Reopening a sent history tab clears dismissed flag and restores the capsule when hidden again.
   select_side_chat_tab(55, { key });
   const t2 = side_chat_float_target(session, { is_share: false, pane_visible: false });
   assert.equal(t2.id, 55);

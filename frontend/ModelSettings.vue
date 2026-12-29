@@ -1,4 +1,5 @@
 <script setup>
+import { icon_url } from "./icon-url.js";
 import { computed, inject, onMounted, ref } from "vue";
 import { cached_media_settings, read_media_settings, write_media_settings } from "./ImageService.vue";
 import CapabilitySlot from "./CapabilitySlot.vue";
@@ -43,7 +44,7 @@ async function save(clear = false) {
 </script>
 
 <template>
-  <CapabilitySlot editing name="Tripo" icon="/icons/tripo.svg" avatar-style="codex" :status="status" :disabled="disabled"
+  <CapabilitySlot editing name="Tripo" :icon="icon_url('/icons/tripo.svg')" avatar-style="codex" :status="status" :disabled="disabled"
     :saving="saving" removable :remove-label="t('移出 Tripo')" @remove="$emit('remove')" @cancel="$emit('close')" @done="save()">
     <template #tools>
       <UButton type="button" variant="ghost" color="error" size="xs" :disabled="disabled || saving || !settings?.configured" @click="save(true)">{{ t('清除密钥') }}</UButton>

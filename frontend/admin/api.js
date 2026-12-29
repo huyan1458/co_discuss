@@ -1,4 +1,5 @@
 /** Calls to the management panel's own API; the server accepts them only from this page with its session. */
+import { icon_url } from "../icon-url.js";
 import { t } from "../i18n.js";
 
 /**
@@ -22,7 +23,7 @@ const PROVIDER_ICONS = { OpenAI: "openai", Anthropic: "claude", DeepSeek: "deeps
 
 /** The icon file of a provider preset, or "" for one without. */
 export function provider_icon(key) {
-  return PROVIDER_ICONS[key] ? `/icons/${PROVIDER_ICONS[key]}.svg` : "";
+  return PROVIDER_ICONS[key] ? icon_url(`/icons/${PROVIDER_ICONS[key]}.svg`) : "";
 }
 
 /** The preset whose address a saved key belongs to, so the key list can show its name and icon. */

@@ -314,10 +314,12 @@ def icon_content_type(name):
 
 
 # Serve bundled images without maintaining a second list of brand names.
+ICON_VERSIONS = {}
 for icon in (WEB_ROOT / "icons").iterdir():
     icon_type = icon_content_type(icon.name)
     if icon.is_file() and not icon.name.startswith(".") and icon_type.startswith("image/"):
         ASSETS[f"/icons/{icon.name}"] = (f"icons/{icon.name}", icon_type)
+        ICON_VERSIONS[f"/icons/{icon.name}"] = hashlib.sha256(icon.read_bytes()).hexdigest()[:12]
 ASSETS.update({"/pdfjs/" + file.relative_to(PREVIEW_ROOT / "pdfjs").as_posix():
                (file,
                 {".mjs": "text/javascript", ".js": "text/javascript", ".wasm": "application/wasm",
@@ -4156,6 +4158,9 @@ def get_attachment(connection, room_id, identifier, params=None, token="", conte
     row = connection.execute("SELECT * FROM attachments WHERE room_id=? AND id=?", (room_id, identifier)).fetchone()
     if not row or (row["message_id"] is None and row["cleared_at"]):
         raise LookupError(Text('附件不存在'))
+    if row["actor"] == "系统" and row["file_name"] == "HANDOFF.md" and connection.execute(
+            "SELECT 1 FROM message_withdrawals WHERE message_id=? AND kind='retracted'", (row["message_id"],)).fetchone():
+        raise LookupError(Text('附件不存在'))
     if row["private_scope"]:
         require_owner(connection, room_id, token)
     cutoff = attachment_cutoff(connection, room_id, params or {}, token, content)
@@ -4713,11 +4718,12 @@ def staged_attachment_properties(path):
     return {"content_type": content_type, "width": width, "height": height}
 
 
-def save_staged_attachment(connection, database, room_id, metadata, staged, *, bot_slot=None):
+def save_staged_attachment(connection, database, room_id, metadata, staged, *, bot_slot=None, linked_message=None):
     """Persist one immutable upload; exact retries return the original file."""
     temporary, info, width, height = staged
     begin_write(connection)
-    require_room(connection, room_id)
+    if linked_message is None:
+        require_room(connection, room_id)
     expected = {**metadata, **info}
     previous = connection.execute("SELECT * FROM attachments WHERE room_id=? AND submission_id=?",
                                   (room_id, metadata["submission_id"])).fetchone()
@@ -4726,7 +4732,8 @@ def save_staged_attachment(connection, database, room_id, metadata, staged, *, b
                 or any(previous[key] != value for key, value in expected.items())):
             raise FileExistsError(Text('这个附件提交编号已被其他文件使用'))
         return {"attachment": attachment_view(connection, previous), "duplicate": True}
-    prune_unsent_attachments(connection, database, room_id)
+    if linked_message is None:
+        prune_unsent_attachments(connection, database, room_id)
     # Kept out of `expected`: a retry of a file stored before sizes were recorded still matches it.
     record = {"id": uuid.uuid4().hex, "room_id": room_id, **expected, "width": width, "height": height, "created_at": utc_now()}
     path = attachment_path(database, record)
@@ -4739,6 +4746,10 @@ def save_staged_attachment(connection, database, room_id, metadata, staged, *, b
         if bot_slot:
             connection.execute("INSERT INTO bot_turn_uploads(attachment_id,ticket_hash,number) VALUES(?,?,?)",
                                (record["id"], *bot_slot))
+        if linked_message is not None:
+            # Generated room documents commit with their parent. The caller owns rollback cleanup.
+            link_message_attachments(connection, room_id, linked_message, [record["id"]], "", {})
+            return record
         connection.commit()
     except Exception:
         path.unlink(missing_ok=True)
@@ -4746,6 +4757,20 @@ def save_staged_attachment(connection, database, room_id, metadata, staged, *, b
     generate_attachment_thumbnail(connection, database, record)
     saved = connection.execute("SELECT * FROM attachments WHERE id=?", (record["id"],)).fetchone()
     return {"attachment": attachment_view(connection, saved), "duplicate": False}
+
+
+def save_handover_document(connection, database, room_id, message_id, text):
+    """Stage UTF-8 bytes in the attachment store, never in the project directory."""
+    data = text.encode("utf-8")
+    info = {"size": len(data), "sha256": hashlib.sha256(data).hexdigest(), "content_type": "text/markdown; charset=utf-8"}
+    metadata = {"file_name": "HANDOFF.md", "actor": "系统", "submission_id": uuid.uuid4().hex, "private_scope": 0}
+    root = attachment_path(database, {"id": ""})
+    root.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=root, prefix=".handover-") as staging:
+        path = Path(staging) / "content"
+        path.write_bytes(data)
+        return save_staged_attachment(connection, database, room_id, metadata, (path, info, 0, 0),
+                                      linked_message=message_id)
 
 
 def object_upload_metadata(payload, actor):
@@ -8362,7 +8387,9 @@ class DiscussionHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", f"{content_type}; charset=utf-8" if textual else content_type)
         if self.command != "HEAD" and status != 304:
             self.send_header("Content-Length", str(len(data)))
-        self.send_header("Cache-Control", "no-store")
+        self.send_header("Cache-Control", getattr(self, "cache_control", None) or "no-store")
+        if hasattr(self, "cache_control"):
+            self.cache_control = None
         if getattr(self, "etag", None):
             self.send_header("ETag", self.etag)
             self.etag = None
@@ -8535,7 +8562,19 @@ class DiscussionHandler(BaseHTTPRequestHandler):
                 return self.stream_updates()
             if method == "GET" and parsed.path in ASSETS:
                 filename, content_type = ASSETS[parsed.path]
-                return self.respond((WEB_ROOT / filename).read_bytes(), content_type=content_type)
+                data = (WEB_ROOT / filename).read_bytes()
+                if parsed.path == "/" and b"</head>" in data and ICON_VERSIONS:
+                    icon_script = f"<script>window.__CODISCUSS_ICON_VERSIONS__={json.dumps(ICON_VERSIONS, separators=(',', ':'))};</script>".encode("utf-8")
+                    data = data.replace(b"</head>", icon_script + b"</head>", 1)
+                elif parsed.path.startswith("/icons/") or (
+                    parsed.path.startswith("/katex/fonts/") and parsed.path.endswith(".woff2")
+                ):
+                    version = str(params.get("v", ""))
+                    if (12 <= len(version) <= 64
+                            and all(ch in "0123456789abcdef" for ch in version)
+                            and hashlib.sha256(data).hexdigest().startswith(version)):
+                        self.cache_control = "private, max-age=31536000, immutable"
+                return self.respond(data, content_type=content_type)
             if method == "GET" and parsed.path == "/robots.txt":
                 return self.respond("User-agent: *\nAllow: /\n", content_type="text/plain")
             with open_database() as connection:
@@ -11058,7 +11097,7 @@ class DiscussionHandler(BaseHTTPRequestHandler):
             drain_room_queue(connection, room_id)
             connection.commit()
             return self.respond(result)
-        if parts[3:] == ["handover"] and method in ("GET", "POST"):
+        if parts[3:] in (["handover"], ["handover", "doc"]) and method in ("GET", "POST"):
             from . import handover
             if self.headers.get(ACTING_MEMBER_HEADER):
                 raise PermissionError(Text("需要本房间的控制凭据；没有凭据只能阅读"))
@@ -11069,11 +11108,30 @@ class DiscussionHandler(BaseHTTPRequestHandler):
                 return read_text(value, language)
 
             if method == "GET":
+                if parts[-1] == "doc":
+                    params = {**params, "mode": "doc"}
                 return self.respond(handover.preview(connection, room_id, params, render))
             payload = self.read_payload()
-            result = handover.commit(connection, room_id, payload, submission_value(payload.get("submission_id")), utc_now(), render)
-            result["free"] = free_view(connection, room_id)
-            connection.commit()
+            submission = submission_value(payload.get("submission_id"))
+            created = []
+
+            def attach(mid, text):
+                record = save_handover_document(connection, self.server.database, room_id, mid, text)
+                created.append(record)
+                return record["id"]
+
+            try:
+                if parts[-1] == "doc":
+                    result = handover.commit_document(connection, room_id, token, payload, submission, utc_now(), render, attach)
+                else:
+                    result = handover.commit(connection, room_id, payload, submission, utc_now(), render)
+                result["free"] = free_view(connection, room_id)
+                connection.commit()
+            except Exception:
+                connection.rollback()
+                for record in created:
+                    attachment_path(self.server.database, record).unlink(missing_ok=True)
+                raise
             return self.respond(result)
         if parts[3:] == ["rewind"]:
             if method == "GET":

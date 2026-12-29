@@ -1,4 +1,5 @@
 <script setup>
+import { portrait_src as portrait_url } from "./expert-portraits.js";
 import { compact_datetime } from "./timezone.js";
 /** New-discussion form: the user states the topic in their own words; the AI host drafts goal, background and boundaries. */
 import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
@@ -631,7 +632,7 @@ const fan_style = computed(() => {
   const gaps = Math.max(1, fan_members.value.length - 1);
   return { "--ov": `${Math.max(18, Math.min(70, Math.round((FAN_WIDTH - FAN_HOST) / gaps)))}px`, "--ov-phone": `${Math.max(12, Math.min(44, Math.round((FAN_PHONE_WIDTH - FAN_PHONE_HOST) / gaps)))}px` };
 });
-const fan_picture = (name) => { const portrait = bridge.portrait_draft?.(name); return !portrait ? "" : portrait.startsWith("data:") ? portrait : `/icons/${portrait}.webp`; };
+const fan_picture = (name) => portrait_url(bridge.portrait_draft?.(name));
 const fan_identity = (name) => bridge.identities[bridge.platform_of(name)] || bridge.identities[name] || {};
 const access_text = (name) => ({ read: t("只读"), write: t("可写"), auto: t("自动"), full: t("全放开") }[view.value.launch.profiles[name]?.project_access || "read"] || "");
 /** Back to 选成员 with this member chosen. */

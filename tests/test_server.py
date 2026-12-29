@@ -6954,6 +6954,30 @@ class DiscussionTests(unittest.TestCase):
                 self.assertTrue(content)
                 if path.startswith("/icons/"):
                     self.assertEqual(content, (icons / path.removeprefix("/icons/")).read_bytes())
+        claude_hash12 = hashlib.sha256((icons / "claude.svg").read_bytes()).hexdigest()[:12]
+        with urlopen(self.base + "/", timeout=5) as response:
+            index_html = response.read().decode("utf-8")
+            self.assertIn(f'"/icons/claude.svg":"{claude_hash12}"', index_html)
+            self.assertEqual(response.headers["Cache-Control"], "no-store")
+        with urlopen(self.base + f"/icons/claude.svg?v={claude_hash12}", timeout=5) as response:
+            self.assertEqual(response.headers["Cache-Control"], "private, max-age=31536000, immutable")
+        with urlopen(self.base + "/icons/claude.svg", timeout=5) as response:
+            self.assertEqual(response.headers["Cache-Control"], "no-store")
+        with urlopen(self.base + "/icons/claude.svg?v=000000000000", timeout=5) as response:
+            self.assertEqual(response.headers["Cache-Control"], "no-store")
+        katex_dir = Path(__file__).resolve().parent.parent / "web" / "katex"
+        katex_font = katex_dir / "fonts" / "KaTeX_Main-Regular.woff2"
+        katex_font_hash12 = hashlib.sha256(katex_font.read_bytes()).hexdigest()[:12]
+        katex_css_hash12 = hashlib.sha256((katex_dir / "katex.min.css").read_bytes()).hexdigest()[:12]
+        with urlopen(self.base + f"/katex/fonts/KaTeX_Main-Regular.woff2?v={katex_font_hash12}", timeout=5) as response:
+            self.assertEqual(response.headers["Cache-Control"], "private, max-age=31536000, immutable")
+            self.assertEqual(response.headers["Content-Type"].split(";")[0].strip(), "font/woff2")
+        with urlopen(self.base + "/katex/fonts/KaTeX_Main-Regular.woff2", timeout=5) as response:
+            self.assertEqual(response.headers["Cache-Control"], "no-store")
+        with urlopen(self.base + "/katex/fonts/KaTeX_Main-Regular.woff2?v=000000000000", timeout=5) as response:
+            self.assertEqual(response.headers["Cache-Control"], "no-store")
+        with urlopen(self.base + f"/katex/katex.min.css?v={katex_css_hash12}", timeout=5) as response:
+            self.assertEqual(response.headers["Cache-Control"], "no-store")
 
     def read_room_with_etag(self, path, etag=None, *, token=None, extra_headers=None):
         """Read the raw response, including the headers and empty body of a 304."""

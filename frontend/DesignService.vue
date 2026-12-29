@@ -1,4 +1,5 @@
 <script setup>
+import { icon_url } from "./icon-url.js";
 /**
  * Juice design service of this computer: the key used by the built-in "Senior Designer" preset. Not a room switch —
  * the key belongs to the computer and is handed only to Senior Designer members' room tasks.
@@ -20,7 +21,7 @@ const settings = computed(() => cached_media_settings(scope.value, "design"));
 const open = ref(false), entered = ref(""), saving = ref(false), check = ref("");
 const configured = computed(() => Boolean(settings.value?.configured));
 const status = computed(() => configured.value ? { tone: "ready", text: t("已配置") } : { tone: "warn", text: t("未配置") });
-const options = computed(() => [{ value: "design", name: "Juice", icon: "/icons/juice.svg", initials: "J", style: "codex",
+const options = computed(() => [{ value: "design", name: "Juice", icon: icon_url("/icons/juice.svg"), initials: "J", style: "codex",
   selected: configured.value, disabled: props.disabled, aria_label: t("添加 Juice") }]);
 watch(() => Boolean(settings.value?.configured), configured => emit("configured", configured), { immediate: true });
 
@@ -75,7 +76,7 @@ async function check_key() {
 <template>
   <CapabilitySection :description="t('用 Juice 为网站、文档和幻灯片定风格。')" :label="t('添加 Juice')" :items="options" @add="!configured && (open = true)">
     <CapabilitySlot v-if="!configured && !open" empty>{{ t('未添加。请配置 Juice 密钥。') }}</CapabilitySlot>
-    <CapabilitySlot v-else name="Juice" icon="/icons/juice.svg" initials="J" avatar-style="codex" :detail="t('本机共用')"
+    <CapabilitySlot v-else name="Juice" :icon="icon_url('/icons/juice.svg')" initials="J" avatar-style="codex" :detail="t('本机共用')"
       :status="status" :editing="open" :disabled="disabled" :saving="saving" :removable="Boolean(settings?.configured)"
       :settings-label="t('设置品味模型')" :remove-label="t('清除密钥')"
       @settings="open = true" @cancel="open = false" @done="save()" @remove="save(true)">

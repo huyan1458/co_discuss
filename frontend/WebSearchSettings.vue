@@ -6,6 +6,7 @@ export function search_key_configured(keys = {}) {
 }
 </script>
 <script setup>
+import { icon_url } from "./icon-url.js";
 import { computed, inject, ref } from "vue";
 import CapabilitySlot from "./CapabilitySlot.vue";
 import CapabilitySection from "./CapabilitySection.vue";
@@ -15,7 +16,7 @@ const props = defineProps({ disabled: Boolean });
 const { bridge, view } = inject("discussion");
 const editing = ref(false), key = ref(""), key_visible = ref(false), saving = ref(false);
 const configured = computed(() => search_key_configured(view.value.launch.api_keys));
-const options = computed(() => [{ value: "search", name: "DeepSeek", icon: "/icons/deepseek.svg", initials: "DS",
+const options = computed(() => [{ value: "search", name: "DeepSeek", icon: icon_url("/icons/deepseek.svg"), initials: "DS",
   selected: configured.value, disabled: props.disabled, aria_label: t("添加 DeepSeek 搜索") }]);
 const status = computed(() => configured.value ? { tone: "ready", text: t("已配置") } : { tone: "warn", text: t("未配置") });
 function close() {
@@ -40,7 +41,7 @@ async function save() {
   <CapabilitySection class="search-service" :description="t('用 DeepSeek 搜索网页，必要时辅助抓取。')"
     :label="t('添加 DeepSeek 搜索')" :items="options" @add="!configured && (editing = true)">
     <CapabilitySlot v-if="!configured && !editing" empty>{{ t('未添加。请配置 DeepSeek 密钥。') }}</CapabilitySlot>
-    <CapabilitySlot v-else name="DeepSeek" icon="/icons/deepseek.svg" initials="DS" :status="status" :detail="t('本机共用')"
+    <CapabilitySlot v-else name="DeepSeek" :icon="icon_url('/icons/deepseek.svg')" initials="DS" :status="status" :detail="t('本机共用')"
       :editing="editing" :disabled="disabled" :saving="saving" :settings-label="t('设置联网搜索')"
       :removable="configured" remove-disabled :remove-label="t('共享 API Key 请在管理面板移除')"
       @settings="editing = true" @cancel="close" @done="save">

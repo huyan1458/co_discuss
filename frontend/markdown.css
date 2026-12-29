@@ -151,8 +151,8 @@ html[data-motion="off"] .attachment-image[data-img-loading]::after { animation: 
 @keyframes attachment-cloud-glow { 50% { box-shadow: 0 0 4px #60a5fa33; } }
 html[data-motion="off"] .attachment-media-loading.is-cloud { animation: none; }
 .attachment-media :is(video-skin, audio-skin), .attachment-media > :is(video, audio) { grid-area: 1 / 1; }
-.attachment-media-cloud-load { flex-shrink: 0; padding: 3px 10px; border: 1px solid currentColor; border-radius: 6px; background: none; color: inherit; font: inherit; font-size: 12px; cursor: pointer; }
-.attachment-media-cloud-load:disabled { opacity: .55; cursor: default; }
+.attachment-media-retry, .attachment-media-cloud-load { flex-shrink: 0; padding: 3px 10px; border: 1px solid currentColor; border-radius: 6px; background: none; color: inherit; font: inherit; font-size: 12px; cursor: pointer; }
+.attachment-media-retry:disabled, .attachment-media-cloud-load:disabled { opacity: .55; cursor: default; }
 .attachment-media-name { display: flex; gap: 8px; align-items: baseline; min-width: 0; overflow: hidden; color: inherit; font-size: 12px; line-height: 19px; opacity: .75; text-decoration: none; white-space: nowrap; text-overflow: ellipsis; }
 .attachment-media-name:hover { text-decoration: underline; text-underline-offset: 3px; }
 .attachment-media-name small { flex-shrink: 0; opacity: .8; }
