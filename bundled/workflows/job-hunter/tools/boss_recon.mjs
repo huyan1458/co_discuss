@@ -418,28 +418,40 @@ export function recordOnlineRequest(db, endpoint, nowMs = Date.now()) {
   db.prepare("INSERT INTO request_log (endpoint, requested_at) VALUES (?, ?)").run(endpoint, nowMs);
 }
 
-export function checkRateLimit(db, nowMs = Date.now()) {
-  const windowStart = nowMs - WINDOW_MINUTES * 60 * 1000;
-  const countRow = db.prepare("SELECT COUNT(*) AS cnt FROM request_log WHERE requested_at >= ?").get(windowStart);
+export function checkRateLimit(db, nowMs = Date.now(), endpoint = "") {
+  const windowMs = WINDOW_MINUTES * 60 * 1000;
+  const windowStart = nowMs - windowMs;
+  const isBusinessQuery = endpoint !== "doctor";
+  // doctor 登录探测不挤占 search/detail 15 分钟 5 次业务预算，单独限 15 分钟 10 次防死循环
+  const countSql = isBusinessQuery
+    ? "SELECT COUNT(*) AS cnt, MIN(requested_at) AS oldest_at FROM request_log WHERE requested_at >= ? AND endpoint != 'doctor'"
+    : "SELECT COUNT(*) AS cnt, MIN(requested_at) AS oldest_at FROM request_log WHERE requested_at >= ?";
+  const cap = isBusinessQuery ? MAX_REQUESTS_PER_WINDOW : MAX_REQUESTS_PER_WINDOW * 2;
+  const countRow = db.prepare(countSql).get(windowStart);
   const recentCount = Number(countRow?.cnt || 0);
-  if (recentCount >= MAX_REQUESTS_PER_WINDOW) {
+  if (recentCount >= cap) {
+    const oldestAt = Number(countRow?.oldest_at || nowMs);
+    const waitSec = Math.max(1, Math.ceil((oldestAt + windowMs - nowMs) / 1000));
     return {
       allowed: false,
       recent_count: recentCount,
-      wait_seconds: 0,
-      reason: `过去 ${WINDOW_MINUTES} 分钟内已发起 ${recentCount} 次线上请求（上限 ${MAX_REQUESTS_PER_WINDOW} 次），请冷却后再试`,
+      wait_seconds: waitSec,
+      reason: `过去 ${WINDOW_MINUTES} 分钟内已发起 ${recentCount} 次线上请求（上限 ${cap} 次），约 ${waitSec} 秒后释放最早配额`,
     };
   }
-  const lastRow = db.prepare("SELECT requested_at FROM request_log ORDER BY requested_at DESC LIMIT 1").get();
+  const lastSql = isBusinessQuery
+    ? "SELECT requested_at FROM request_log WHERE endpoint != 'doctor' ORDER BY requested_at DESC LIMIT 1"
+    : "SELECT requested_at FROM request_log ORDER BY requested_at DESC LIMIT 1";
+  const lastRow = db.prepare(lastSql).get();
   if (lastRow) {
     const elapsedSec = (nowMs - Number(lastRow.requested_at)) / 1000;
-    const minWait = MIN_INTERVAL_SECONDS;
+    const minWait = isBusinessQuery ? MIN_INTERVAL_SECONDS : 5;
     if (elapsedSec < minWait) {
       return {
         allowed: false,
         recent_count: recentCount,
         wait_seconds: Math.ceil(minWait - elapsedSec),
-        reason: `距上次线上请求仅 ${Math.floor(elapsedSec)} 秒（硬性最小间隔 ${minWait} 秒，随机窗口 ${MIN_INTERVAL_SECONDS}–${MAX_INTERVAL_SECONDS} 秒），请至少等待 ${Math.ceil(minWait - elapsedSec)} 秒`,
+        reason: `距上次请求仅 ${Math.floor(elapsedSec)} 秒（最小间隔 ${minWait} 秒），请至少等待 ${Math.ceil(minWait - elapsedSec)} 秒`,
       };
     }
   }
@@ -551,7 +563,7 @@ async function sleep(ms) {
 export function tryAcquireRateLimit(db, endpoint, nowMs = Date.now()) {
   db.exec("BEGIN IMMEDIATE");
   try {
-    const check = checkRateLimit(db, nowMs);
+    const check = checkRateLimit(db, nowMs, endpoint);
     if (!check.allowed) {
       db.exec("ROLLBACK");
       return check;
@@ -725,6 +737,26 @@ async function browserEnsure(profileDir, port = DEFAULT_PORT, url = DEFAULT_ENTR
 
 async function browserStop(profileDir, port = DEFAULT_PORT) {
   const { normalizedDir } = buildProfileStopMatchPlan(profileDir);
+  const wasPortOpen = Boolean(await getCdpVersion(port));
+  // 优先走 CDP Browser.close 优雅关闭整个独立小号实例，再按 user-data-dir 兜底清残余进程
+  let gracefulClosed = false;
+  if (wasPortOpen) {
+    try {
+      const ver = await getCdpVersion(port);
+      if (ver?.webSocketDebuggerUrl && verifyCdpPortBelongsToProfile(port, normalizedDir)) {
+        await new Promise((resolve) => {
+          const ws = new WebSocket(ver.webSocketDebuggerUrl);
+          const t = setTimeout(() => { try { ws.close(); } catch {} resolve(); }, 1500);
+          ws.addEventListener("open", () => {
+            ws.send(JSON.stringify({ id: 1, method: "Browser.close" }));
+            gracefulClosed = true;
+            setTimeout(() => { clearTimeout(t); try { ws.close(); } catch {} resolve(); }, 400);
+          });
+          ws.addEventListener("error", () => { clearTimeout(t); resolve(); });
+        });
+      }
+    } catch { /* fallback to process kill */ }
+  }
   const pids = listExactMatchingBrowserPids(normalizedDir);
   let killed = 0;
   for (const pid of pids) {
@@ -735,14 +767,23 @@ async function browserStop(profileDir, port = DEFAULT_PORT) {
       // ignore already exited
     }
   }
-  // 停机后轮询复查确认退出
   let remaining = pids.length;
   for (let i = 0; i < 5; i += 1) {
     await sleep(300);
     remaining = listExactMatchingBrowserPids(normalizedDir).length;
-    if (remaining === 0) break;
+    if (remaining === 0 && !(await getCdpVersion(port))) break;
   }
-  return { stopped: remaining === 0, port, profile_dir: normalizedDir, killed_processes: killed, remaining_processes: remaining };
+  const portClosed = !(await getCdpVersion(port));
+  return {
+    stopped: remaining === 0 && portClosed,
+    port,
+    port_closed: portClosed,
+    graceful_closed: gracefulClosed,
+    already_exited: !wasPortOpen && pids.length === 0,
+    profile_dir: normalizedDir,
+    killed_processes: killed,
+    remaining_processes: remaining,
+  };
 }
 
 // ── 原生 CDP WebSocket 客户端 ───────────────────────────────────────
@@ -1106,7 +1147,7 @@ async function cmdDoctor(args, paths) {
       cdp_ready: true,
       logged_in: loggedIn,
       on_login_page: onLoginPage,
-      user_display: loggedIn ? (zpData.showName || zpData.name || "已登录小号") : null,
+      user_display: loggedIn ? (guardResult.masked_display || computeAccountFingerprint(zpData)?.masked_display || "已登录小号") : null,
       account_guard: guardResult,
       session_age_minutes: sessionAgeMinutes,
       stoken_refresh_recommended: stokenRefreshRecommended,
@@ -1387,8 +1428,9 @@ function printHelp() {
       "",
       "子命令:",
       "  doctor [--no-auto-start] [--stop-after]     探测风控锁、9222 连通性与小号登录态",
-      "  search --query <词> [--city 深圳] [--salary 10-20K] [--experience 1-3年] [--education 本科]",
+      "  search --query <词> [--city 深圳] [--salary 20-50K] [--experience 1-3年] [--education 本科]",
       "         [--scale 100-499人] [--stage A轮] [--industry 人工智能] [--job-type 全职]",
+      "         [--profile <画像.md>] [--ledger <台账.md>] [--force-retest]",
       "         [--page 1] [--page-size 15] [--no-cache] [--cache-ttl-hours 6]",
       "  detail --job-id <id> --security-id <sid> [--lid <lid>] [--no-cache]",
       "  browser status|ensure|reload|stop           管理独立 9222 小号浏览器（精准停机不误杀主号）",

@@ -5,7 +5,7 @@
  * or OpenAI with the key of its reading part, or the recognizer on this computer). Keys never come back to the page; a local service's token is saved by its
  * setup skill, so it asks for none.
  */
-import { computed, inject, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
+import { computed, inject, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
 
 import { request_tts, take_speech_switches } from "./read-aloud.js";
 import { create_latest_guard } from "./latest-guard.js";
@@ -232,6 +232,47 @@ function stop_preview() {
   sample_audio = null;
   playing.value = "";
 }
+// Tone textarea auto-sizing: runs after tab reveal (`v-show`), provider switches, edits and width changes.
+const tone_input = ref(null);
+const TONE_MAX_ROWS = 4;
+let tone_observer = null;
+let tone_last_width = -1;
+/** Size the tone textarea to its wrapped content (1–4 rows) using exact heights so lines are never clipped. */
+function resize_tone() {
+  const el = tone_input.value?.textareaRef;
+  if (!el || !el.isConnected || el.offsetParent === null) return;
+  el.style.height = "auto";
+  const styles = getComputedStyle(el);
+  const line_height = parseFloat(styles.lineHeight) || 16;
+  const padding = (parseFloat(styles.paddingTop) || 0) + (parseFloat(styles.paddingBottom) || 0);
+  const border = (parseFloat(styles.borderTopWidth) || 0) + (parseFloat(styles.borderBottomWidth) || 0);
+  const max_height = Math.ceil(line_height * TONE_MAX_ROWS + padding + border);
+  const needed = Math.ceil(el.scrollHeight + border);
+  el.style.height = `${Math.min(needed, max_height)}px`;
+  el.style.overflowY = needed > max_height ? "auto" : "hidden";
+}
+watch(() => tone_input.value?.textareaRef, (el) => {
+  tone_observer?.disconnect();
+  tone_observer = null;
+  tone_last_width = -1;
+  if (!el || typeof ResizeObserver === "undefined") return;
+  tone_observer = new ResizeObserver(([entry]) => {
+    const width = Math.round(entry?.contentRect?.width || 0);
+    if (width > 0 && width !== tone_last_width) {
+      tone_last_width = width;
+      resize_tone();
+    }
+  });
+  tone_observer.observe(el);
+  nextTick(resize_tone);
+}, { flush: "post" });
+watch([() => props.active, loaded, () => settings.provider, () => own.value.context], () => {
+  nextTick(resize_tone);
+}, { flush: "post" });
+onBeforeUnmount(() => {
+  tone_observer?.disconnect();
+  tone_observer = null;
+});
 onBeforeUnmount(stop_preview);
 </script>
 
@@ -298,7 +339,7 @@ onBeforeUnmount(stop_preview);
               <div class="speech-rates" role="group" :aria-label="t('朗读语速')" :title="service.rate === false ? t('当前接入不支持调节语速') : undefined"><UButton v-for="rate in rates" :key="rate.value" :label="rate.label" color="neutral" variant="ghost" size="xs" :disabled="service.rate === false" :class="{ chosen: settings.speech_rate === rate.value }" :aria-pressed="settings.speech_rate === rate.value" @click="settings.speech_rate = rate.value; save()" /></div>
             </div>
             <div class="speech-row"><span>{{ t('语气') }}</span>
-              <UTextarea v-if="service.context" :model-value="own.context" @update:model-value="edit_provider('context', $event)" :maxlength="200" :rows="1" autoresize :maxrows="4" :placeholder="t('可选，如：像朋友聊天一样自然地读')" :aria-label="t('朗读语气提示')" size="sm" class="w-full" @change="save" />
+              <UTextarea v-if="service.context" ref="tone_input" :model-value="own.context" @update:model-value="edit_provider('context', $event)" :maxlength="200" :rows="1" :placeholder="t('可选，如：像朋友聊天一样自然地读')" :aria-label="t('朗读语气提示')" size="sm" class="w-full speech-tone" @input="resize_tone" @change="save" />
               <UInput v-else disabled :placeholder="t('当前接入不支持自定义语气')" :aria-label="t('朗读语气提示')" size="sm" class="w-full" />
             </div>
             <p class="fine-print speech-note">{{ t('输入框右下角的播报按钮自动读新回复摘要') }}</p>
@@ -360,7 +401,9 @@ onBeforeUnmount(stop_preview);
 .speech-header:lang(en) > small { white-space: normal; }
 .speech-header:lang(en) > span:not(:last-child) { grid-area: 2 / 1 / 3 / 3; margin-left: 0; }
 .speech-header:lang(en) > :last-child { grid-area: 1 / 3 / 3 / 4; }
-.speech-settings { display: grid; align-content: start; gap: 10px; block-size: min(36rem, 60dvh); overflow: auto; scrollbar-gutter: stable; padding-top: 10px; }
+.speech-settings { display: flex; flex-direction: column; gap: 10px; min-width: 0; padding-top: 10px; }
+.speech-settings > * { flex-shrink: 0; min-width: 0; }
+.speech-tone :deep(textarea) { resize: none; }
 .speech-skeleton-row { margin-bottom: 10px; }
 .speech-settings h4 { margin: 4px 0 0; color: var(--ui-text-muted); font-size: 12px; font-weight: 600; }
 .speech-settings h4.speech-section { display: flex; align-items: center; justify-content: space-between; gap: 8px; }

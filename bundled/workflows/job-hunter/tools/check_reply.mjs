@@ -149,10 +149,17 @@ export function parseProfileQualifiers(markdown) {
       }
       continue;
     }
-    if (line.startsWith("|") && line.endsWith("|")) {
+    if (line.startsWith("|") && line.endsWith("|") && !line.includes("---")) {
       const cols = line.split("|").map((c) => c.trim()).filter(Boolean);
       if (cols.length >= 2 && cols[0] === "禁用简写") continue;
       if (cols.length >= 2 && cols[0].includes("->")) continue;
+      if (cols.length === 2) {
+        const forbidden = cols[0].replace(/^[`'"]+|[`'"]+$/g, "").trim();
+        const required = cols[1].replace(/^[`'"]+|[`'"]+$/g, "").trim();
+        if (forbidden && required && forbidden.length >= 2) {
+          rules.push({ forbidden, required });
+        }
+      }
     }
   }
   return rules;
@@ -271,9 +278,15 @@ export function checkReply(rawText, mode, opts = {}) {
     if (/首先[\s\S]*其次/.test(text)) {
       errors.push("禁止使用“首先…其次…” AI 逻辑套词");
     }
-    // greet 首句禁止 Emoji
+    // greet 首句禁止 Emoji，且前 20 字禁止「看到岗位/看到这边/看到你们在招…」空话前戏（保护手机聊天列表单行 16~20 字黄金折叠预览位）
     if (normalizedMode === "greet" && /\p{Extended_Pictographic}/u.test(text)) {
       errors.push("greet（破冰首句）禁止带 Emoji 表情");
+    }
+    if (normalizedMode === "greet") {
+      const head = text.slice(0, 22);
+      if (/(看到|留意到|关注到|刷到).{0,6}(岗位|这个岗|这边|贵团队|团队|你们|贵部|招聘|在招|在找|强调)/.test(head)) {
+        errors.push("greet（破冰首句）开头禁止写“看到岗位/看到这边在招…”空话前戏！手机列表折叠预览只露前 16–18 字，称呼后必须直接亮你自己的核心资历或硬作品（如“李工好，我做过两年AI工程研发，独立上线过…”）");
+      }
     }
   }
 

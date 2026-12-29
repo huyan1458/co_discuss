@@ -3145,7 +3145,7 @@ async function refresh_room_content(room_id, version, versions, quiet_history = 
     if (rebuild) render_messages(history);
     if (details.status === "rejected") throw details.reason;
     if (transcript.status === "rejected") throw transcript.reason;
-    if (room_changed || rebuild) publish_view(clock_only && !rebuild ? { deferrable: true } : undefined);
+    if (room_changed || rebuild) publish_view((clock_only && !rebuild) || (quiet_history && state.messages.length) ? { deferrable: true } : undefined);
     if (history) schedule_earlier_prefetch(room_id);
     finish_traces("published");
   } catch (error) {
@@ -3537,7 +3537,7 @@ async function select_room(room_id) {
     if (opened) state.opening = null;
     if (state.messages_loading && state.room?.id === room_id) state.messages_loading = false;
     // A cached room shows at once while this read is still out; the page waits for it (`opening`) before locating a newer message.
-    if (opened && state.room?.id === room_id) publish_view();
+    if (opened && state.room?.id === room_id) publish_view({ deferrable: true });
     if (!state.opening && !live_updates.running && !live_updates.dirty) schedule_cached_room_sync();
   }
 }
@@ -4723,7 +4723,7 @@ async function request_experience(scope, input) {
   const settings = await local_launch_request("settings", { experience: input || { action: "list" } });
   if (scope !== sync_experience_scope()) return;
   receive_experience(settings.host_experience, scope, request, input?.action === "review");
-  publish_view();
+  publish_view(input?.action && input.action !== "list" ? undefined : { deferrable: true });
   // A confirmation receipt belongs to this write, even if a newer snapshot is already on screen.
   return settings.host_experience;
 }
@@ -12847,9 +12847,13 @@ async function set_room_scheduler(scheduler) {
 /** Change the saved room choices in place, so open settings stay open instead of the whole section being read again. */
 function update_room_models(room_id, fields) {
   if (state.launch.room_models?.room_id !== room_id) return;
-  Object.assign(state.launch.room_models, fields);
+  const current = state.launch.room_models;
+  const changed = Object.entries(fields).some(([key, value]) =>
+    current[key] !== value && JSON.stringify(current[key]) !== JSON.stringify(value));
+  if (!changed) return;
+  Object.assign(current, fields);
   mark_launch_changed();
-  publish_view();
+  publish_view({ deferrable: true });
 }
 
 // Personal strategy saves go out one after another, so a slower earlier save cannot overwrite a later list.
@@ -12964,17 +12968,27 @@ async function reload_workflows(options = {}) {
   const payload = { action: "list", ...(room_id ? { room_id } : {}), ...(options.project_id ? { project_id: options.project_id } : {}),
     ...(options.cwd ? { cwd: options.cwd } : {}), ...(options.extra_directories?.length ? { extra_directories: options.extra_directories } : {}) };
   const result = await local_launch_request("workflows", payload);
-  state.launch.workflows = (result.workflows || []).map(item => ({ scope: "global", ...item }));
+  const next_workflows = (result.workflows || []).map(item => ({ scope: "global", ...item }));
+  const next_platforms = result.platforms || [];
+  let changed = JSON.stringify(state.launch.workflows) !== JSON.stringify(next_workflows)
+    || JSON.stringify(state.launch.card_platforms) !== JSON.stringify(next_platforms);
+  state.launch.workflows = next_workflows;
   if (!room_id || state.room?.id === room_id) {
-    state.launch.project_workflows = (result.project_workflows || []).map(item => ({ scope: "project", ...item }));
-    state.launch.project_roots = result.project_roots || [];
+    const next_project = (result.project_workflows || []).map(item => ({ scope: "project", ...item }));
+    const next_roots = result.project_roots || [];
+    if (JSON.stringify(state.launch.project_workflows) !== JSON.stringify(next_project)
+        || JSON.stringify(state.launch.project_roots) !== JSON.stringify(next_roots)) {
+      changed = true;
+    }
+    state.launch.project_workflows = next_project;
+    state.launch.project_roots = next_roots;
     if (room_id && state.launch.room_models?.room_id === room_id) {
       update_room_models(room_id, { project_workflows: state.launch.project_workflows, project_roots: state.launch.project_roots });
     }
   }
   // The platforms cards may name on that computer; a card naming another cannot join until its platform changes.
-  state.launch.card_platforms = result.platforms || [];
-  publish_view();
+  state.launch.card_platforms = next_platforms;
+  if (changed) publish_view({ deferrable: true });
   return state.launch.workflows;
 }
 
@@ -14853,7 +14867,7 @@ function capture_view_publish_reason() {
 
 function publish_view(options) {
   if (view_publish_pending) return;
-  if (window.__codiscuss_perf?.recording) {
+  if (globalThis.window?.__codiscuss_perf?.recording) {
     view_publish_reason = options?.reason || capture_view_publish_reason();
   }
   if (options?.deferrable && view_motion_active()) {
@@ -16138,7 +16152,7 @@ async function execute_view_action(name, value) {
     if (!error.notified) notify("error", error.message);
     return false;
   } finally {
-    if (name !== "send" || failed) publish_view();
+    if (failed || !["send", "room", "tab", "refresh"].includes(name)) publish_view();
   }
 }
 

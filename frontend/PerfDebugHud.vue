@@ -1,5 +1,5 @@
 <script setup>
-import { computed, inject, onBeforeUnmount, onMounted, ref } from "vue";
+import { computed, inject, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { t } from "./i18n.js";
 import {
   clear_perf_stats,
@@ -27,6 +27,7 @@ const GRAPH_MAX_MS = 34;
 
 const notify = inject("discussion", null)?.bridge?.notify;
 const menu_open = ref(false);
+const anchor_style = ref(null);
 
 const canvas_el = ref(null);
 const fps_el = ref(null);
@@ -37,6 +38,45 @@ const dom_el = ref(null);
 const ani_el = ref(null);
 
 let ui_timer = 0;
+let anchor_ro = null;
+let anchor_target = null;
+
+/** Pin the HUD inside the middle conversation column (below topbar/tabs, clear of both sidebars). */
+function sync_anchor() {
+  const topbar = document.querySelector(".channel-topbar");
+  if (!topbar) {
+    anchor_style.value = null;
+    return;
+  }
+  const rect = topbar.getBoundingClientRect();
+  if (!rect.width || !rect.height) {
+    anchor_style.value = null;
+    return;
+  }
+  const gap = window.innerWidth > 640 ? 12 : 10;
+  const top = Math.max(gap, Math.round(rect.bottom + gap));
+  if (perf_debug_corner.value === "top-right") {
+    const right = Math.max(gap, Math.round(window.innerWidth - rect.right + gap));
+    anchor_style.value = { top: `${top}px`, right: `${right}px`, left: "auto" };
+  } else {
+    const left = Math.max(gap, Math.round(rect.left + gap));
+    anchor_style.value = { top: `${top}px`, left: `${left}px`, right: "auto" };
+  }
+}
+
+function observe_anchor() {
+  if (typeof ResizeObserver !== "function") return;
+  const topbar = document.querySelector(".channel-topbar");
+  if (!topbar || topbar === anchor_target) return;
+  anchor_ro?.disconnect();
+  anchor_target = topbar;
+  anchor_ro = new ResizeObserver(sync_anchor);
+  anchor_ro.observe(topbar);
+  const rail = document.getElementById("channel-member-rail");
+  if (rail) anchor_ro.observe(rail);
+  const shell = document.querySelector(".channel-shell");
+  if (shell) anchor_ro.observe(shell);
+}
 
 function is_light_theme() {
   return document.documentElement.dataset.theme === "channel-light";
@@ -222,16 +262,36 @@ const menu_items = computed(() => [
   ],
 ]);
 
+function on_view_event() {
+  if (!anchor_target?.isConnected) {
+    observe_anchor();
+    sync_anchor();
+  }
+}
+
+watch(perf_debug_corner, () => {
+  sync_anchor();
+});
+
 onMounted(() => {
   start_perf_monitor();
   flush_hud();
+  observe_anchor();
+  sync_anchor();
   ui_timer = window.setInterval(flush_hud, UI_FLUSH_MS);
   window.addEventListener("discuss:reader-scrolling", on_reader_scrolling);
+  window.addEventListener("resize", sync_anchor);
+  document.addEventListener("discuss:view", on_view_event);
 });
 
 onBeforeUnmount(() => {
   if (ui_timer) { window.clearInterval(ui_timer); ui_timer = 0; }
+  anchor_ro?.disconnect();
+  anchor_ro = null;
+  anchor_target = null;
   window.removeEventListener("discuss:reader-scrolling", on_reader_scrolling);
+  window.removeEventListener("resize", sync_anchor);
+  document.removeEventListener("discuss:view", on_view_event);
   stop_perf_monitor();
 });
 </script>
@@ -241,6 +301,7 @@ onBeforeUnmount(() => {
     <aside
       class="perf-hud"
       :class="[`is-${perf_debug_corner}`, `is-${perf_debug_mode}`, { 'is-recording': perf_debug_recording }]"
+      :style="anchor_style"
       :aria-label="t('性能调试悬浮窗')"
     >
       <!-- Compact FPS chip using CoDiscuss's native elevated surface -->

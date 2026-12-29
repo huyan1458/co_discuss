@@ -22,7 +22,7 @@ metadata:
 | 卡片 ID | 显示名 | 最小权限 | 必带技能 | 默认推荐平台 | 缺平台时的替补指南（`unresolved_cards`） |
 | --- | --- | --- | --- | --- | --- |
 | `scout` | 市场侦察官 | `full` | `safe-boss-recon` | Antigravity | 可改派房间内任一具备终端命令与可写权限的本地 CLI 席位 |
-| `coach` | 求职沟通官 | `write` | `anti-ai-reply` | Antigravity | 可改派房间内任一具备终端命令与可写权限的本地 CLI 席位 |
+| `coach` | 求职沟通官 | `full`（Codex/Claude 可用 `auto`） | `anti-ai-reply` | Antigravity | 可改派房间内任一能运行 `node` 校验脚本并读画像的本地 CLI 席位 |
 | `hr_critic` | HR毒舌审稿 | `read` | —（子流 `resume-forge`） | Grok | 优先选与主笔不同厂商的只读审稿席；无时请用户确认 |
 | `tech_reviewer` | 技术口径核查 | `read` | —（子流 `resume-forge`） | Codex | 优先选代码/架构核查能力强的异构只读席；无时请用户确认 |
 | `resume_writer` | 简历主笔排版 | `full` | —（子流 `resume-forge`） | Antigravity | 可改派任一具备文档编辑与排版命令权限的本地 CLI 席位 |
@@ -73,6 +73,7 @@ metadata:
 
 派 **求职沟通官** 针对选定岗位 JD 或来信起草回复。起草前必读项目目录下的 `招聘个人画像与求职档案.md`。
 
+- **破冰首句前 18 字黄金预览位硬卡口**：手机聊天列表折叠行只露出前 16–18 个汉字，称呼后**严禁写“看到岗位/看到这边在做/看到你们在招…”等复述对方需求的前戏废话**，第 1 句必须直接亮候选人自己的最硬资历或代表成果（已写入 `check_reply.mjs --mode greet` 退出码硬拦截）。
 - **模式锁定与硬卡口**：`--mode` 必须由主持人按对面身份指定（`greet` 首句 / `hr` 人事 / `business` 业务老板 / `tech` 技术面官），严禁起草人自切 `tech` 逃避检查。每条拟发话术必须实跑（优先 `--text` 内联快检，项目内有画像时必传 `--profile`）：
   ```bash
   node "<工作流目录>/tools/check_reply.mjs" --mode greet|hr|business|tech --profile "<项目目录>/招聘个人画像与求职档案.md" --text "<拟发正文>"
