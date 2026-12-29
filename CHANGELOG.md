@@ -2,6 +2,12 @@
 
 This changelog records major changes by npm package version. Entries before 0.5.0 cover selected milestones. The Chinese edition is available in `CHANGELOG.zh-CN.md`. The version number at the top left of the website links to the changelog.
 
+## 0.7.36 (2026-12-29 16:19)
+
+- New: Handover now supports “Generate handover document (HANDOFF.md)”, keeping core members’ and the host’s sessions while optionally removing others and letting the host add analysis; new members receive the latest document automatically on their first turn.
+- New: Added a performance debugging overlay with on-demand logging and removed selection reads during scrolling to avoid style recalculations.
+- Fixed: Media load and decode errors now show error codes and download guidance, and improved icon URLs and offline shell caching.
+
 ## 0.7.35 (2026-12-29 14:55)
 
 - New: Added a floating pill for Side chat so you can jump back or dismiss it after returning to the main chat.
