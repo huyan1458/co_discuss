@@ -10,7 +10,7 @@ import { computed, inject } from "vue";
  */
 const props = defineProps({ answer: { type: Object, required: true } });
 const { bridge } = inject("discussion");
-const ACTIONS = { recommend: () => t("请主持人先讨论并给推荐"), delegate: () => t("交给主持人决定") };
+const ACTIONS = { skip: () => t("已跳过，未作决定"), recommend: () => t("请主持人先讨论并给推荐"), delegate: () => t("交给主持人决定") };
 const action_label = computed(() => ACTIONS[props.answer.action]?.() || "");
 const rows = computed(() => props.answer.questions.map((item) => {
   const given = props.answer.answers.find((entry) => entry.id === item.id) || {};

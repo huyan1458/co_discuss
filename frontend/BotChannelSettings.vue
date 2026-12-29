@@ -93,7 +93,7 @@ onBeforeUnmount(() => { clearInterval(timer); status_guard.invalidate_all(); });
     <p v-if="channel.last_failure" class="fine-print weixin-warning">{{ t('{value1} 发送失败：{value2}', { value1: format_datetime(channel.last_failure.at), value2: channel.last_failure.message }) }}</p>
     <div v-if="channel.bound" class="weixin-actions">
       <UButton v-if="channel.ready" :label="t('发送测试')" icon="i-lucide-send" size="xs" color="neutral" variant="outline" :loading="busy === 'test'" :disabled="Boolean(busy)" @click="act('test', t('测试通知已发出'))" />
-      <UButton :label="t('解除绑定')" size="xs" color="neutral" variant="ghost" :loading="busy === 'unbind'" :disabled="Boolean(busy)" @click="act('unbind', t('已解除绑定'))" />
+      <UButton class="notify-unbind" :label="t('解除绑定')" icon="i-lucide-unlink" size="xs" color="error" variant="ghost" :loading="busy === 'unbind'" :disabled="Boolean(busy)" @click="act('unbind', t('已解除绑定'))" />
     </div>
   </div>
 </template>
@@ -109,6 +109,7 @@ onBeforeUnmount(() => { clearInterval(timer); status_guard.invalidate_all(); });
 .bot-channel-bind { display: flex; align-items: center; gap: 6px; }
 .bot-channel-code { margin: 0; font-family: var(--font-mono, monospace); font-size: 20px; letter-spacing: 2px; }
 .weixin-warning { color: var(--ui-warning); }
-.weixin-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.weixin-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding-top: 2px; }
+.notify-unbind { margin-left: auto; }
 .fine-print { margin: 0; }
 </style>

@@ -199,8 +199,10 @@ UNLIMITED_ROUNDS = 0
 NOTICE_AUTHOR = "系统"
 # A member's execution with no new output for this long is reported to the host once per quiet spell; nothing is stopped.
 STALL_SECONDS = 600
-# Bounds of the host's timed check-in interval, in minutes.
-CHECKIN_MINUTES = (5, 120)
+# Bounds of the host's timed check-in interval, in minutes (recurring) and seconds (one-shot).
+CHECKIN_MINUTES = (1, 120)
+CHECKIN_ONCE_SECONDS = (5, 7200)
+CHECKIN_CANCEL_MODES = ("any", "none")
 MAX_CONTINUE_REASON = 300
 # A host that left gives up the role; the first active runner member (else manual) then takes it.
 RELEASE_HOST = "UPDATE room_members SET role='member' WHERE room_id=? AND role='host' AND status<>'active'"
@@ -267,7 +269,9 @@ LATER_COLUMNS = {"room_members": {"access": "TEXT NOT NULL DEFAULT 'runner'", "s
                  "execution_capabilities": {"steer": "INTEGER", "resume": "INTEGER", "group_owner_context": "INTEGER NOT NULL DEFAULT 0"},
                  "member_capabilities": {"image_model": "TEXT NOT NULL DEFAULT ''"},
                  "execution_failures": {"reset_at": "INTEGER NOT NULL DEFAULT 0"},
-                 "free_host_checkins": {"idle_notice": "INTEGER NOT NULL DEFAULT 0"},
+                 "free_host_checkins": {"idle_notice": "INTEGER NOT NULL DEFAULT 0",
+                                        "once": "INTEGER NOT NULL DEFAULT 0",
+                                        "cancel_on": "TEXT NOT NULL DEFAULT ''"},
                  "retried_requests": {"retried_at": "INTEGER NOT NULL DEFAULT 0"},
                  "message_relays": {"window_read": "INTEGER NOT NULL DEFAULT 0"}}
 
@@ -2086,10 +2090,10 @@ def free_view_snapshot(connection, room_id):
     asks = {row["chain_id"]: {"asked_rounds": row["asked_rounds"], "asked_reason": row["asked_reason"]} for row in connection.execute(
         "SELECT chain_id,asked_rounds,asked_reason FROM free_chain_holds WHERE room_id=? AND asked_rounds>0", (room_id,))}
     chains = [{**chain, **asks.get(chain["chain_id"], {})} for chain in chains]
-    checkin = connection.execute("SELECT interval_seconds,due_at FROM free_host_checkins WHERE room_id=?", (room_id,)).fetchone()
+    checkin = connection.execute("SELECT interval_seconds,due_at,once,cancel_on FROM free_host_checkins WHERE room_id=?", (room_id,)).fetchone()
     failure_wakes = room_failure_wakes(connection, room_id)
     return {"handover": latest_handover(connection, room_id),
-            "failure_wakes": failure_wakes, "host_checkin": {"minutes": checkin["interval_seconds"] // 60, "due_at": checkin["due_at"]} if checkin else None,
+            "failure_wakes": failure_wakes, "host_checkin": host_checkin_view(checkin),
             "members": members, "host_terms": host_terms(connection, room_id), "ended_externals": external_members.ended_view(connection, room_id),
             "requests": requests[::-1], "executions": recent_executions(connection, room_id),
             "waits": open_room_waits(connection, room_id),
@@ -3906,6 +3910,7 @@ def after_free_message(connection, room_id, message_id, actor, payload):
             for member_id, purpose in recipients(connection, room_id, payload):
                 insert_request(connection, room_id, member_id, message_id, message_id, purpose, "user")
             return
+        cancel_once_checkin(connection, room_id)
         if reaches_host(connection, room_id, payload):
             connection.execute("""UPDATE room_goals SET armed=1,phase='doing',phase_note='',phase_until=0,pending_fallback=0
                 WHERE room_id=? AND status='active'""", (room_id,))
@@ -3924,7 +3929,9 @@ def after_free_message(connection, room_id, message_id, actor, payload):
     chain_id = answered_chain(connection, payload, actor)
     if actor["role"] == "host":
         connection.execute("""UPDATE free_host_checkins SET due_at=?+interval_seconds
-            WHERE room_id=? AND host_id=? AND due_at<=?""", (now, room_id, actor["id"], now))
+            WHERE room_id=? AND host_id=? AND once=0 AND due_at<=?""", (now, room_id, actor["id"], now))
+    else:
+        cancel_once_checkin(connection, room_id)
     if actor["access"] == "manual":
         for request_id in payload.get("request_ids", []):
             connection.execute("UPDATE member_requests SET status='completed',answer_id=? WHERE id=?", (message_id, request_id))
@@ -4104,6 +4111,11 @@ def finish_execution(connection, execution_id, status, result, request_status, c
             discussion.fail_session_request(connection, row["id"], result)
     if delivered:
         wake_after_failure(connection, execution_id, delivered, result)
+    if request_status != "pending":
+        ended = connection.execute("""SELECT e.room_id,m.role FROM member_executions e
+            JOIN room_members m ON m.id=e.member_id WHERE e.id=?""", (execution_id,)).fetchone()
+        if ended and ended["role"] != "host":
+            cancel_once_checkin(connection, ended["room_id"])
 
 
 def open_route_messages(connection, member_id, pending_only=False):
@@ -4376,8 +4388,22 @@ def withdraw_dispatch(connection, room_id, token, message_id, execution_id=None)
     return free_view(connection, room_id)
 
 
+def host_checkin_view(row):
+    """Public view of the active recurring or one-shot host check-in."""
+    if not row:
+        return None
+    if row["once"]:
+        return {"seconds": row["interval_seconds"], "due_at": row["due_at"], "once": True, "cancel_on": row["cancel_on"] or "any"}
+    return {"minutes": row["interval_seconds"] // 60, "due_at": row["due_at"]}
+
+
+def cancel_once_checkin(connection, room_id):
+    """Cancel a one-shot delayed check-in that opted into early cancellation on new room activity."""
+    connection.execute("DELETE FROM free_host_checkins WHERE room_id=? AND once=1 AND cancel_on='any'", (room_id,))
+
+
 def set_host_checkin(connection, room_id, token, payload):
-    """Set or turn off periodic host check-ins through the runner with the owner credential.
+    """Set or turn off a recurring or one-shot host check-in through the runner with the owner credential.
 
     Setting a check-in binds it to the chain of the host's current execution.
     """
@@ -4386,20 +4412,36 @@ def set_host_checkin(connection, room_id, token, payload):
     if payload.get("off") is True:
         connection.execute("DELETE FROM free_host_checkins WHERE room_id=?", (room_id,))
         return {"checkin": None}
-    minutes = payload.get("minutes")
-    low, high = CHECKIN_MINUTES
-    if type(minutes) is not int or not low <= minutes <= high:
-        raise ValueError(Text("minutes 须为 {low}–{high} 的整数", low=low, high=high))
+    has_minutes = "minutes" in payload and payload.get("minutes") is not None
+    has_seconds = "seconds" in payload and payload.get("seconds") is not None
+    if has_minutes and has_seconds:
+        raise ValueError(Text("minutes 与 seconds 不能同时指定"))
+    if has_seconds:
+        seconds = payload.get("seconds")
+        low, high = CHECKIN_ONCE_SECONDS
+        if type(seconds) is not int or not low <= seconds <= high:
+            raise ValueError(Text("seconds 须为 {low}–{high} 的整数", low=low, high=high))
+        cancel_on = payload.get("cancel_on", "any")
+        if cancel_on not in CHECKIN_CANCEL_MODES:
+            raise ValueError(Text("cancel_on 须为 any 或 none"))
+        once, interval_seconds = 1, seconds
+    else:
+        minutes = payload.get("minutes")
+        low, high = CHECKIN_MINUTES
+        if type(minutes) is not int or not low <= minutes <= high:
+            raise ValueError(Text("minutes 须为 {low}–{high} 的整数", low=low, high=high))
+        once, interval_seconds, cancel_on = 0, minutes * 60, ""
     row = connection.execute("""SELECT m.id AS host_id,(SELECT MAX(r.chain_id) FROM member_requests r JOIN member_executions e ON e.id=r.execution_id
         WHERE e.member_id=m.id AND e.status IN ('dispatched','started')) AS chain_id
         FROM room_members m WHERE m.room_id=? AND m.role='host' AND m.status='active'""", (room_id,)).fetchone()
     if not row or not row["chain_id"]:
         raise FileExistsError(Text("主持人没有进行中的执行；请在处理任务时设置定时检查"))
-    due_at = int(time.time()) + minutes * 60
-    connection.execute("""INSERT INTO free_host_checkins (room_id,host_id,chain_id,interval_seconds,due_at) VALUES (?,?,?,?,?)
+    due_at = int(time.time()) + interval_seconds
+    connection.execute("""INSERT INTO free_host_checkins (room_id,host_id,chain_id,interval_seconds,due_at,once,cancel_on) VALUES (?,?,?,?,?,?,?)
         ON CONFLICT(room_id) DO UPDATE SET host_id=excluded.host_id,chain_id=excluded.chain_id,
-        interval_seconds=excluded.interval_seconds,due_at=excluded.due_at""", (room_id, row["host_id"], row["chain_id"], minutes * 60, due_at))
-    return {"checkin": {"minutes": minutes, "due_at": due_at}}
+        interval_seconds=excluded.interval_seconds,due_at=excluded.due_at,once=excluded.once,cancel_on=excluded.cancel_on""",
+                       (room_id, row["host_id"], row["chain_id"], interval_seconds, due_at, once, cancel_on))
+    return {"checkin": host_checkin_view({"interval_seconds": interval_seconds, "due_at": due_at, "once": once, "cancel_on": cancel_on})}
 
 
 def fire_host_checkin(connection, room_id):
@@ -4419,21 +4461,32 @@ def fire_host_checkin(connection, room_id):
         UNION SELECT 1 FROM free_sequences WHERE room_id=? AND status='running'""", (room_id, row["host_id"], room_id)).fetchone()
     chain_id = row["chain_id"]
     due_at = row["due_at"]
-    connection.execute("UPDATE free_host_checkins SET due_at=? WHERE room_id=?", (now + row["interval_seconds"], room_id))
+    once = bool(row["once"])
+    if once:
+        connection.execute("DELETE FROM free_host_checkins WHERE room_id=?", (room_id,))
+    else:
+        connection.execute("UPDATE free_host_checkins SET due_at=? WHERE room_id=?", (now + row["interval_seconds"], room_id))
     if not busy:
         if not out_of_rounds(connection, room_id, chain_id):
             if connection.execute("SELECT 1 FROM member_requests WHERE member_id=? AND status IN ('pending','delivering')", (row["host_id"],)).fetchone():
                 return
-            wake_host(connection, room_id, chain_id, Text("定时检查：房间当前没有成员在工作。检查你在等的事是否已有结果，有下一步就派活，不需要再等就用 checkin --off 关闭检查。没有需要处理的就直接结束本次执行，不发消息。"), f"checkin:idle:{due_at}")
+            if once:
+                wake_host(connection, room_id, chain_id, Text("一次性定时检查：房间当前没有成员在工作。检查你在等的事是否已有结果，有下一步就派活；没有需要处理的就直接结束本次执行，不发消息。"), f"checkin:idle:once:{due_at}")
+            else:
+                wake_host(connection, room_id, chain_id, Text("定时检查：房间当前没有成员在工作。检查你在等的事是否已有结果，有下一步就派活，不需要再等就用 checkin --off 关闭检查。没有需要处理的就直接结束本次执行，不发消息。"), f"checkin:idle:{due_at}")
         if out_of_rounds(connection, room_id, chain_id):
             halt_chain(connection, room_id, chain_id, "budget")
-            connection.execute("DELETE FROM free_host_checkins WHERE room_id=?", (room_id,))
+            if not once:
+                connection.execute("DELETE FROM free_host_checkins WHERE room_id=?", (room_id,))
             return
     else:
         host_working = connection.execute("SELECT 1 FROM member_executions WHERE member_id=? AND status IN ('dispatched','started')",
                                           (row["host_id"],)).fetchone()
         if not host_working:
-            wake_host(connection, room_id, chain_id, Text("定时检查：房间里还有进行中的工作。读一下 room view 与各成员的执行进展，确认没有卡住、跑偏或失败未处理；没有需要处理的就直接结束本次执行，不发消息。"), f"checkin:{due_at}")
+            if once:
+                wake_host(connection, room_id, chain_id, Text("一次性定时检查：房间里还有进行中的工作。读一下 room view 与各成员的执行进展，确认没有卡住、跑偏或失败未处理；没有需要处理的就直接结束本次执行，不发消息。"), f"checkin:once:{due_at}")
+            else:
+                wake_host(connection, room_id, chain_id, Text("定时检查：房间里还有进行中的工作。读一下 room view 与各成员的执行进展，确认没有卡住、跑偏或失败未处理；没有需要处理的就直接结束本次执行，不发消息。"), f"checkin:{due_at}")
 
 
 def inbox_needs_maintenance(connection, room_id):
@@ -6867,6 +6920,7 @@ HOST_ACTION_TEXTS = {
     "label": "主持人 {host} 把 {member} 改名为 {detail}",
     "description": "主持人 {host} 更新了 {member} 的描述",
     "checkin": "主持人 {host} 设定每 {detail} 分钟定时检查",
+    "checkin:once": "主持人 {host} 设定 {detail} 秒后检查一次",
     "checkin:off": "主持人 {host} 关闭了定时检查",
     "discussion:start": "主持人 {host} 开启了讨论：{detail}",
     "discussion:pause": "主持人 {host} 暂停了讨论",

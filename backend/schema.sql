@@ -1309,7 +1309,11 @@ CREATE TABLE IF NOT EXISTS free_host_checkins (
     interval_seconds INTEGER NOT NULL,
     due_at INTEGER NOT NULL,
     -- The last check sent when the room went idle; cleared when work is in flight again.
-    idle_notice INTEGER NOT NULL DEFAULT 0
+    idle_notice INTEGER NOT NULL DEFAULT 0,
+    -- 1 for a one-shot delayed check (`--seconds`), 0 for a recurring minute check (`--minutes`).
+    once INTEGER NOT NULL DEFAULT 0,
+    -- For one-shot checks: 'any' cancels early on a new user/member message or non-host execution ending; 'none' waits until due_at.
+    cancel_on TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS free_host_continues (
     room_id TEXT PRIMARY KEY REFERENCES rooms(id) ON DELETE CASCADE,
@@ -2536,6 +2540,7 @@ CREATE TABLE IF NOT EXISTS room_questions (
     UNIQUE(room_id, submission_id)
 );
 CREATE INDEX IF NOT EXISTS room_questions_open ON room_questions(room_id,status,waiting_since);
+CREATE INDEX IF NOT EXISTS room_questions_message ON room_questions(message_id);
 CREATE INDEX IF NOT EXISTS room_questions_answer ON room_questions(answer_message_id);
 CREATE INDEX IF NOT EXISTS room_questions_request ON room_questions(request_message_id);
 CREATE TABLE IF NOT EXISTS question_events (

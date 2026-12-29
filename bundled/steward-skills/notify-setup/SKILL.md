@@ -12,6 +12,7 @@ description: "为 AI CoDiscuss 配置通知渠道：微信、Telegram、Discord�
 - **凭据只经本机**：Bot Token、App Secret、OneBot 令牌只填进本机网页“设置 → 通知”，或用户在自己窗口里给出后由你写入临时文件、调用命令、立即删除。不写进房间消息、仓库、草稿或日志，不在回答里复述。
 - **不替用户操作平台账号**：注册、建机器人、开权限、扫码登录都由用户在平台上完成；你给出步骤、核对结果。
 - **不改别人的服务**：要复用其他机器上已在运行的 OneBot（如服务器上的 SnowLuma），先说明会影响谁，停用其他程序对它的连接须用户明确同意。
+- **不擅自创建隐藏自启或修改系统策略**：不得为通知渠道在 `shell:startup` 放隐藏 `.vbs` 脚本、使用 PowerShell `-ExecutionPolicy Bypass`，或未经用户明确同意注册计划任务、`launchd`、`systemd` 服务。确需跨机常驻时，先说明方案并征得同意，只使用用户可查看、可停用、可查日志的标准系统机制；停用或不再使用时提示用户一并移除对应任务。
 - **通知与群窗口边界**：普通通知提醒走房主私聊；群聊需在 MOSS 群窗口里单独开启和管理（本技能只负责配置与绑定渠道，不擅自开启群窗口）。
 
 ## 命令
@@ -48,7 +49,7 @@ description: "为 AI CoDiscuss 配置通知渠道：微信、Telegram、Discord�
 
 ## 排查
 
-- 先看 `last_failure`（`message`、`code`、`detail` 是平台原始错误），再对照 [references/channels.md](references/channels.md) 该渠道的“常见失败”。
+- 先看 `last_failure`（`message`、`code`、`detail` 是平台原始错误），再对照 [references/channels.md](references/channels.md) 该渠道的“常见失败”；OneBot 跨机连接失败时，先区分是 OneBot 未运行/登录失效、隧道或反代未通、SSH 主机指纹或认证失败，还是访问令牌失败，再看 [references/onebot.md](references/onebot.md)。
 - `bound` 但 `ready` 为假：大多是还没发绑定码（机器人渠道）或久未给机器人发消息（微信）。
 - 收不到回复：确认用户是在**私聊**里回复、用的是绑定时那个账号；引用某条通知回复会回到那条通知的房间，不引用的消息进入 MOSS 的“私信”窗口。
 - 保存凭据后渠道会自动开始收消息，不需要重启；`{}` 里没有某个渠道，说明本机服务还是旧版本，请用户更新后重启本机服务。

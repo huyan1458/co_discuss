@@ -26,7 +26,7 @@ from .texts import Text
 
 OPEN = ("waiting_user", "waiting_recommendation", "delegated")
 CONTRACTS = {"handoff": True, "supplement": False}
-ACTIONS = ("answer", "other", "recommend", "delegate")
+ACTIONS = ("answer", "other", "recommend", "delegate", "skip")
 MAX_ITEMS = 5
 MAX_OPTIONS = 8
 MAX_PROMPT = 500
@@ -556,6 +556,8 @@ def answer_text(row, action, choices, text, customs=None):
     """The owner message an answer is saved as: readable in the transcript, with the question number."""
     items = {item["id"]: item for item in stored_items(row)}
     customs = customs or {}
+    if action == "skip":
+        return str(Text("已跳过问题 #{id}，未作决定。", id=row["id"]))
     if action == "recommend":
         head = Text("请主持人先讨论并给推荐（问题 #{id}）", id=row["id"])
     elif action == "delegate":
@@ -586,23 +588,28 @@ def answer_question(connection, room_id, question_id, token, payload):
         return {"question": public(connection, row), "message_id": row["answer_message_id"] or row["request_message_id"], "duplicate": True}
     action = payload.get("action", "answer")
     if action not in ACTIONS:
-        raise ValueError(Text("action 须为 answer、other、recommend 或 delegate"))
+        raise ValueError(Text("action 须为 answer、other、recommend、delegate 或 skip"))
     checked_version(row, payload)
     if row["status"] not in OPEN:
         raise FileExistsError(Text("问题已回答、取消或过期"))
-    if action in ("recommend", "delegate") and row["status"] != "waiting_user":
+    if action in ("recommend", "delegate", "skip") and row["status"] != "waiting_user":
         raise FileExistsError(Text("已在等主持人处理这个问题"))
     if row["expires_at"] and int(time.time()) >= row["expires_at"]:
         close(connection, row, "expired")
         raise QuestionClosed(Text("问题已过期"))
     live_check(connection, row)
+    if action == "skip" and any(payload.get(key) for key in ("choices", "answers", "text")):
+        raise ValueError(Text("跳过整张答题卡时不能附带答案"))
     choices, customs = checked_answers(row, payload, action in ("answer", "other"))
     text = answer_text(row, action, choices, payload.get("text"), customs)
     message_id = insert_message(connection, room_id, "用户", text, "user", submission)
     connection.execute("UPDATE room_questions SET answer_submission_id=?,request_message_id=? WHERE id=?", (submission, message_id, row["id"]))
     record = {"action": action, "choices": choices, "answers": answer_items(row, choices, customs), "text": (payload.get("text") or "").strip(),
               "by": "用户", "version": row["version"], "at": int(time.time()), "message_id": message_id}
-    if action in ("recommend", "delegate"):
+    if action == "skip":
+        cancel_and_stop_gate(connection, row)
+        event(connection, row["id"], "skipped", record)
+    elif action in ("recommend", "delegate"):
         status = "waiting_recommendation" if action == "recommend" else "delegated"
         connection.execute("UPDATE room_questions SET status=?,pending=? WHERE id=?", (status, json.dumps(record, ensure_ascii=False), row["id"]))
         event(connection, row["id"], action, record)
@@ -736,6 +743,12 @@ def host_reply(connection, room, token, question_id, payload, append_answer, dec
     return {"question": public(connection, load(connection, room_id, question_id)), "message_id": message_id, "duplicate": False}
 
 
+def cancel_and_stop_gate(connection, row):
+    close(connection, row, "cancelled")
+    if row["sequence_id"]:
+        connection.execute("UPDATE free_sequences SET status='stopped' WHERE id=? AND status='checkpoint' AND handoff_request=0", (row["sequence_id"],))
+
+
 def cancel_question(connection, room_id, question_id, token, payload):
     """The owner or the asker withdraws an open question; a relay waiting on it stops, since nothing else may carry it on."""
     begin_write(connection)
@@ -751,9 +764,7 @@ def cancel_question(connection, room_id, question_id, token, payload):
             return {"question": public(connection, row), "duplicate": True}
         raise FileExistsError(Text("问题已回答、取消或过期"))
     checked_version(row, payload)
-    close(connection, row, "cancelled")
-    if row["sequence_id"]:
-        connection.execute("UPDATE free_sequences SET status='stopped' WHERE id=? AND status='checkpoint' AND handoff_request=0", (row["sequence_id"],))
+    cancel_and_stop_gate(connection, row)
     return {"question": public(connection, load(connection, room_id, question_id)), "duplicate": False}
 
 
@@ -807,7 +818,7 @@ def answered_by(connection, room_id, message_id):
     """
     row = connection.execute("""SELECT q.id,q.asker,q.items,e.kind,e.detail FROM question_events e
         JOIN room_questions q ON q.id=e.question_id
-        WHERE q.room_id=? AND e.kind IN ('answered','recommend','delegate') AND json_extract(e.detail,'$.message_id')=?
+        WHERE q.room_id=? AND e.kind IN ('answered','recommend','delegate','skipped') AND json_extract(e.detail,'$.message_id')=?
         ORDER BY e.id LIMIT 1""", (room_id, message_id)).fetchone()
     if not row:
         return None

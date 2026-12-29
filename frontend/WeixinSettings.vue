@@ -193,7 +193,7 @@ async function act(action, message) {
                       <template v-else>
                         <UButton :label="t('发送测试')" icon="i-lucide-send" size="xs" color="neutral" variant="outline" :loading="busy === 'test'" :disabled="Boolean(busy)" @click="act('test', t('测试通知已发出'))" />
                         <UButton :label="t('刷新状态')" icon="i-lucide-refresh-cw" size="xs" color="neutral" variant="ghost" :loading="busy === 'status'" :disabled="Boolean(busy)" @click="act('status')" />
-                        <UButton :label="t('解除绑定')" size="xs" color="neutral" variant="ghost" :loading="busy === 'unbind'" :disabled="Boolean(busy)" @click="act('unbind', t('已解除微信绑定'))" />
+                        <UButton class="notify-unbind" :label="t('解除绑定')" icon="i-lucide-unlink" size="xs" color="error" variant="ghost" :loading="busy === 'unbind'" :disabled="Boolean(busy)" @click="act('unbind', t('已解除微信绑定'))" />
                       </template>
                     </div>
                   </template>
@@ -235,7 +235,8 @@ async function act(action, message) {
 .weixin-warning { color: var(--ui-warning); }
 .weixin-qr { width: 180px; padding: 8px; border-radius: 8px; background: #fff; }
 .weixin-qr :deep(svg) { display: block; width: 100%; height: auto; }
-.weixin-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.weixin-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding-top: 2px; }
+.notify-unbind { margin-left: auto; }
 /* One line per channel (#16271): handle, switch, name with its state at the right end; details open under the line. */
 .notify-intro { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
 .notify-intro .fine-print { flex: 1 1 260px; }
@@ -250,6 +251,6 @@ async function act(action, message) {
 .notify-state { margin-left: auto; color: var(--ui-text-dimmed); font-size: 12px; }
 .notify-state.is-ready { color: var(--ui-success); }
 .notify-name > .iconify { width: 14px; height: 14px; color: var(--ui-text-dimmed); }
-.notify-detail { display: grid; gap: 8px; padding: 2px 0 10px 50px; }
-@media (pointer: coarse) { .notify-handle { width: 32px; height: 32px; } .notify-detail { padding-left: 8px; } }
+.notify-detail { display: grid; gap: 8px; padding: 6px 0 12px 50px; }
+@media (pointer: coarse) { .notify-handle { width: 32px; height: 32px; } .notify-detail { padding: 6px 0 12px 8px; } }
 </style>

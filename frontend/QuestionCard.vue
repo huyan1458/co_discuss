@@ -94,7 +94,10 @@ async function go_on() {
   body.value?.focus({ preventScroll: true });
 }
 
+const skip_card = computed(() => last.value && !drafts.value.slice(0, -1).some(answered));
+
 function skip() {
+  if (last.value) return send(skip_card.value ? "skip" : "answer", true);
   update({ selected: [], custom: "" });
   go_on();
 }
@@ -120,13 +123,16 @@ async function write(question, operation, body) {
 }
 
 /** Send one action for the current card; a retry of the same click keeps its submission id. */
-async function send(action) {
+async function send(action, omitLast = false) {
   const question = current.value;
   if (!question) return;
-  submission ||= crypto.randomUUID();
-  const answers = items.value.map((entry, index) => ({ id: entry.id, selected: drafts.value[index].selected,
-    ...(drafts.value[index].custom.trim() ? { custom: drafts.value[index].custom } : {}) }));
-  const payload = { version: question.version, action, submission_id: submission, ...(action === "answer" ? { answers } : {}) };
+  const entries = omitLast ? drafts.value.slice(0, -1).concat({ selected: [], custom: "" }) : drafts.value;
+  const answers = items.value.map((entry, index) => ({ id: entry.id, selected: entries[index].selected,
+    ...(entries[index].custom.trim() ? { custom: entries[index].custom } : {}) }));
+  const payload = { version: question.version, action, ...(action === "answer" ? { answers } : {}) };
+  const signature = JSON.stringify(payload);
+  if (submission?.signature !== signature) submission = { signature, id: crypto.randomUUID() };
+  payload.submission_id = submission.id;
   await write(question, "answer", payload);
 }
 
@@ -185,7 +191,7 @@ async function send(action) {
             <UButton size="xs" color="neutral" variant="ghost" :label="t('交给主持人决定')" @click="send('delegate')" />
           </div>
           <div class="question-actions">
-            <UButton size="sm" color="neutral" variant="outline" :label="t('跳过')" @click="skip" />
+            <UButton size="sm" color="neutral" variant="outline" :label="skip_card && current.gate ? t('跳过并停止接力') : t('跳过')" @click="skip" />
             <UButton size="sm" :label="last ? t('提交回答') : t('下一题')" :disabled="(!answered(draft) && last && !drafts.some(answered))" @click="go_on" />
           </div>
         </footer>

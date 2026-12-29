@@ -369,7 +369,7 @@ ${t("host-control 主持人代房主控制房间，须房主已为本房间勾�
         ${t("away / remove / back --member A,B 可批量暂离、移除或请回。暂离与移除报告取消的待处理请求数。重复执行不重复留痕。label --member M [--label 名称] [--description 描述] 可单独改名称和描述。")}
         ${t("configure、model、access 支持 --member A,B 应用相同配置，全部通过校验才保存。批量 configure 不能改名称或描述，model --list 只接受单个成员。")}
   ${t("撤回：withdraw --message N 撤回自己的一次派活：接力或循环停下，未开始的请求取消，进行中的停止，不再交回；")}
-  ${t("定时检查：处理任务时用 checkin --minutes N 设置每 N 分钟（5–120）唤醒一次；空闲时也继续，每次扣当前任务链一轮，有其他成员工作时不扣轮；空闲检查用完轮数、停止全部或换主持人时自动关闭，也可用 checkin --off 关闭。")}
+  ${t("定时检查：处理任务时用 checkin --minutes N 设置每 N 分钟（1–120）循环唤醒一次，或用 checkin --seconds N [--cancel-on any|none] 设 N 秒（5–7200）后检查一次（默认有新消息或成员结束时自动取消，触发后自动移除）；空闲时也继续，每次扣当前任务链一轮，有其他成员工作时不扣轮；空闲检查用完轮数、停止全部或换主持人时自动关闭，也可用 checkin --off 关闭。")}
   ${t("推进：order 读取发言顺序，order --order 甲,乙 --revision REV 调整尚未发言的部分；")}
         ${t("discussion 读取讨论，discussion --do start --goal 目标 --revision REV 开启（上限用房间默认值），--do pause|resume|end --revision REV；")}
         ${t("goal 读取 Goal，goal --do start --goal 目标 --revision REV 开启（预算用房主默认值，默认不限时为 8 次续跑、90 分钟），--do pause|resume|end --revision REV。")}
@@ -7827,8 +7827,18 @@ const HOST_CONTROLS = {
   },
   checkin: (ctx, o) => {
     if (o.off) return ctx.call('/host-checkin', { off: true });
+    const has_minutes = o.minutes !== undefined && o.minutes !== false;
+    const has_seconds = o.seconds !== undefined && o.seconds !== false;
+    if (has_minutes && has_seconds) throw new Error(t('--minutes 与 --seconds 不能同时指定'));
+    if (has_seconds) {
+      const seconds = Number(o.seconds);
+      if (!Number.isSafeInteger(seconds)) throw new Error(t('须用 --seconds 指定延迟秒数（5–7200），或用 --minutes 指定循环分钟数（1–120），或 --off 关闭'));
+      const body = { seconds };
+      if (o.cancel_on !== undefined) body.cancel_on = String(o.cancel_on);
+      return ctx.call('/host-checkin', body);
+    }
     const minutes = Number(o.minutes);
-    if (!Number.isSafeInteger(minutes)) throw new Error('须用 --minutes 指定间隔分钟数（5–120），或 --off 关闭');
+    if (!Number.isSafeInteger(minutes)) throw new Error(t('须用 --minutes 指定间隔分钟数（1–120），或 --seconds 指定延迟秒数（5–7200），或 --off 关闭'));
     return ctx.call('/host-checkin', { minutes });
   },
 };
@@ -7957,7 +7967,7 @@ function host_action_record(ctx, action, o, result) {
   if (action === 'access') return { action: `access:${o.access}`, member: label(o.member) };
   if (action === 'adapter') return { action, member: label(o.member), detail: o.adapter };
   if (action === 'label') return o.label || result?.label_changed ? { action, member: label(o.member), detail: o.label || o.member } : { action: 'description', member: label(o.member) };
-  if (action === 'checkin') return o.off ? { action: 'checkin:off' } : { action, detail: Number(o.minutes) };
+  if (action === 'checkin') return o.off ? { action: 'checkin:off' } : o.seconds !== undefined ? { action: 'checkin:once', detail: Number(o.seconds) } : { action, detail: Number(o.minutes) };
   if (['discussion', 'goal'].includes(action) && ['start', 'pause', 'resume', 'end'].includes(o.do)) {
     return { action: `${action}:${o.do}`, ...(o.do === 'start' ? { detail: o.goal } : {}) };
   }
@@ -9001,7 +9011,7 @@ export async function launch_main(args = process.argv.slice(2), input_text, retu
     model: { type: 'string' }, effort: { type: 'string' }, 'service-tier': { type: 'string' }, do: { type: 'string' }, execution: { type: 'string' }, text: { type: 'string' },
     expect: { type: 'string' }, 'reply-to': { type: 'string' }, 'host-model': { type: 'string' }, 'host-effort': { type: 'string' }, 'host-service-tier': { type: 'string' }, speak: { type: 'boolean' }, interrupt: { type: 'boolean' }, 'body-file': { type: 'string' },
     goal: { type: 'string' }, label: { type: 'string' }, description: { type: 'string' }, adapter: { type: 'string' }, 'submission-id': { type: 'string' },
-    message: { type: 'string' }, minutes: { type: 'string' }, off: { type: 'boolean' }, list: { type: 'boolean' }, builtin: { type: 'boolean' }, new: { type: 'boolean' }, like: { type: 'string' },
+    message: { type: 'string' }, minutes: { type: 'string' }, seconds: { type: 'string' }, 'cancel-on': { type: 'string' }, off: { type: 'boolean' }, list: { type: 'boolean' }, builtin: { type: 'boolean' }, new: { type: 'boolean' }, like: { type: 'string' },
     title: { type: 'string' }, members: { type: 'string' }, host: { type: 'string' }, cwd: { type: 'string' }, room: { type: 'string' }, folder: { type: 'string' },
     template: { type: 'string' }, observer: { type: 'string' }, drive: { type: 'string' },
     guest: { type: 'string' }, account: { type: 'string' }, platform: { type: 'string' }, limit: { type: 'string' }, attachment: { type: 'string', multiple: true },
@@ -9027,7 +9037,7 @@ export async function launch_main(args = process.argv.slice(2), input_text, retu
     const { member, order, revision, name, access, model, effort, execution, text, goal, label, description, adapter } = values;
     const result = await host_control(service_home(), positionals[1], { file: values.file, template: values.template, workflow: values.workflow, scope: values.scope, project_id: values['project-id'], observer: values.observer, drive: values.drive,
       member, order, revision, name, access, model, effort, service_tier: values['service-tier'], execution, text, goal,
-      label, description, adapter, message: values.message, minutes: values.minutes, off: values.off, list: values.list, new: values.new, do: values.do, submission_id: values['submission-id'],
+      label, description, adapter, message: values.message, minutes: values.minutes, seconds: values.seconds, cancel_on: values['cancel-on'], off: values.off, list: values.list, new: values.new, do: values.do, submission_id: values['submission-id'],
       title: values.title, members: values.members, host: values.host, cwd: values.cwd, room: values.room, guest: values.guest, expect: values.expect, reply_to: values['reply-to'], interrupt: values.interrupt, speak: values.speak, attachment_ids: values.attachment, body_file: values['body-file'], host_model: values['host-model'], host_effort: values['host-effort'], host_service_tier: values['host-service-tier'], access_file: values['access-file'] || process.env.DISCUSS_ACCESS_FILE,
       folder: values.folder, preset: values.preset, project_access: values['project-access'], like: values.like, ...(positionals[1] === 'duty' ? { do: positionals[2], id: values.id, ...duty_schedule_options(values) } : {}) });
     return process.stdout.write(`${JSON.stringify(result)}

@@ -40,6 +40,33 @@ class QuestionTests(base.HostRoomTests):
         self.work("Antigravity")
         return self.reserve_for("Codex")[1]["id"]
 
+    def test_skip_stops_gate_without_deciding(self):
+        q = self.ask("Codex", self.gated_relay())[1]["question_id"]
+        before = self.requests()
+        self.assertEqual(self.answer_question(q, 2, action="skip")[0], 409)
+        self.assertEqual(self.answer_question(q, 1, action="skip", choices={"pick": ["A"]})[0], 400)
+        args = dict(action="skip", submission_id=uuid.uuid4().hex)
+        status, result = self.answer_question(q, 1, **args)
+        self.assertEqual(status, 201, result)
+        self.assertEqual(result["question"]["gate"]["relay_status"], "stopped")
+        self.assertIsNone(result["question"]["answer"])
+        self.assertEqual(self.requests(), before)
+        self.assertTrue(self.answer_question(q, 1, **args)[1]["duplicate"])
+        self.assertEqual(self.answer_question(q, 1, action="skip")[0], 409)
+        card = self.request(f"{self.path}/messages/{result['message_id']}")[1]["question_answer"]
+        self.assertEqual(card["action"], "skip")
+
+    def test_supplement_notes_survive_skip(self):
+        self.say("整理", to=["Codex"])
+        execution = self.reserve_for("Codex")[1]["id"]
+        for _ in range(2):
+            receipt = self.ask("Codex", execution, contract="supplement", blocking=False)[1]
+            q = receipt["question_id"]
+            self.assertEqual(self.answer_question(q, 1, action="skip")[0], 201)
+            msg = self.request(f"{self.path}/messages/{receipt['message_id']}")[1]
+            self.assertEqual(msg["question_explanation"], {"id": q, "execution_id": execution})
+            self.assertIn(("Codex", "ask", "delivering"), self.requests())
+
     def test_a_relay_gate_moves_only_on_its_answer_and_counts_one_pass(self):
         execution = self.gated_relay()
         status, receipt = self.ask("Codex", execution)

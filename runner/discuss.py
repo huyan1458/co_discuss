@@ -730,8 +730,8 @@ def question_commands(subcommands, registry):
         parser.add_argument("--submission-id", type=submission_id, help="唯一编号；省略时按内容生成，同样内容重试得到同一结果")
     answer.add_argument("--custom", action="append", default=[], metavar="ITEM=TEXT",
                         help="某道题的自由回答（单选题与 --choice 二选一）；可重复")
-    answer.add_argument("--action", dest="answer_action", choices=("answer", "other", "recommend", "delegate"), default="answer",
-                        help="answer 选项作答；other 其他或修改意见；recommend 请主持人先讨论并给推荐；delegate 交给主持人决定")
+    answer.add_argument("--action", dest="answer_action", choices=("answer", "other", "recommend", "delegate", "skip"), default="answer",
+                        help="answer 选项作答；other 其他或修改意见；recommend 请主持人先讨论并给推荐；delegate 交给主持人决定；skip 跳过整卡并停止关联接力 / Skip the card and stop its linked relay")
 
 
 def build_parser(prog="discuss"):

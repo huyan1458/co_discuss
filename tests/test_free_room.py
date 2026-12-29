@@ -4585,9 +4585,9 @@ class HostTests(HostRoomTests):
         """A check-in follows its interval across busy and idle periods and only idle wakes spend rounds."""
         FreeRoomTests.say(self, "请安排")
         execution = self.reserve_for("Claude")[1]
-        self.assertEqual(self.request(f"{self.path}/host-checkin", {"minutes": 1}, self.owner)[0], 400)
-        self.assertGreaterEqual(self.request(f"{self.path}/host-checkin", {"minutes": 5}, self.member)[0], 400)
-        self.assertEqual(self.request(f"{self.path}/host-checkin", {"minutes": 5}, self.owner)[0], 200)
+        self.assertEqual(self.request(f"{self.path}/host-checkin", {"minutes": 0}, self.owner)[0], 400)
+        self.assertGreaterEqual(self.request(f"{self.path}/host-checkin", {"minutes": 1}, self.member)[0], 400)
+        self.assertEqual(self.request(f"{self.path}/host-checkin", {"minutes": 1}, self.owner)[0], 200)
         self.request(f"{self.path}/messages", {"author": "Claude", "text": "派活", "source": "cli", "submission_id": uuid.uuid4().hex,
                                                "execution_id": execution["id"], "to": ["Codex"]}, self.member)
         self.database_value("UPDATE free_host_checkins SET due_at=unixepoch()-1")
@@ -4657,6 +4657,53 @@ class HostTests(HostRoomTests):
         self.assertEqual((status, ended["status"]), (200, "completed"))
         self.assertEqual(len(self.request(f"{self.path}/messages", token=self.owner)[1]["messages"]), before)
         self.assertIn(("Claude", "notice", "completed"), self.requests())
+
+    def test_one_shot_checkin_fires_once_and_cancels_on_activity(self):
+        """A one-shot check-in validates bounds, fires at most once, survives the host's own reply, and cancels on activity."""
+        FreeRoomTests.say(self, "请安排")
+        execution = self.reserve_for("Claude")[1]
+        self.assertEqual(self.request(f"{self.path}/host-checkin", {"seconds": 4}, self.owner)[0], 400)
+        self.assertEqual(self.request(f"{self.path}/host-checkin", {"seconds": 30, "minutes": 1}, self.owner)[0], 400)
+        self.assertEqual(self.request(f"{self.path}/host-checkin", {"seconds": 30, "cancel_on": "invalid"}, self.owner)[0], 400)
+        status, set_res = self.request(f"{self.path}/host-checkin", {"seconds": 30}, self.owner)
+        self.assertEqual(status, 200)
+        self.assertEqual((set_res["checkin"]["seconds"], set_res["checkin"]["once"], set_res["checkin"]["cancel_on"]), (30, True, "any"))
+        # Host's own dispatch reply must NOT cancel the one-shot check-in it just set.
+        self.request(f"{self.path}/messages", {"author": "Claude", "text": "派活", "source": "cli", "submission_id": uuid.uuid4().hex,
+                                               "execution_id": execution["id"], "to": ["Codex"]}, self.member)
+        self.assertEqual(self.request(self.path)[1]["free"]["host_checkin"]["once"], True)
+        # Firing while Codex works wakes host once (free) and removes the check-in.
+        self.database_value("UPDATE free_host_checkins SET due_at=unixepoch()-1")
+        self.request(self.path + "/inbox", token=self.owner)
+        self.assertIn(("Claude", "notice", "pending"), self.requests())
+        self.assertIsNone(self.request(self.path)[1]["free"]["host_checkin"])
+        self.work("Claude")
+        # A member answering cancels a pending cancel_on='any' one-shot check-in.
+        FreeRoomTests.say(self, "盯一下")
+        host_exec = self.reserve_for("Claude")[1]
+        self.assertEqual(self.request(f"{self.path}/host-checkin", {"seconds": 30}, self.owner)[0], 200)
+        self.assertEqual(self.answer(host_exec["id"])[0], 201)
+        self.assertIsNotNone(self.request(self.path)[1]["free"]["host_checkin"])
+        self.work("Codex")
+        self.assertIsNone(self.request(self.path)[1]["free"]["host_checkin"])
+        # User message also cancels a pending cancel_on='any' one-shot check-in.
+        host_exec = self.reserve_for("Claude")[1]
+        self.assertEqual(self.request(f"{self.path}/host-checkin", {"seconds": 30}, self.owner)[0], 200)
+        self.assertEqual(self.answer(host_exec["id"])[0], 201)
+        self.assertIsNotNone(self.request(self.path)[1]["free"]["host_checkin"])
+        FreeRoomTests.say(self, "新消息")
+        self.assertIsNone(self.request(self.path)[1]["free"]["host_checkin"])
+        # cancel_on='none' survives a user message and fires once when idle.
+        host_exec = self.reserve_for("Claude")[1]
+        self.assertEqual(self.request(f"{self.path}/host-checkin", {"seconds": 15, "cancel_on": "none"}, self.owner)[0], 200)
+        self.assertEqual(self.answer(host_exec["id"])[0], 201)
+        FreeRoomTests.say(self, "忽略这条")
+        self.assertEqual(self.request(self.path)[1]["free"]["host_checkin"]["cancel_on"], "none")
+        self.work("Claude")
+        self.database_value("UPDATE free_host_checkins SET due_at=unixepoch()-1")
+        self.request(self.path + "/inbox", token=self.owner)
+        self.assertIsNone(self.request(self.path)[1]["free"]["host_checkin"])
+        self.assertIn("一次性定时检查：房间当前没有成员在工作", self.messages()[-1][1])
 
     def database_value(self, sql):
         """Run one statement on the test database, e.g. to move a timer."""

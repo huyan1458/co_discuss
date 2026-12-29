@@ -34,15 +34,15 @@ const VALID_EVIDENCE_TYPES = new Set(["user_explicit", "data_verified"]);
 
 const SECTION_HEADINGS = {
   constraint: "## 3. 对外沟通红线与必写限定词",
-  strategy: "## 4. 长期应聘策略（Strategy · 经用户确认生效）",
-  memory: "## 5. 近期市场观察与实验记忆（Memory · 带到期日自动过期）",
+  strategy: "## 4. 长期应聘战术（经用户确认生效）",
+  memory: "## 5. 近期市场行情记录（带到期日自动过期）",
   funnel: "## 6. 投递—已读—回复—约面转化漏斗与演化日志",
 };
 
 const SECTION_PATTERNS = {
   constraint: /^##\s+(?:3\.|三[、.])?\s*.*(?:沟通红线|必写限定词)/,
-  strategy: /^##\s+(?:4\.|四[、.])?\s*.*(?:长期应聘策略|Strategy)/i,
-  memory: /^##\s+(?:5\.|五[、.])?\s*.*(?:近期市场观察|实验记忆|Memory)/i,
+  strategy: /^##\s+(?:4\.|四[、.])?\s*.*(?:长期应聘战术|应聘战术|长期应聘策略|Strategy)/i,
+  memory: /^##\s+(?:5\.|五[、.])?\s*.*(?:近期市场行情|市场行情记录|近期市场观察|实验记忆|Memory)/i,
   funnel: /^##\s+(?:6\.|六[、.])?\s*.*(?:转化漏斗|漏斗)/,
 };
 

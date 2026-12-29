@@ -821,7 +821,11 @@ watch(() => room.value.id, () => { starting.value = false; });
                 <div v-if="rounds_meter.ratio != null" class="pb-bar"><i :style="{ width: `${Math.round(rounds_meter.ratio * 100)}%` }"></i></div>
               </div>
               <div v-if="checkin" class="pb-checkin" :title="t('主持人给自己设的定时检查：房间空闲时也按间隔唤醒，每次用一轮，轮数用完自动关闭')">
-                <span>{{ t('定时检查 · 每 {value1} 分钟 · 下次 {value2}', { value1: checkin.minutes, value2: short_clock_time(checkin.due_at * 1000) }) }}</span>
+                <span>{{ checkin.once
+                  ? (checkin.cancel_on === 'any'
+                    ? t('定时检查 · {value1} 秒后一次（有动态取消）· {value2}', { value1: checkin.seconds, value2: short_clock_time(checkin.due_at * 1000) })
+                    : t('定时检查 · {value1} 秒后一次 · {value2}', { value1: checkin.seconds, value2: short_clock_time(checkin.due_at * 1000) }))
+                  : t('定时检查 · 每 {value1} 分钟 · 下次 {value2}', { value1: checkin.minutes, value2: short_clock_time(checkin.due_at * 1000) }) }}</span>
                 <UButton v-if="view.access?.can_manage" :label="t('关闭')" size="xs" color="neutral" variant="ghost" :loading="is_running('stop_host_checkin')" @click="act('stop_host_checkin')" />
               </div>
             </div>

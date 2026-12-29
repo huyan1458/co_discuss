@@ -87,6 +87,7 @@ import WorkingText from "./loading/WorkingText.vue";
 import UploadPercent from "./UploadPercent.vue";
 import AttachmentUploadRing from "./loading/AttachmentUploadRing.vue";
 import QueuedMessages from "./QueuedMessages.vue";
+import { questionLayout } from "./question-layout.js";
 import QuestionCard from "./QuestionCard.vue";
 import ExperienceDocProposal from "./ExperienceDocProposal.vue";
 import WeixinFailureNotice from "./WeixinFailureNotice.vue";
@@ -316,7 +317,7 @@ async function track_selection() {
   const range = selection?.rangeCount && !selection.isCollapsed ? selection.getRangeAt(0) : null;
   const start = range && (range.startContainer.nodeType === Node.ELEMENT_NODE ? range.startContainer : range.startContainer.parentElement);
   const body = start?.closest(".channel-answer > .channel-message-text");
-  const card = body && transcript.value?.contains(body) ? body.closest(".channel-message[data-message-id]") : null;
+  const card = body && transcript.value?.contains(body) ? body.closest(".question-explanation[data-message-id], .channel-message[data-message-id]") : null;
   const text = card ? range.toString().replace(/\r/g, "").replace(/\n{3,}/g, "\n\n").trim() : "";
   if (!text) { listen_here.value = null; return; }
   const kept = range.cloneRange();
@@ -2793,9 +2794,11 @@ function build_answer_preview(message, area) {
 // Keep offsets, day dividers and navigation on one snapshot during a desktop
 // history scroll. Only a pure append may wait: a prepend, replacement or
 // withdrawal must reach the current window. The controller always stays live.
+const question_layout = computed(() => questionLayout(view.value.source_filter
+  ? free_layout.value.filter(matches_filter) : free_layout.value));
 const transcript_messages = computed((previous) => {
-  const layout = free_layout.value;
-  if (view.value.source_filter) return layout.filter(matches_filter);
+  const layout = question_layout.value.rows;
+  if (view.value.source_filter) return layout;
   if (SCROLL_ANCHORING && previous?.length && layout.length > previous.length
       && !is_share.value && !view_query.value && reader_scrolling.value
       && !follow_tail.value && window_focus.value != null
@@ -3138,7 +3141,7 @@ function run_count(run, id) {
 }
 
 function fold_target(id) {
-  return rewound_runs.value.hidden.get(id) ?? notice_runs.value.hidden.get(id)
+  return question_layout.value.hidden.get(id) ?? rewound_runs.value.hidden.get(id) ?? notice_runs.value.hidden.get(id)
     ?? (failure_wakes.value.has(id) ? 'failed-' + failure_wakes.value.get(id) : undefined);
 }
 
@@ -4597,6 +4600,7 @@ async function jump_to(id, { keep_focus = false, offset = READING_OFFSET } = {})
   const element = transcript.value;
   const row = element?.querySelector('[data-transcript-row="' + CSS.escape(String(id)) + '"]');
   const nested = requested !== id ? row?.querySelector('[data-message-id="' + CSS.escape(String(requested)) + '"]') : null;
+  if (nested?.matches("details.question-explanation")) nested.open = true;
   const message = nested ?? card_element(element, id) ?? row;
   if (!message) { debug_log?.("jump", { message: id, phase: "missing" }); return; }
   close_preview();
@@ -5631,7 +5635,7 @@ function row_memo(message, divider) {
   if (!is_memoizable_chat_row(message)) return [{}];
   const card = cached_card(message);
   if (card.editing || card.mute === "open" || card.mute === "sending") return [{}];
-  return [card, divider, message_send_key(message), is_share.value, is_group_window.value, current_room_id.value, speech_ready.value, free.value];
+  return [card, question_layout.value.groups.get(message.id), divider, message_send_key(message), is_share.value, is_group_window.value, current_room_id.value, speech_ready.value, free.value];
 }
 /** Preview the scope before the owner confirms a rewind. */
 async function start_edit(message) {
@@ -6230,7 +6234,7 @@ function copy_message(message) { act("copy", `${view.value.room_site}/r/${room.v
       <UIcon name="i-lucide-loader" class="animate-spin" aria-hidden="true" />
       <span>{{ t('正在读取更早的消息…') }}</span>
     </div>
-    <div ref="transcript" v-memo="transcript_memo([display_timezone(), fold_area, expanded_rewinds.size, opened_folded, open_notice_groups, notice_runs, mounted_rows, render_window, top_topic_visible, view.has_earlier, view.messages_loading, view.messages_failure, sending_previews, failed_sends, visible_media_jobs, message_round_labels, free, session, can_manage, expanded_answers.size, expanded_basis.size, reader.state.message_id, room.title, room.external_bot?.avatar, room.external_bot?.display_name, view.query, view.source_filter, view.authors, view.card_kinds, topic_anchor, end_anchor, request_badges, execution_reports, recommendations, adopting, mute_open, mute_sending, muted_answers.size, proactive_requests.size, scheduler_decisions, host_arrangements, is_running('rewind_to_composer'), is_running('skip_turn'), is_running('pause_discussion'), is_running('retry_delivery'), open_working_notes, editing, rewound_runs, retracting_id, armed_cards.size, menu_open_id, stopping_member, late_answers, routing_messages, speaking_turn, free_shape, excerpt_marks, room.intervention_notes, owner_experience])" class="channel-transcript" :aria-label="t('聊天记录')" @click.capture="keep_toggle_place" @click="open_message_ref" @copy="on_transcript_copy" @scroll="schedule_track_scroll" @wheel.passive="resume_tracking($event); stop_following($event)" @touchstart.passive="resume_tracking" @touchmove.passive="stop_following" @touchend.passive="end_touch" @touchcancel.passive="end_touch" @pointerdown="stop_following" @keydown="resume_tracking($event); stop_following($event)" @codiscuss-visual-input="on_visual_input">
+    <div ref="transcript" v-memo="transcript_memo([question_layout.groups, display_timezone(), fold_area, expanded_rewinds.size, opened_folded, open_notice_groups, notice_runs, mounted_rows, render_window, top_topic_visible, view.has_earlier, view.messages_loading, view.messages_failure, sending_previews, failed_sends, visible_media_jobs, message_round_labels, free, session, can_manage, expanded_answers.size, expanded_basis.size, reader.state.message_id, room.title, room.external_bot?.avatar, room.external_bot?.display_name, view.query, view.source_filter, view.authors, view.card_kinds, topic_anchor, end_anchor, request_badges, execution_reports, recommendations, adopting, mute_open, mute_sending, muted_answers.size, proactive_requests.size, scheduler_decisions, host_arrangements, is_running('rewind_to_composer'), is_running('skip_turn'), is_running('pause_discussion'), is_running('retry_delivery'), open_working_notes, editing, rewound_runs, retracting_id, armed_cards.size, menu_open_id, stopping_member, late_answers, routing_messages, speaking_turn, free_shape, excerpt_marks, room.intervention_notes, owner_experience])" class="channel-transcript" :aria-label="t('聊天记录')" @click.capture="keep_toggle_place" @click="open_message_ref" @copy="on_transcript_copy" @scroll="schedule_track_scroll" @wheel.passive="resume_tracking($event); stop_following($event)" @touchstart.passive="resume_tracking" @touchmove.passive="stop_following" @touchend.passive="end_touch" @touchcancel.passive="end_touch" @pointerdown="stop_following" @keydown="resume_tracking($event); stop_following($event)" @codiscuss-visual-input="on_visual_input">
       <div ref="before_window" aria-hidden="true" :style="{ height: render_window.before + 'px', overflowAnchor: 'none' }" />
       <div v-if="top_topic_visible && !is_moss && !is_group_window && !is_bot_window" class="channel-message-group channel-topic-group"><TopicCard :ref="(card) => topic_card = card" @edit="emit('edit')" /></div>
       <div v-for="{ message, divider } in mounted_rows" :key="transcript_key(message)" v-memo="row_memo(message, divider)" v-measure-row v-send-entry="message_send_key(message)" :data-sending-id="message.preview?.id" :data-transcript-row="message.id" class="channel-message-group transcript-row" :class="{ 'transcript-row-windowed': !is_share }">
@@ -6460,6 +6464,11 @@ function copy_message(message) { act("copy", `${view.value.room_site}/r/${room.v
               <button v-if="work.notes > 1" type="button" class="channel-working-count" :aria-expanded="open_working_notes.has(message.execution_id)" :aria-label="open_working_notes.has(message.execution_id) ? t('收起过程说明') : t('展开全部 {value1} 段过程说明', { value1: work.notes })" @click.stop="toggle_working_notes(message.execution_id)">{{ t('{value1} 段', { value1: work.notes }) }}<UIcon name="i-lucide-chevron-down" /></button>
             </p>
           </div></LiveClock>
+          <details v-for="note in question_layout.groups.get(message.id)" :key="note.id" :open="!!message.working"
+              :id="String(note.id)" :data-message-id="note.id" class="question-explanation">
+              <summary>{{ t('提问说明 · 问题 #{id}', { id: note.question_explanation.id }) }} · #{{ note.id }}</summary>
+              <div :id="`channel-answer-${note.id}`" class="channel-message-text markdown-body" v-html="note.rendered_text"></div>
+            </details>
           <!-- Tool requests beyond the member's level wait here for the owner (plan 权限模型重构 §4.4). -->
           <ExecutionApprovals v-if="!is_share && (execution_of(message.execution_id)?.approvals?.length || execution_of(message.execution_id)?.waiting_approval)" :execution="execution_of(message.execution_id)" :room-id="current_room_id" :can-decide="can_manage" />
           <component :is="item.assist ? MossAssistCard : ExperienceDocProposal" v-for="item in document_proposals.by_execution.get(message.execution_id) || []" :key="`${view.file_cache_scope}:${current_room_id}:${item.assist ? 'assist' : 'doc'}:${item.id}`" :item="item" />
@@ -6572,6 +6581,11 @@ function copy_message(message) { act("copy", `${view.value.room_site}/r/${room.v
             <details v-if="card.experience_reference.length" class="channel-experience-reference">
               <summary>{{ t("关于经验：{text}", { text: card.experience_reference.map(item => item.text).join(" · ") }) }}</summary>
               <button v-for="item in card.experience_reference" :key="item.id" type="button" @click="open_experience(item.id)">{{ item.text }}</button>
+            </details>
+            <details v-for="note in question_layout.groups.get(message.id)" :key="note.id" :open="!!message.working"
+              :id="String(note.id)" :data-message-id="note.id" class="question-explanation">
+              <summary>{{ t('提问说明 · 问题 #{id}', { id: note.question_explanation.id }) }} · #{{ note.id }}</summary>
+              <div :id="`channel-answer-${note.id}`" class="channel-message-text markdown-body" v-html="note.rendered_text"></div>
             </details>
             <details v-if="message.kind === 'receipt'" class="channel-receipt">
               <summary :aria-label="t('查看运行回执 #{value1}', { value1: message.id })">{{ t('运行回执详情') }}</summary>
@@ -7060,6 +7074,8 @@ function copy_message(message) { act("copy", `${view.value.room_site}/r/${room.v
 .channel-filter-count:lang(en) { inline-size: max-content; }
 /* Keep any child's trailing margin inside the measured box, independent of card style. */
 .channel-message-group.transcript-row { display: flow-root; contain: style; }
+.question-explanation { margin-block: 6px; min-width: 0; overflow-wrap: anywhere; }
+.question-explanation > summary { cursor: pointer; font-size: .875em; color: var(--ui-text-muted); }
 .channel-message-group.transcript-row-windowed :deep([data-message-id]) { content-visibility: visible; }
 .channel-free-recipients { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; min-width: 0; font-size: 12px; color: var(--ui-text-muted); }
 .channel-free-recipients button { min-height: 24px; padding: 0 8px; border: 1px solid transparent; border-radius: 4px; color: var(--ui-text-muted); transition: background .12s, color .12s; }
