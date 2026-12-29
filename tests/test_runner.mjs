@@ -5217,6 +5217,34 @@ test('agy records its initialized conversation for restart and preserves a denie
   assert.deepEqual(await recover_turn('antigravity_cli', records[0]), { status: 'unknown', exact: false });
 });
 
+test('agy strips leaked write_file closing parameters targeting drafts from final remarks and recovery', async t => {
+  const { strip_agy_write_tail } = await import('../runner/adapters/antigravity_cli.mjs');
+  const win_tail = ',Overwrite:true,Path:C:\\Users\\huyan1458\\.codiscuss\\drafts\\54b333c9a0f6ee75f6541e5712ef0f5de144a09f38d69e685fc14e8b931ca167\\225298c083923a81\\reply_26616.md}';
+  const scratch_tail = ',Overwrite:true,Path:C:\\Users\\huyan1458\\.codiscuss\\drafts\\006358a3881ca1ccdcf8c95cdaacccf557c9c3e257af2709ae91df160e8cdc60\\4da276f5f11d050f\\.scratch\\25561\\answer.md}';
+  const posix_tail = ',Overwrite:false,Path:/home/user/.codiscuss/drafts/aabbccdd/11223344/reply-1.md}';
+  assert.equal(strip_agy_write_tail(`同一个栏目的出品。\n${win_tail}\n`), '同一个栏目的出品。');
+  assert.equal(strip_agy_write_tail(`你要删的话说一声。${scratch_tail}`), '你要删的话说一声。');
+  assert.equal(strip_agy_write_tail(`Done.${posix_tail}`), 'Done.');
+  assert.equal(strip_agy_write_tail(win_tail), '');
+  // Keep quoted examples and normal code untouched.
+  const quoted = `示例：\`${win_tail}\` 不会触发。`;
+  assert.equal(strip_agy_write_tail(quoted), quoted);
+  const code = 'const obj = { ok: true }';
+  assert.equal(strip_agy_write_tail(code), code);
+  const non_draft = 'Path:C:\\tmp\\notes.md}';
+  assert.equal(strip_agy_write_tail(non_draft), non_draft);
+
+  const records = [];
+  const run = await cli_delivery_fixture(t, 'antigravity_cli', { on_recovery: record => records.push(record), events: [
+    { event: 'init', conversation_id: 'agy-leak' },
+    { event: 'step_update', step_update: { step_type: 'agent_response', step_index: 1, state: 'ACTIVE', text_delta: '正文内容。\n' } },
+    { event: 'step_update', step_update: { step_type: 'agent_response', step_index: 1, state: 'DONE', text_delta: `${win_tail}\n` } },
+    { event: 'result', result: { conversation_id: 'agy-leak', status: 'SUCCESS' } },
+  ] });
+  assert.deepEqual(run.notes, ['正文内容。']);
+  assert.deepEqual(await recover_turn('antigravity_cli', records[0]), { status: 'completed', exact: true, text: '正文内容。', denied: false });
+});
+
 test('a rejected Pi interjection is diagnostic only, including after log recovery', async t => {
   const { PassThrough } = await import('node:stream');
   const directory = mkdtempSync(join(tmpdir(), 'discussion-pi-steer-'));

@@ -893,6 +893,17 @@ function recover_turn(record) {
     || entries.some(({ step_update }) => step_update?.state === 'ERROR' && agy_denial(step_update))) };
 }
 
+// agy's Gemini models occasionally leak the closing parameters of a `write_file` call as plain text at the end of a
+// reply instead of invoking the tool (observed on agy 1.6.4 / gemini-helium-medium, targeting `.codiscuss/drafts/...`).
+const AGY_WRITE_FILE_TAIL = /\r?\n?,Overwrite:(?:true|false),Path:(?:[A-Za-z]:[\\/]|\/)[^\r\n{}]*\.codiscuss[\\/]+drafts[\\/]+[a-f0-9]+[\\/]+[a-f0-9]+[\\/][^\r\n{}]+}$/;
+
+/** Strip a leaked `write_file` closing parameter fragment targeting the drafts directory from a finished agy reply. */
+export function strip_agy_write_tail(text) {
+  const trimmed = String(text ?? '').trim();
+  const cleaned = trimmed.replace(AGY_WRITE_FILE_TAIL, '');
+  return cleaned === trimmed ? trimmed : cleaned.trim();
+}
+
 /**
  * What agy's stream events say the agent is doing and which tool it starts. agy streams a response in deltas, so its
  * text is collected per step in `responses` and returned as a note when the step ends.
@@ -915,7 +926,7 @@ const events = {
     if (step?.step_type !== 'agent_response') return '';
     responses.set(step.step_index, (responses.get(step.step_index) || '') + (step.text_delta || ''));
     if (step.state === 'ACTIVE') return '';
-    const text = responses.get(step.step_index).trim();
+    const text = strip_agy_write_tail(responses.get(step.step_index));
     responses.delete(step.step_index);
     return text;
   },
@@ -1503,7 +1514,10 @@ async function deliver_acp(config, binding, task, spawn_process, user_home, perm
     },
     on_output: (path, chunk) => task.on_output(path, chunk),
     on_activity: (phase, tool, call) => task.on_activity?.(phase, tool, call),
-    on_note: text => task.on_note?.(text),
+    on_note: text => {
+      const cleaned = strip_agy_write_tail(text);
+      if (cleaned) task.on_note?.(cleaned);
+    },
     on_edits: edits => task.on_edits?.(edits),
     on_stderr: text => {
       task.on_output(log_path, `${JSON.stringify({ type: 'codiscuss.stderr', text })}\n`);

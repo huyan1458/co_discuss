@@ -1030,7 +1030,7 @@ button.channel-topic-bounds:hover { color: var(--ui-text-toned); text-decoration
 .channel-empty.has-workflows > .channel-empty-orb { margin-top: 16px; }
 .channel-empty h2 { color: #f1f3f7; font-size: 23px; line-height: 35px; font-weight: 650; }
 .channel-empty p { color: #a9b1c0; font-size: 14px; margin: 9px 0 22px; }
-.channel-empty.has-workflows { justify-content: flex-start; min-height: 0; }
+.channel-empty.has-workflows { justify-content: flex-start; min-height: 0; padding-top: 16px; }
 /* A blank room keeps to the left of the column, in line with the topic card, leaving the rest empty (user #25386);
    two thirds rather than half, so a workflow card shows more of its description (#30594). */
 .channel-empty:not(.is-moss) > * { max-width: 66%; }
@@ -1052,6 +1052,7 @@ button.channel-topic-bounds:hover { color: var(--ui-text-toned); text-decoration
 @media (max-width: 700px) {
   /* Half the column is too narrow on a phone; the workflow list shows one row instead, so the blank room fills about half the screen. */
   .channel-empty { flex: none; min-height: 0; justify-content: flex-start; padding: 20px 16px 16px; --quick-start-cards: 56px; }
+  .channel-empty.has-workflows { padding-top: 8px; }
   .channel-empty > [class*="icon"] { font-size: 22px; margin-bottom: 8px; }
   .channel-empty > .channel-empty-orb { font-size: 13px; line-height: 20px; }
   .channel-empty.has-workflows > .channel-empty-orb { margin-top: 14px; }
