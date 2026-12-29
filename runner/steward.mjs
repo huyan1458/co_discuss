@@ -348,11 +348,12 @@ export function steward_message(skill, context, lang, confirmed = false) {
 }
 
 /** Advertise skill descriptions and paths, never the bodies of skills not named by the request. */
-export function steward_task_catalog(config, window = 'main', key = '', daily_review = false) {
+export function steward_task_catalog(config, window = 'main', key = '') {
   const settings = read_steward_settings(config);
   const allowed = window === 'group' ? settings?.steward?.windows?.[key]?.skills || [] : window === 'private'
     ? settings?.steward?.private?.skills ?? SKILLS : settings ? settings.steward?.skills ?? SKILLS : config.steward_skills || [];
-  const ids = window === 'group' ? allowed.filter(id => id.toLowerCase() !== RETIRED_STEWARD_SKILL) : SKILLS.filter(id => allowed.includes(id) || (daily_review && id === "dispatch-analysis"));
+  const ids = window === 'group' ? allowed.filter(id => id.toLowerCase() !== RETIRED_STEWARD_SKILL)
+    : SKILLS.filter(id => allowed.includes(id));
   return ids.filter(id => window === 'main' || !CONFIRMATION_SKILLS.includes(id.toLowerCase())).flatMap(id => {
     const managed = window === 'main' && config.api_home && CONFIRMATION_SKILLS.includes(id);
     const path = managed ? join(account_space(config.api_home).workspace, 'steward', 'skills', id, 'SKILL.md')
@@ -368,7 +369,8 @@ export function steward_task_catalog(config, window = 'main', key = '', daily_re
 export function steward_task_skills(config, request_texts, catalog = steward_task_catalog(config)) {
   const root = join(config.project, BUNDLED_SKILLS_DIR, PARTICIPANT_SKILL);
   const paths = new Map(catalog.map(({ id, path }) => [id, path]));
-  const selected = request_texts.map(text => /^\/([a-z0-9-]+)[ \t]*(?:\r?\n|$)/.exec(text)?.[1])
+  const selected = request_texts
+    .map(text => /^(?:定时汇报[：:]\s*|Scheduled report:\s*)?\/([a-z0-9-]+)[ \t]*(?:\r?\n|$)/i.exec(text)?.[1])
     .map(skill => paths.get(skill)).filter(Boolean);
   return [join(root, 'SKILL.md'), join(root, 'references', 'room.md'), ...new Set(selected)];
 }

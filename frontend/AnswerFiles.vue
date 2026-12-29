@@ -74,8 +74,13 @@ const nearby = ref(false);
 const shown_files = computed(() => {
   const attached = new Set(props.attachments.map((file) => String(file.file_name).toLowerCase()));
   const delivered = props.stagedOnly ? [] : (props.deliveredFiles ?? (legacy.value ? files.value : []));
-  return merge_answer_files(delivered.filter(file => !attached.has(file.name.toLowerCase())),
-    answer_stages(sites_state.rooms[props.roomId], props.message));
+  const stages = answer_stages(sites_state.rooms[props.roomId], props.message).filter(stage => {
+    if (!attached.size || stage?.kind !== "file") return true;
+    const raw = stage.entry?.path || (stage.files?.length === 1 ? stage.files[0]?.path : "") || stage.directory || "";
+    const name = String(raw).replaceAll("\\", "/").split("/").at(-1).toLowerCase();
+    return !name || !attached.has(name);
+  });
+  return merge_answer_files(delivered.filter(file => !attached.has(file.name.toLowerCase())), stages);
 });
 const anchor = ref(null);
 let observer = null;

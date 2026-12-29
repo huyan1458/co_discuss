@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { adapter_profile, API_PROVIDERS, LEGACY_API_TARGETS, platform_adapters, quota_account } from './adapters/profiles.mjs';
 import { atomic_json } from './files.mjs';
+import { reading_count } from './reading.mjs';
 
 const LOCK_WAIT_MS = 5000;
 const TIME = /^(?:[01]\d|2[0-3]):[0-5]\d$/;
@@ -11,6 +12,8 @@ const LEGACY_REVIEW_TEXT = /^(?:执行主持人经验每日排查|Run the daily 
 
 export const EXPERIENCE_REVIEW_DUTY = 'host-experience-review';
 export const DEFAULT_REVIEW_DUTY_TEXT = '/dispatch-analysis\n\n复盘近期房间的派活与房主纠正，并顺带检查记忆中已到期的条目；有明确依据时先用 document_read 读取当前文档，再用 document_propose 在本条消息下提策略或记忆修改确认卡（到期记忆按情况提删除、续期或转策略，没有新到期或无需调整就简短说明）。';
+export const READING_DIGEST_DUTY = 'reading-digest';
+export const DEFAULT_READING_DUTY_TEXT = '/reading-digest\n\n处理待读库里的待办帖子与周日回看，合并新读与回看发一条含篇数和短号的简报。';
 
 /** Serialize changes to launch-settings.json, including a migration on first read. */
 export function with_launch_settings_lock(home, action) {
@@ -96,11 +99,38 @@ function migrate_review_duty(settings) {
   return changed;
 }
 
-function migrate_settings(settings) {
+function migrate_reading_duty(settings, home) {
+  if (!home || !settings.steward) return false;
+  const proactive = settings.steward.proactive;
+  if (proactive?.reading_duty_migrated) return false;
+  if (reading_count(home) <= 0) return false;
+  const next_proactive = { ...(proactive || {}), reading_duty_migrated: true };
+  const duties = Array.isArray(next_proactive.duties) ? next_proactive.duties : [];
+  if (!duties.some(item => item?.id === READING_DIGEST_DUTY)) {
+    next_proactive.duties = [...duties, {
+      id: READING_DIGEST_DUTY,
+      title: '阅读晨报',
+      text: DEFAULT_READING_DUTY_TEXT,
+      created_at: '1970-01-01T00:00:00.000Z',
+      schedule: { at: '09:00' },
+      deliver: 'channel',
+      channel: 'onebot',
+      when: 'reading_due',
+    }];
+  }
+  if (Array.isArray(settings.steward.skills) && !settings.steward.skills.includes('reading-digest')) {
+    settings.steward.skills = [...settings.steward.skills, 'reading-digest'];
+  }
+  settings.steward.proactive = next_proactive;
+  return true;
+}
+
+function migrate_settings(settings, home) {
   const participants = settings.participants || {};
   const foreign_moved = move_foreign_software(participants);
   const review_moved = migrate_review_duty(settings);
-  return move_legacy_api_profiles(settings, participants) || foreign_moved || review_moved;
+  const reading_moved = migrate_reading_duty(settings, home);
+  return move_legacy_api_profiles(settings, participants) || foreign_moved || review_moved || reading_moved;
 }
 
 /**
@@ -110,7 +140,7 @@ function migrate_settings(settings) {
 export function launch_settings(home, { locked = false } = {}) {
   const path = join(home, 'launch-settings.json');
   const settings = read_settings(path);
-  if (migrate_settings(settings)) {
+  if (migrate_settings(settings, home)) {
     if (!locked) return with_launch_settings_lock(home, () => {
       const { legacy_api_profiles, ...visible } = launch_settings(home, { locked: true });
       return visible;

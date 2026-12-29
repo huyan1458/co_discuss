@@ -96,6 +96,7 @@ import RoomEmpty from "./RoomEmpty.vue";
 import DemoTopicChips from "./DemoTopicChips.vue";
 import { is_trial_mode } from "./trial-mode.js";
 import { open_private_chat } from "./private-chat.js";
+import { can_create_side_chat, create_side_chat, open_side_chat, parse_side_chat_command, resolve_side_chat_parent, send_side_chat_message, side_room_key } from "./side-chat.js";
 import { ENTER_SENDS } from "./enter-sends.js";
 import { speech_switches, take_speech_switches, use_read_aloud } from "./read-aloud.js";
 import { use_broadcast } from "./broadcast.js";
@@ -274,7 +275,16 @@ function schedule_listen() {
   listen_here.value = null;
   selection_check += 1;
   window.clearTimeout(listen_timer);
+  listen_timer = 0;
   if (!pointer_down) listen_timer = window.setTimeout(track_selection, LISTEN_SETTLE_MS);
+}
+/** Skip resetting the selection timer on scroll when there is no active selection or offer to hide. */
+function schedule_listen_on_scroll() {
+  if (!listen_here.value && !listen_timer) {
+    const selection = document.getSelection?.();
+    if (!selection?.rangeCount || selection.isCollapsed) return;
+  }
+  schedule_listen();
 }
 // Pressing the offer or the comment box must not hide it before its click lands; pressing elsewhere drops the comment box.
 const on_offer = (event) => Boolean(event.target.closest?.(".channel-listen-mark, .channel-listen-pill, .selection-comment, .excerpt-mark, .excerpt-edit"));
@@ -295,6 +305,7 @@ function place_by(range, width, height) {
 }
 /** Offer quoting (and, with speech configured, reading from) a selection made inside a message's text. */
 async function track_selection() {
+  listen_timer = 0;
   // A share page has no conversation to add a quote to.
   if (quoting.value || view.value.share) return;
   const selection = document.getSelection();
@@ -443,7 +454,7 @@ onMounted(() => {
   // A touch long-press that starts a selection ends in pointercancel, not pointerup.
   document.addEventListener("pointercancel", release);
   narrow_query.addEventListener("change", track_narrow);
-  transcript.value?.addEventListener("scroll", schedule_listen, { passive: true });
+  transcript.value?.addEventListener("scroll", schedule_listen_on_scroll, { passive: true });
   transcript.value?.addEventListener("scroll", place_quote, { passive: true });
   window.addEventListener("resize", place_marks);
   // A wide table or code block scrolls sideways inside its message: its marks follow it.
@@ -3392,6 +3403,13 @@ function grow_rows() {
     return;
   }
   open_min_rows.value = Math.min(WINDOW_MIN_ROWS, open_min_rows.value + WINDOW_OPEN_STEP);
+  // Align before paint so prepending older rows above the viewport never flashes a 1-frame vertical jump.
+  nextTick(() => {
+    const element = transcript.value;
+    if (!element || !follow_tail.value || prepend_anchor || toggle_hold || reader_busy() || glide.isAnimating()) return;
+    const destination = follow_destination(element);
+    if (Math.abs(element.scrollTop - destination) > device_pixel()) write_scroll(element, destination);
+  });
   if (open_min_rows.value < WINDOW_MIN_ROWS) grow_frame = requestAnimationFrame(grow_rows);
 }
 function start_open_rows() {
@@ -4212,8 +4230,9 @@ function follow_resized_transcript(element) {
   if (!follow_tail.value || toggle_hold) return;
   if (reader_busy()) { follow_pending = true; arm_settle(); return; }
   const destination = follow_destination(element);
-  if (glide.isAnimating()) { glide_goal = destination; glide.set(destination); }
-  else queue_follow_scroll();
+  if (glide.isAnimating()) { glide_goal = destination; glide.set(destination); return; }
+  // ResizeObserver runs before paint: adjust scrollTop synchronously instead of deferring a frame and jittering.
+  if (!prepend_anchor && Math.abs(element.scrollTop - destination) > device_pixel()) write_scroll(element, destination);
 }
 // The end can move while the glide runs (the scheduler's "analysing" card giving way to its decision, an image taking its
 // size); a glide that stopped short of it left the page above the end and turned following off (2026-11-20 recording).
@@ -6003,6 +6022,32 @@ function host_media_text(description) {
 /** Send the shared draft through the established idempotent controller. */
 async function send() {
   if (composer_blocked.value || !composer_send_ready.value) return;
+  const side_command = parse_side_chat_command(text.value);
+  if (side_command && room.value?.id && !view.value.share) {
+    const parent = resolve_side_chat_parent(room.value);
+    const check = can_create_side_chat(room.value, parent, view.value.messages);
+    if (!check.ok) {
+      return bridge.notify("warning", check.reason === "first_turn_running" ? t("首轮回复完成后可用") : t("当前没有可分叉的成员"));
+    }
+    const key = side_room_key(view.value);
+    const question = side_command.question;
+    text.value = "";
+    try {
+      const created = await create_side_chat(bridge, room.value.id, {
+        parent_member_id: parent.id,
+        mode: "portable",
+        fork_after_message_id: check.fork_after_message_id,
+        title: question ? question.slice(0, 20) : "",
+      }, { key, activate: true });
+      open_side_chat(act, { side_chat_id: created?.id ?? null, view: view.value, key });
+      if (question && created?.id != null) {
+        await send_side_chat_message(bridge, room.value.id, created.id, question, { key });
+      }
+    } catch (error) {
+      bridge.notify("error", error.message || t("创建侧聊失败"));
+    }
+    return;
+  }
   mention_context.value = null;
   const requested = host_request.value;
   if (!requested && composer_mode.value !== "text") return send_media();

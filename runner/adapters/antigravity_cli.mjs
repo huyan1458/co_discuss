@@ -33,6 +33,53 @@ const SKILL_HEADER_BYTES = 64 * 1024;
 // A preview reads at most this many prompt and reply steps from the end of a conversation.
 const PREVIEW_STEP_LIMIT = 200;
 
+// Lightweight per-session Promise mutexes and a global cold-launch queue so main turns and side chats do not collide
+// on agy's SQLite database or presence locks.
+const agy_slot_tails = new Map();
+let agy_launch_tail = Promise.resolve();
+
+/** Serialize async work for one agy session ID (FIFO). Always releases the slot even when `fn` rejects. */
+export function with_agy_slot_lock(key, fn) {
+  const slot = String(key || 'default');
+  const prev = agy_slot_tails.get(slot) || Promise.resolve();
+  const run = prev.catch(() => {}).then(fn);
+  const tail = run.catch(() => {});
+  agy_slot_tails.set(slot, tail);
+  tail.finally(() => {
+    if (agy_slot_tails.get(slot) === tail) agy_slot_tails.delete(slot);
+  });
+  return run;
+}
+
+/** Serialize cold agy launches / session branches (FIFO) so concurrent spawns do not race SQLite locks. */
+export function with_agy_launch_gate(fn) {
+  const prev = agy_launch_tail;
+  const run = prev.catch(() => {}).then(fn);
+  agy_launch_tail = run.catch(() => {});
+  return run;
+}
+
+/**
+ * Remove trailing incomplete/dangling steps from a copied agy database ONLY when clearly identifiable from
+ * `step_payload` (empty/null payload, or a clearly empty trailing payload blob) without deleting normal history.
+ * Never removes the last remaining step of a conversation.
+ */
+function trim_dangling_tail_steps(copy) {
+  const rows = copy.prepare('SELECT idx, step_payload FROM steps ORDER BY idx DESC').all();
+  if (rows.length <= 1) return 0;
+  let removed = 0;
+  const del = copy.prepare('DELETE FROM steps WHERE idx=?');
+  for (let index = 0; index < rows.length - 1; index += 1) {
+    const row = rows[index];
+    const payload = row.step_payload;
+    const is_empty_payload = payload == null || Buffer.byteLength(payload) === 0;
+    if (!is_empty_payload) break;
+    del.run(row.idx);
+    removed += 1;
+  }
+  return removed;
+}
+
 /**
  * One operation a headless agy run refused, from the failed tool step, with the project grant that would allow it.
  * agy names the check that failed: a sandboxed or unsandboxed command, a file write, or (1.5.3+) a file read outside
@@ -1033,28 +1080,31 @@ function preview_session(session_id, { env = process.env, home = homedir() } = {
 }
 
 /** Copy the conversation database under a new ID, without the steps from the first marked one on. */
-function branch(profile, session_id, markers, { always, home }) {
-  const file = session_path(session_id, process.env, home);
-  if (!file) throw new Error(`本机找不到 agy 会话 ${session_id}`);
-  const encoded = markers.map(marker => Buffer.from(marker, 'utf8'));
-  const source = new DatabaseSync(file, { readOnly: true });
-  const target = join(file, '..', `${randomUUID()}.db`);
-  let cut;
-  try {
-    // The prompt is stored inside the step's protobuf payload, as UTF-8 text.
-    cut = source.prepare('SELECT idx,step_payload FROM steps ORDER BY idx').all()
-      .find(row => row.step_payload && encoded.some(marker => Buffer.from(row.step_payload).includes(marker)))?.idx;
-    if (cut === undefined && !always) return null;
-    if (cut === 0) return { session_id: '' };
-    source.exec(`VACUUM INTO '${target.replaceAll("'", "''")}'`);
-  } finally { source.close(); }
-  const id = target.slice(-39, -3);
-  const copy = new DatabaseSync(target);
-  try {
-    if (cut !== undefined) copy.prepare('DELETE FROM steps WHERE idx>=?').run(cut);
-    copy.prepare('UPDATE trajectory_meta SET cascade_id=?').run(id);
-  } finally { copy.close(); }
-  return { session_id: id };
+async function branch(profile, session_id, markers, { always, home }) {
+  return with_agy_slot_lock(session_id, () => with_agy_launch_gate(() => {
+    const file = session_path(session_id, process.env, home);
+    if (!file) throw new Error(`本机找不到 agy 会话 ${session_id}`);
+    const encoded = markers.map(marker => Buffer.from(marker, 'utf8'));
+    const source = new DatabaseSync(file, { readOnly: true });
+    const target = join(file, '..', `${randomUUID()}.db`);
+    let cut;
+    try {
+      // The prompt is stored inside the step's protobuf payload, as UTF-8 text.
+      cut = source.prepare('SELECT idx,step_payload FROM steps ORDER BY idx').all()
+        .find(row => row.step_payload && encoded.some(marker => Buffer.from(row.step_payload).includes(marker)))?.idx;
+      if (cut === undefined && !always) return null;
+      if (cut === 0) return { session_id: '' };
+      source.exec(`VACUUM INTO '${target.replaceAll("'", "''")}'`);
+    } finally { source.close(); }
+    const id = target.slice(-39, -3);
+    const copy = new DatabaseSync(target);
+    try {
+      if (cut !== undefined) copy.prepare('DELETE FROM steps WHERE idx>=?').run(cut);
+      trim_dangling_tail_steps(copy);
+      copy.prepare('UPDATE trajectory_meta SET cascade_id=?').run(id);
+    } finally { copy.close(); }
+    return { session_id: id };
+  }));
 }
 
 /** The model string after agy's model tag in one protobuf blob. */

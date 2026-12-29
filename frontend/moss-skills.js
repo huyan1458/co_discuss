@@ -10,6 +10,7 @@ export const PLATFORM_SKILLS = new Set(catalog.steward_skills.filter(skill => sk
 
 const SKILL_LABELS = {
   "dispatch-analysis": () => t("派活分析"),
+  "reading-digest": () => t("阅读晨报"),
   "share-card": () => t("AI 制作分享卡"),
   "local-tts-setup": () => t("安装本机朗读"),
   "local-stt-setup": () => t("安装本机语音输入"),

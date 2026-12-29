@@ -62,6 +62,7 @@ from .free_room import adopt_recommendation, recommend_member, register_member, 
 from .chat_approvals import approval_action
 from .execution_approvals import attach_approvals, execution_approval
 from .private_chat import chat_action, member_chat
+from .side_chat import handle_side_chat
 from .external_members import external_api, guard_route as guard_external_route, is_external_path, owner_api as external_owner_api, require_external
 from .external_members import checked_proposal, proposal_directory
 from .external_members import (GUEST_SERVICE_ACTIONS, SERVICE_UPLOAD_FILE_BYTES, add_guest_question_origin, guest_dispatch_held,
@@ -8885,8 +8886,12 @@ class DiscussionHandler(BaseHTTPRequestHandler):
         self.dispatch("POST")
 
     def do_DELETE(self):
-        """Allow the stateless MCP endpoint to acknowledge session deletion."""
-        if urlsplit(self.path).path.startswith("/api/bot-mcp/"):
+        """Allow the stateless MCP endpoint and side-chat deletion routes."""
+        path = urlsplit(self.path).path
+        if path.startswith("/api/bot-mcp/"):
+            return self.dispatch("DELETE")
+        parts = path.strip("/").split("/")
+        if len(parts) == 5 and parts[:2] == ["api", "rooms"] and parts[3] == "side-chats" and parts[4].isdigit():
             return self.dispatch("DELETE")
         self.send_error(501, "Unsupported method ('DELETE')")
 
@@ -11112,6 +11117,17 @@ class DiscussionHandler(BaseHTTPRequestHandler):
             return self.respond(execution_changes_batch(connection, room_id, params.get("ids", ""), token))
         if len(parts) >= 6 and parts[3] == "executions" and parts[4].isdigit() and parts[5] == "proposal":
             return self.handle_proposal_api(connection, parts, params, method)
+        if parts[3:4] == ["side-chats"]:
+            if self.headers.get(ACTING_MEMBER_HEADER) or self.headers.get(PROPOSAL_ACTING_MEMBER_HEADER):
+                raise PermissionError(Text("需要本房间的控制凭据"))
+            changes_before = connection.total_changes
+            result = handle_side_chat(
+                connection, room_id, parts[4:], params, method, token,
+                self.read_payload() if method == "POST" else None,
+            )
+            if connection.total_changes != changes_before:
+                connection.commit()
+            return self.respond(result)
         if parts[3:4] in (["inbox"], ["executions"], ["members"], ["chats"], ["suggestions"], ["recommendations"], ["stop"], ["dispatches"], ["experience-intents"], ["host-checkin"], ["quotas"], ["room-link"], ["room-relay-sent"], ["host-actions"]):
             return self.handle_free_api(connection, parts, method)
         if parts[3:4] == ["attachments"]:

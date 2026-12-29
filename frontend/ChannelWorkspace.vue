@@ -38,6 +38,8 @@ import { take_join_fragment, use_invited_rooms } from "./external-members.js";
 import ConfirmDialog from "./ConfirmDialog.vue";
 import { use_workflow_library } from "./workflow-library.js";
 import PrivateChat from "./PrivateChat.vue";
+import SideChat from "./SideChat.vue";
+import { select_side_chat_tab, side_room_key } from "./side-chat.js";
 import SchedulerLog from "./SchedulerLog.vue";
 import FilePreview from "./FilePreview.vue";
 import { annotation_excerpts, file_preview, quote_in_room } from "./file-preview.js";
@@ -87,6 +89,7 @@ function order_forget() { order_mode.session.forget(); window.discuss_order.open
 // On a share page these tabs stay in place, greyed out over sample rows, saying what they hold in a room of one's own.
 const SHARE_LOCKED = {
   private: { icon: "i-lucide-message-square", title: t("私聊"), text: t("在自己的房间里，可以单独和某个 AI 私聊，看它这次执行的每一步，不打扰其他成员。分享页不包含私聊。") },
+  side_chat: { icon: "i-lucide-message-square-dashed", title: t("侧聊"), text: t("在自己的房间里，可以开启只读多轮侧聊追问，不打扰主任务。分享页不包含侧聊。") },
   scheduler: { icon: "i-lucide-zap", title: t("智能调度记录"), text: t("在自己的房间里，这里按时间列出智能调度对每条消息的判断：选了什么、各选项的概率、模型看到的输入。分享页不包含这些记录。") },
   overview: { icon: "i-lucide-sliders-horizontal", title: t("房间设置"), text: t("在自己的房间里，这里管理成员、模型、强度、项目权限和主持人权限。分享页只能阅读。") },
   files: { icon: "i-lucide-files", title: t("项目文件"), text: t("在自己的房间里，这里浏览项目目录、预览成员改动过的文件。分享页不包含项目文件。") },
@@ -377,6 +380,7 @@ const is_bot_window = computed(() => room.value?.system_kind === "steward_bot");
 const tabs = computed(() => [
   { value: "discussion", label: t("消息"), icon: "i-lucide-messages-square" },
   { value: "private", label: t("私聊"), icon: "i-lucide-message-square", ui: { linkLeadingIcon: "is-private-icon" } },
+  { value: "side_chat", label: t("侧聊"), icon: "i-lucide-message-square-dashed" },
   { value: "scheduler", label: t("调度"), icon: "i-lucide-zap" },
   { value: "timeline", label: t("执行"), icon: "i-lucide-chart-gantt" },
   { value: "overview", label: t("房间"), icon: "i-lucide-sliders-horizontal" },
@@ -541,6 +545,16 @@ function pane_class(tab) { return split_tab.value ? `channel-split-pane is-${pan
 function open_split(tab) {
   if (split_allowed.value && tab && tab !== view.value.tab && tab_selectable(tab)) split_choice.value = tab;
 }
+function open_side_chat_pane(event) {
+  const side_chat_id = event?.detail?.side_chat_id;
+  if (side_chat_id != null) {
+    select_side_chat_tab(side_chat_id, { key: side_room_key(view.value) });
+  }
+  if (split_allowed.value && view.value.tab !== "side_chat") open_split("side_chat");
+  else act("tab", "side_chat");
+}
+onMounted(() => document.addEventListener("discuss:open-side-chat", open_side_chat_pane));
+onBeforeUnmount(() => document.removeEventListener("discuss:open-side-chat", open_side_chat_pane));
 function close_split() { split_choice.value = ""; }
 /** The tab trigger under a pointer event inside the tab bar, with its value. */
 function tab_target(event) {
@@ -1255,6 +1269,9 @@ function resize_nav_by_key(event) {
         </div>
         <div :class="pane_class('private')" v-if="pane_of('private') && !share" v-keep-reading class="content-page private-page">
           <PrivateChat :key="room.id" @click="open_message_ref($event, open_detail)" />
+        </div>
+        <div :class="pane_class('side_chat')" v-if="pane_of('side_chat') && !share" v-keep-reading class="content-page private-page w-full min-w-0">
+          <SideChat :key="room.id" />
         </div>
         </div>
       </div>

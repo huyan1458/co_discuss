@@ -84,7 +84,8 @@ export function host_model_rules(model_identity, role, overrides) {
  *   a window still open on it would split it. A taken-over manual member (`own`) keeps its original conversation.
  * - `defaults_by_query`: its default model is read by running it (seconds), so a quick read leaves it for later.
  * - `capabilities`: `delivery` `{stoppable, progress}` of a usual delivery (each delivery reports its own); `rewind`: `cut`
- *   (the runner cuts the session), `fresh` (context rebuilt each time) or `kept` (cannot be cut here); `project` (works in
+ *   (the runner cuts the session), `fresh` (context rebuilt each time) or `kept` (cannot be cut here); `side_chat`:
+ *   `'native'` (tries native session fork/branch for side chats) or `'portable'` (builds a portable context excerpt); `project` (works in
  *   a project directory); `images` (a usual delivery takes the woken messages' images with the prompt, as a
  *   screenshot pasted into the software does; measured on Claude Code 2.1.325 and Codex CLI 0.163, 2026-11-14;
  *   `'configured'` for a model API, whose model may or may not read images: tried with them until its provider refuses, see `takes_images`); `access_env` (its process takes the credential file by environment); `enforces_read_only`
@@ -257,7 +258,7 @@ export const ADAPTER_PROFILES = {
     client: 'codex', adopt: 'session', host_existing: true, session_family: 'codex', browse_sessions: true, copy_bound: true,
     sandbox_needs_desktop: true,
     capabilities: { steer_receipt: true, live_details: true, compact_context: true, ask: ['read', 'write'],
-      delivery: PROCESS, rewind: 'cut', project: true, access_env: true, enforces_read_only: true, limits_directories: true, sandbox_commands: true, ripgrep: true, chat: true, resume: true, images: true, capture: FINAL_REMARK,
+      delivery: PROCESS, rewind: 'cut', side_chat: 'native', project: true, access_env: true, enforces_read_only: true, limits_directories: true, sandbox_commands: true, ripgrep: true, chat: true, resume: true, images: true, capture: FINAL_REMARK,
       windows_sandbox_separate_user: true, system_prompt: 'session', native_image_gen: true, local_skills: true,
       lend: { reads: 'unconfined', writes: 'confined', shell: 'sandboxed', web: 'uncontrolled', fresh_session: true, env_whitelist: true, cleanup: 'full' },
       // Codex CLI 0.163 records a command's output in its session about 0.1 s after reporting it done (2026-11-15).
@@ -271,7 +272,7 @@ export const ADAPTER_PROFILES = {
     platform: 'Codex', label: 'Codex App', kind: 'app', location: 'executable', fields: ['source_thread_id', 'project_id', 'project_name'],
     efforts: null, models: false, access_levels: null,
     client: 'codex', adopt: 'session', host_existing: true, session_family: 'codex', browse_sessions: true,
-    capabilities: { delivery: IN_APP, rewind: 'cut', project: true, chat: true, capture: false, local_skills: true,
+    capabilities: { delivery: IN_APP, rewind: 'cut', side_chat: 'portable', project: true, chat: true, capture: false, local_skills: true,
       lend: { reads: 'unconfined', writes: 'unconfined', shell: 'unrestricted', web: 'uncontrolled', fresh_session: false, env_whitelist: false, cleanup: 'none' } },
   },
   claude: {
@@ -306,7 +307,7 @@ export const ADAPTER_PROFILES = {
     // Claude Code runs commands through bash on Windows too, where the npm shim works without .cmd.
     windows_command: 'codiscuss',
     capabilities: { steer_receipt: true, live_details: true, compact_context: true, interactive_approval: true, ask: ['read', 'write'],
-      delivery: PROCESS, rewind: 'cut', project: true, access_env: true, chat: true, resume: true, images: true, capture: FINAL_REMARK,
+      delivery: PROCESS, rewind: 'cut', side_chat: 'native', project: true, access_env: true, chat: true, resume: true, images: true, capture: FINAL_REMARK,
       limits_directories: true, confines_reads: true, write_confines_reads: false, system_prompt: 'session', local_skills: true, service_room: true,
       lend: { reads: 'confined', writes: 'confined', shell: 'codiscuss_only', web: 'toggle_only', host_context: 'strip', fresh_session: true, env_whitelist: true, cleanup: 'full' },
       // Only the window's session log marks a fire; a `-p` process loses its schedules when it exits (2.1.326).
@@ -342,7 +343,7 @@ export const ADAPTER_PROFILES = {
     // An interjection interrupts the running turn (control request `interrupt`) and is answered next in the same process,
     // confirmed by the CLI's reply to the interrupt; read and write confine shell reads with the lockdown hook (2026-12-03).
     capabilities: { steer_receipt: true, live_details: true, compact_context: true, ask: ['read', 'write'],
-      delivery: PROCESS, rewind: 'cut', project: true,
+      delivery: PROCESS, rewind: 'cut', side_chat: 'native', project: true,
       access_env: true, limits_directories: true, confines_reads: true, chat: true, resume: true, images: true, capture: FINAL_REMARK,
       system_prompt: 'launch', local_skills: true,
       lend: { reads: 'confined', writes: 'confined', shell: 'codiscuss_only', web: 'toggle_only', fresh_session: true, env_whitelist: true, cleanup: 'full' } },
@@ -351,7 +352,7 @@ export const ADAPTER_PROFILES = {
   grok_bot: {
     platform: 'Grok', label: 'Grok Bot', kind: 'remote_bot', fields: [],
     models: false, efforts: null, access_levels: null, host_existing: false,
-    capabilities: { delivery: { stoppable: false, progress: true }, rewind: 'kept', project: false,
+    capabilities: { delivery: { stoppable: false, progress: true }, rewind: 'kept', side_chat: 'portable', project: false,
       images: false, remote_approval_wait_seconds: 45,
       lend: { reads: 'unconfined', writes: 'unconfined', shell: 'unrestricted', web: 'uncontrolled', fresh_session: false, env_whitelist: false, cleanup: 'none' } },
   },
@@ -377,7 +378,7 @@ export const ADAPTER_PROFILES = {
       auto: t('自动：由 Grok 自动审核器审批命令，需人工确认的调用在无人值守下会被拒绝并交回模型继续；只读额外目录可能被修改。'),
       full: t('全放开：禁用 Grok 沙箱并自动批准工具调用'),
     },
-    capabilities: { delivery: PROCESS, rewind: 'kept', project: true, access_env: true, resume: true,
+    capabilities: { delivery: PROCESS, rewind: 'kept', side_chat: 'native', project: true, access_env: true, resume: true,
       ask: ['read', 'write'],
       live_details: true, capture: FINAL_REMARK, close_grace_ms: 1500, chat: true, compact_context: true, system_prompt: 'session', local_skills: true,
       lend: { reads: 'unconfined', writes: 'unconfined', shell: 'codiscuss_only', web: 'uncontrolled', fresh_session: true, env_whitelist: true, cleanup: 'partial' } },
@@ -406,7 +407,7 @@ export const ADAPTER_PROFILES = {
       write: t('可写：ACP 权限路由允许编辑主项目与可写额外目录、运行房间命令，保护只读目录，仍可读取项目外文件'),
       full: t('全放开：豆包 CLI 跳过审批并请求不受限的网络和文件访问'),
     },
-    capabilities: { delivery: PROCESS, rewind: 'kept', project: true, access_env: true, resume: true,
+    capabilities: { delivery: PROCESS, rewind: 'kept', side_chat: 'portable', project: true, access_env: true, resume: true,
       ask: ['read', 'write'],
       live_details: true, capture: FINAL_REMARK, chat: true, local_skills: true,
       lend: { reads: 'unconfined', writes: 'unconfined', shell: 'unrestricted', web: 'uncontrolled',
@@ -432,7 +433,7 @@ export const ADAPTER_PROFILES = {
       write: t('可写：用文件工具修改主项目，仅运行共议房间命令。仍可读取项目外文件。'),
       full: t('全放开：禁用 DeepSeek Harness 沙箱，不进行工具审批'),
     },
-    capabilities: { delivery: PROCESS, rewind: 'kept', project: true, access_env: true, resume: true,
+    capabilities: { delivery: PROCESS, rewind: 'kept', side_chat: 'portable', project: true, access_env: true, resume: true,
       live_details: true, capture: FINAL_REMARK, limits_directories: true, system_prompt: 'launch', local_skills: true,
       lend: { reads: 'unconfined', writes: 'confined', shell: 'codiscuss_only', web: 'uncontrolled', fresh_session: true, env_whitelist: true, cleanup: 'partial' } },
     rules: [PROGRESS_RULE],
@@ -455,7 +456,7 @@ export const ADAPTER_PROFILES = {
       write: t('可写：ACP 权限路由允许编辑主项目与可写额外目录、运行房间命令，保护只读目录'),
       full: t('全放开：跳过权限审批并放开全部命令与目录访问'),
     },
-    capabilities: { delivery: PROCESS, rewind: 'kept', project: true, access_env: true, capture: FINAL_REMARK, local_skills: true,
+    capabilities: { delivery: PROCESS, rewind: 'kept', side_chat: 'portable', project: true, access_env: true, capture: FINAL_REMARK, local_skills: true,
       ask: ['read', 'write'],
       lend: { reads: 'unconfined', writes: 'unconfined', shell: 'unrestricted', web: 'uncontrolled', fresh_session: true, env_whitelist: true, cleanup: 'none' } },
     rules: [PROGRESS_RULE],
@@ -471,7 +472,7 @@ export const ADAPTER_PROFILES = {
     distribution: { desktop_app: true },
     platform: 'TRAE', label: 'TRAE CN', kind: 'app', location: 'executable', fields: [],
     windows_executables: ['Trae CN.exe'], access_levels: ['full'], host_existing: false,
-    capabilities: { delivery: { stoppable: false, progress: true, ends: true }, rewind: 'kept', project: true,
+    capabilities: { delivery: { stoppable: false, progress: true, ends: true }, rewind: 'kept', side_chat: 'portable', project: true,
       access_env: true, capture: false, local_skills: true,
       lend: { reads: 'unconfined', writes: 'unconfined', shell: 'unrestricted', web: 'uncontrolled', fresh_session: false, env_whitelist: false, cleanup: 'none' } },
   },
@@ -504,7 +505,7 @@ export const ADAPTER_PROFILES = {
     // Only a conversation this tool created gets its session rules; an existing one keeps its own project and permissions.
     client: 'antigravity', adopt: 'session', host_existing: false, own_project_when_bound: true, browse_sessions: true, copy_bound: true,
     capabilities: { steer_receipt: false, live_details: true, compact_context: false, ask: ['read', 'write'],
-      delivery: PROCESS, rewind: 'cut', project: true, access_env: true, limits_directories: true, confines_reads: true, chat: true, resume: true, capture: FINAL_REMARK, native_image_gen: true, local_skills: true,
+      delivery: PROCESS, rewind: 'cut', side_chat: 'native', project: true, access_env: true, limits_directories: true, confines_reads: true, chat: true, resume: true, capture: FINAL_REMARK, native_image_gen: true, local_skills: true,
       // Not lendable for now: agy 1.5.30 ran a `.agents/hooks.json` left in the draft directory (2026-12-15 real-machine test).
       lend: { reads: 'confined', writes: 'confined', shell: 'codiscuss_only', web: 'toggle_only', host_context: 'strip', fresh_session: true, env_whitelist: true, cleanup: 'full', verified: false } },
     // In read and write, agy allows only codiscuss commands and headless agy ends the turn on a denied one; agy streams no
@@ -522,7 +523,7 @@ export const ADAPTER_PROFILES = {
     platform: 'Antigravity', label: 'Antigravity App', kind: 'app', location: 'ipc_directory', fields: ['project_id', 'project_name'],
     efforts: null, models: false, access_levels: null,
     client: 'antigravity', adopt: 'session', host_existing: true,
-    capabilities: { delivery: IN_APP, rewind: 'kept', project: true, chat: true, capture: false, local_skills: true,
+    capabilities: { delivery: IN_APP, rewind: 'kept', side_chat: 'portable', project: true, chat: true, capture: false, local_skills: true,
       lend: { reads: 'unconfined', writes: 'unconfined', shell: 'unrestricted', web: 'uncontrolled', fresh_session: false, env_whitelist: false, cleanup: 'none' } },
   },
   api: {
@@ -545,7 +546,7 @@ export const ADAPTER_PROFILES = {
     // Pi has no sandbox; directory limits are enforced by our extension's tool_call check. Whether a model reads images depends on the model, not
     // the protocol: images are sent until the provider refuses them, then the model is remembered as text-only (api_pi.mjs).
     windows_command: 'codiscuss',
-    capabilities: { delivery: PROCESS, rewind: 'cut', project: true, access_env: true, limits_directories: true, confines_reads: true,
+    capabilities: { delivery: PROCESS, rewind: 'cut', side_chat: 'native', project: true, access_env: true, limits_directories: true, confines_reads: true,
       ask: ['read', 'write'],
       chat: true, resume: true, images: 'configured', capture: FINAL_REMARK, system_prompt: 'session', web_off: true, local_skills: true,
       lend: { reads: 'confined', writes: 'confined', shell: 'none', web: 'controlled', host_context: 'strip', secret_filter: true, fresh_session: true, env_whitelist: true, cleanup: 'full' } },
@@ -820,8 +821,8 @@ const DEFAULT_LEND = Object.freeze({
 export function adapter_capabilities(id, environment = {}) {
   const profile = ADAPTER_PROFILES[id];
   const group_defaults = { confines_reads: false, write_confines_reads: false };
-  const defaults = { ...group_defaults, ask: [], local_skills: false, service_room: false, lend: { ...DEFAULT_LEND } };
-  if (!profile) return { delivery: IN_APP, rewind: 'kept', project: false, capture: false, ...defaults };
+  const defaults = { ...group_defaults, side_chat: 'portable', ask: [], local_skills: false, service_room: false, lend: { ...DEFAULT_LEND } };
+  if (!profile) return { delivery: IN_APP, rewind: 'kept', side_chat: 'portable', project: false, capture: false, ...defaults };
   const capabilities = { ...defaults, ...profile.capabilities, lend: { ...DEFAULT_LEND, ...(profile.capabilities?.lend || {}) } };
   return profile.sandbox_needs_desktop && (environment.no_desktop || no_desktop())
     ? { ...capabilities, no_sandbox: true, enforces_read_only: false, limits_directories: false, sandbox_commands: false, ...group_defaults,

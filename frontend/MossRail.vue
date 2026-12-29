@@ -23,34 +23,114 @@ const { view, bridge, act } = inject("discussion");
 const emit = defineEmits(["open-room", "open-message", "navigate"]);
 const scope = use_moss_scope(view);
 const settings = computed(() => moss_steward.settings);
-// 每日复盘 is an ordinary scheduled duty (`host-experience-review`): its time and switch here, its details in the overview's
-// duty list. `steward-duty` `list` also returns disabled duties (`disabled: true`); until it answers, the cached settings show.
-const REVIEW_DUTY = "host-experience-review";
+// MOSS's scheduled duties share the same right-rail list and slideover editor as external bots (`定时任务`).
+// `steward-duty` `list` also returns disabled duties (`disabled: true`); until it answers, the cached settings show.
 const listed_duties = ref(null);
-const review_duty = computed(() => (listed_duties.value || settings.value?.proactive?.duties || []).find((item) => item.id === REVIEW_DUTY) || null);
-const review_on = ref(null);
-const review_enabled = computed(() => review_on.value ?? Boolean(review_duty.value && !review_duty.value.disabled));
-const review_when = computed(() => duty_schedule_label(review_duty.value?.schedule || { at: "08:00" }));
-const review_shown = computed(() => kind.value === "steward" && view.value.access?.can_manage && !view.value.share && !view.value.guest);
+const duty_saving = ref(false);
+const duty_open = ref(false);
+const duty_time_open = ref(false);
+const duty_time_picker = ref(null);
+const duty_draft = reactive({ id: "", title: "", text: "", at: "09:00", weekdays: [], enabled: true, deliver: "window", channel: "", when: "" });
+const duty_shown = computed(() => kind.value === "steward" && view.value.access?.can_manage && !view.value.share && !view.value.guest);
+const moss_scheduled_duties = computed(() => (listed_duties.value || settings.value?.proactive?.duties || []).filter((item) => item?.schedule));
+const DUTY_DELIVERY_ITEMS = computed(() => [
+  { label: t("只留在主理人窗口"), value: "window" },
+  { label: t("发到已绑定渠道"), value: "channel" },
+  { label: t("发到 QQ 私信"), value: "channel:onebot" },
+]);
+const duty_delivery_value = computed({
+  get: () => duty_draft.deliver === "channel" && duty_draft.channel === "onebot" ? "channel:onebot" : duty_draft.deliver,
+  set: (value) => {
+    if (value === "channel:onebot") { duty_draft.deliver = "channel"; duty_draft.channel = "onebot"; }
+    else { duty_draft.deliver = value === "channel" ? "channel" : "window"; duty_draft.channel = ""; }
+  },
+});
+function duty_title(item) {
+  if (item?.title) return item.title;
+  const first = String(item?.text || "").split(/\r?\n/).map((line) => line.trim()).find(Boolean) || "";
+  return first.replace(/^\/([a-z0-9-]+)$/i, "$1") || item?.id || "";
+}
+function duty_delivery_label(item) {
+  const base = item?.deliver === "channel"
+    ? (item?.channel === "onebot" ? t("发到 QQ 私信") : t("发到已绑定渠道"))
+    : t("只留在主理人窗口");
+  return item?.when === "reading_due" ? `${base} · ${t("有待读时触发")}` : base;
+}
+function duty_run_tip(item) {
+  if (item?.last_run) {
+    const ms = Date.parse(item.last_run);
+    if (ms) {
+      const when = `${format_date(new Date(ms), { month: "numeric", day: "numeric" })} ${format_clock_time(new Date(ms), { hour: "2-digit", minute: "2-digit", hour12: false })}`;
+      return t("上次执行：{time}", { time: when });
+    }
+  }
+  return item?.text || "";
+}
 async function load_duties() {
-  if (!review_shown.value) return;
+  if (!duty_shown.value) return;
   try { listed_duties.value = (await bridge.local_request("steward-duty", { action: "list" }))?.duties || null; }
   catch { /* The cached settings stay on show. */ }
 }
-async function toggle_review(enabled) {
-  review_on.value = enabled;
+function open_duty_dialog(item = null) {
+  duty_draft.id = item?.id || "";
+  duty_draft.title = item?.title || "";
+  duty_draft.text = item?.text || "";
+  duty_draft.at = item?.schedule?.at || "09:00";
+  duty_draft.weekdays = Array.isArray(item?.schedule?.weekdays) ? [...item.schedule.weekdays] : [];
+  duty_draft.enabled = item ? !item.disabled : true;
+  duty_draft.deliver = item?.deliver === "channel" ? "channel" : "window";
+  duty_draft.channel = item?.channel || "";
+  duty_draft.when = item?.when || "";
+  duty_time_open.value = false;
+  duty_open.value = true;
+}
+function toggle_duty_time() {
+  if (duty_time_open.value) duty_time_picker.value?.settle();
+  duty_time_open.value = !duty_time_open.value;
+}
+function toggle_duty_weekday(day) {
+  const index = duty_draft.weekdays.indexOf(day);
+  if (index >= 0) duty_draft.weekdays.splice(index, 1);
+  else duty_draft.weekdays.push(day);
+}
+async function mutate_duty(payload, notice_text = "") {
+  if (duty_saving.value) return false;
+  duty_saving.value = true;
   try {
-    const result = await bridge.local_request("steward-duty", { action: "toggle", id: REVIEW_DUTY, enabled });
+    const result = await bridge.local_request("steward-duty", payload);
     if (Array.isArray(result?.duties)) listed_duties.value = result.duties;
     load_moss_steward(bridge).catch(() => {});
-  } catch (error) { bridge.notify("error", error.message); }
-  finally { review_on.value = null; }
+    if (notice_text) bridge.notify("info", notice_text);
+    return true;
+  } catch (error) {
+    bridge.notify("error", error.message);
+    return false;
+  } finally { duty_saving.value = false; }
 }
-async function open_duties() {
-  emit("navigate");
-  await act("tab", "overview");
-  await nextTick();
-  document.getElementById("moss-duties")?.scrollIntoView({ block: "center" });
+async function save_duty() {
+  if (duty_time_open.value) duty_time_picker.value?.settle();
+  const text = duty_draft.text.trim();
+  const at = duty_draft.at.trim();
+  if (!text || !/^\d{2}:\d{2}$/.test(at)) return;
+  const weekdays = [...new Set(duty_draft.weekdays)].sort((a, b) => a - b);
+  const payload = {
+    action: duty_draft.id ? "update" : "add",
+    ...(duty_draft.id ? { id: duty_draft.id } : {}),
+    title: duty_draft.title.trim(),
+    text,
+    enabled: Boolean(duty_draft.enabled),
+    schedule: weekdays.length && weekdays.length < 7 ? { at, weekdays } : { at },
+    deliver: duty_draft.deliver,
+    channel: duty_draft.deliver === "channel" ? duty_draft.channel : "",
+    when: duty_draft.when || "",
+  };
+  if (await mutate_duty(payload, t("已保存"))) duty_open.value = false;
+}
+async function toggle_duty_enabled(item, enabled) {
+  await mutate_duty({ action: "toggle", id: item.id, enabled: Boolean(enabled) });
+}
+async function remove_duty(item) {
+  await mutate_duty({ action: "remove", id: item.id }, t("已删除定时任务"));
 }
 
 // MOSS's own member in its room: its context in use is the same ring as on any member's row (#15623).
@@ -362,7 +442,7 @@ async function load() {
   catch (error) { if (moss_scope_state.generation === connection && !moss_steward.settings) bridge.notify("error", error.message); }
 }
 watch(scope, load, { immediate: true });
-watch([scope, review_shown], load_duties, { immediate: true });
+watch([scope, duty_shown], load_duties, { immediate: true });
 
 // This window's software: the private chat's own, a group's own or else 主理人's, 主理人's.
 const window_software = computed(() => {
@@ -719,12 +799,25 @@ const loaded_work = computed(() => {
       </div>
       </UContextMenu>
     </section>
-    <section v-if="review_shown" class="pb-section">
-      <div class="moss-review-row">
-        <button type="button" class="moss-review-link" :title="t('在概览的职责列表里查看')" @click="open_duties">
-          <UIcon name="i-lucide-alarm-clock" /><span>{{ t("每日复盘") }}</span><span class="moss-review-when">{{ review_when }}</span>
-        </button>
-        <USwitch :model-value="review_enabled" size="xs" :disabled="!settings" :aria-label="t('启用或停用每日复盘')" @update:model-value="toggle_review" />
+    <section v-if="duty_shown" class="pb-section">
+      <div class="moss-bot-schedules moss-duty-schedules">
+        <div class="moss-bot-schedules-head">
+          <h4 class="moss-heading">{{ t("定时任务") }}<span v-if="moss_scheduled_duties.length">{{ moss_scheduled_duties.length }}</span></h4>
+          <UButton size="xs" color="neutral" variant="ghost" icon="i-lucide-plus" :label="t('添加')" :disabled="!settings || duty_saving" :title="t('添加定时任务')" @click="open_duty_dialog()" />
+        </div>
+        <ul v-if="moss_scheduled_duties.length" class="moss-bot-schedule-list">
+          <li v-for="item in moss_scheduled_duties" :key="item.id" class="moss-bot-schedule-row" :class="{ 'is-off': item.disabled }" :title="duty_run_tip(item)">
+            <div class="moss-bot-schedule-info">
+              <strong class="moss-bot-schedule-title">{{ duty_title(item) }}</strong>
+              <span class="moss-bot-schedule-when">{{ duty_schedule_label(item.schedule) }}</span>
+              <span class="moss-bot-schedule-source">{{ duty_delivery_label(item) }}</span>
+            </div>
+            <USwitch :model-value="!item.disabled" size="xs" :disabled="!settings || duty_saving" :aria-label="t('启用或停用定时任务')" @update:model-value="toggle_duty_enabled(item, $event)" />
+            <UButton size="xs" color="neutral" variant="ghost" icon="i-lucide-pencil" :disabled="!settings || duty_saving" :aria-label="t('编辑定时任务')" @click="open_duty_dialog(item)" />
+            <UButton size="xs" color="neutral" variant="ghost" icon="i-lucide-trash-2" :disabled="!settings || duty_saving" :aria-label="t('删除定时任务')" @click="remove_duty(item)" />
+          </li>
+        </ul>
+        <p v-else class="moss-bot-schedule-empty">{{ t("还没有定时任务") }}</p>
       </div>
     </section>
     <section v-if="!is_bot" class="pb-section moss-work" :aria-label="t('派出的工作')">
@@ -756,6 +849,68 @@ const loaded_work = computed(() => {
       :description="t('会移除本机绑定并归档当前窗口，不会删掉 {platform} 侧的配置。', { platform: bot_platform || t('外部 Bot') })"
       :confirm-label="t('删除')" :busy="bot_deleting" @confirm="delete_bot" />
     <!-- A master switch, then labelled groups of rows, the big clock opening the wheels. -->
+    <USlideover v-if="duty_shown" v-model:open="duty_open" :title="duty_draft.id ? t('编辑定时任务') : t('添加定时任务')">
+      <template #body>
+        <div class="sched-settings" :class="{ 'is-off': !duty_draft.enabled }">
+          <div class="sched-group">
+            <div class="sched-row">
+              <span>{{ t("启用此定时任务") }}</span>
+              <USwitch v-model="duty_draft.enabled" :aria-label="t('启用此定时任务')" />
+            </div>
+          </div>
+          <h3 class="sched-group-title">{{ t("何时") }}</h3>
+          <div class="sched-group sched-dim">
+            <div class="sched-row">
+              <span>{{ t("触发时间") }}</span>
+              <button type="button" class="sched-time" :class="{ 'is-open': duty_time_open }" :aria-expanded="duty_time_open" @click="toggle_duty_time">{{ duty_draft.at }}</button>
+            </div>
+            <div v-if="duty_time_open" class="sched-wheel">
+              <LimitPicker ref="duty_time_picker" inline :clock="duty_draft.at || '09:00'" :clock-label="t('触发时间')" @update:clock="duty_draft.at = $event" />
+            </div>
+            <div class="sched-row sched-row-stack">
+              <span>{{ t("重复星期") }}</span>
+              <div class="sched-weekdays" role="group" :aria-label="t('重复星期')">
+                <button v-for="item in weekday_options" :key="item.day" type="button" class="sched-weekday"
+                  :class="{ 'is-active': duty_draft.weekdays.includes(item.day) }" :aria-pressed="duty_draft.weekdays.includes(item.day)"
+                  @click="toggle_duty_weekday(item.day)">{{ item.label }}</button>
+              </div>
+            </div>
+            <div class="sched-row">
+              <span>{{ t("仅待读库有内容时触发") }}</span>
+              <USwitch :model-value="duty_draft.when === 'reading_due'" size="xs" :aria-label="t('仅待读库有内容时触发')" @update:model-value="duty_draft.when = $event ? 'reading_due' : ''" />
+            </div>
+          </div>
+          <p class="sched-foot">{{ t("不选则每天触发 · 按显示时区执行") }}</p>
+          <h3 class="sched-group-title">{{ t("内容") }}</h3>
+          <div class="sched-group sched-dim">
+            <label class="sched-field">
+              <span>{{ t("任务标题（可选）") }}</span>
+              <UInput v-model="duty_draft.title" variant="none" :placeholder="t('例如：阅读晨报')" class="w-full" maxlength="80" :ui="{ base: 'px-0' }" />
+            </label>
+            <label class="sched-field">
+              <span>{{ t("任务提示词") }}</span>
+              <UTextarea v-model="duty_draft.text" variant="none" :placeholder="t('到点后发给 MOSS 的指令（如 /reading-digest）')" :rows="3" autoresize :maxrows="8" class="w-full" :ui="{ base: 'px-0' }" />
+            </label>
+          </div>
+          <h3 class="sched-group-title">{{ t("投递方式") }}</h3>
+          <div class="sched-group sched-dim">
+            <div class="sched-field">
+              <span>{{ t("结果去向") }}</span>
+              <USelect v-model="duty_delivery_value" :items="DUTY_DELIVERY_ITEMS" value-key="value" size="sm" class="w-full sched-handoff-room" :aria-label="t('结果去向')" />
+            </div>
+          </div>
+          <p class="sched-foot">{{ t("删除后立即停止；到点执行不受“主动汇报”开关和活跃时段约束。") }}</p>
+        </div>
+      </template>
+      <template #footer>
+        <div class="sched-footer">
+          <UButton color="neutral" variant="ghost" :label="t('取消')" :disabled="duty_saving" @click="duty_open = false" />
+          <UButton class="channel-primary-button" :label="t('保存')" :loading="duty_saving"
+            :disabled="duty_saving || !duty_draft.text.trim() || !/^\d{2}:\d{2}$/.test(duty_draft.at)"
+            @click="save_duty" />
+        </div>
+      </template>
+    </USlideover>
     <USlideover v-if="is_bot" v-model:open="schedule_open" :title="schedule_draft.id ? t('编辑定时任务') : t('添加定时任务')">
       <template #body>
         <div class="sched-settings" :class="{ 'is-off': !schedule_draft.enabled }">
@@ -828,10 +983,7 @@ const loaded_work = computed(() => {
 <style scoped>
 /* Section spacing, heading type, the member row, lights and the title bar all come from the room rail (`pb-*`). */
 .moss-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-.moss-review-row { display: flex; align-items: center; gap: 8px; padding-right: 6px; }
-.moss-review-link { display: flex; flex: 1; min-width: 0; align-items: center; gap: 8px; min-height: 32px; padding: 4px 6px; border-radius: 6px; color: var(--ui-text-toned); font-size: 13px; line-height: 20px; text-align: left; }
-@media (hover: hover) { .moss-review-link:hover { background: color-mix(in srgb, var(--ui-text) 6%, transparent); color: var(--ui-text-highlighted); } }
-.moss-review-when { margin-left: auto; color: var(--ui-text-muted); font-size: 12px; }
+.moss-duty-schedules { margin-top: 0; padding-top: 0; border-top: 0; }
 .moss-heading > span { font-weight: 400; font-variant-numeric: tabular-nums; }
 /* The one row is not something to press, so it has no hover fill and starts flush with the heading. */
 .moss-member { align-items: start; padding: 4px 0; }

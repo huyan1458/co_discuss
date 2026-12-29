@@ -134,6 +134,10 @@ export function reading_step_event(action, item) {
     return { key: `reading-claim-${item_id}-${item.version ?? 0}`, item_id, state: 'running', text: t('开始后台读帖 {id}（第 {n} 次尝试）', { id: item_id, n: item.attempts || 1 }) };
   }
   if (action === 'fetch') {
+    if (['failed', 'login', 'timeout'].includes(item.status)) {
+      const reason = item.reason || (item.status === 'login' ? t('登录失效或未登录') : item.status === 'timeout' ? t('抓取超时') : t('抓取失败'));
+      return { key: `reading-fetch-fail-${item_id}-${suffix}`, item_id, state: 'failed', text: t('{id} 原文抓取失败：{reason}', { id: item_id, reason }) };
+    }
     return { key: `reading-fetch-${item_id}-${suffix}`, item_id, state: 'running', text: t('已完成 {id} 原文抓取，准备整理笔记', { id: item_id }) };
   }
   if (action === 'save') {
@@ -326,7 +330,13 @@ export function topic_result(error, out, err) {
   if (!error && parsed && typeof parsed === 'object' && parsed.ok !== false) return parsed;
   const diagnostic = out + '\n' + err;
   if (/登录|login|凭据|NoAccount/i.test(diagnostic)) return { status: 'login' };
-  if (parsed?.ok === false || /验证|captcha|风控|冷却|cooldown|ModuleNotFoundError/i.test(diagnostic)) return { status: 'failed' };
+  if (/拒绝访问.*(?:内网|保留地址)|(?:内网|保留地址).*主?机/.test(diagnostic))
+    return { status: 'failed', reason: t('解析到内网或保留地址，短链已被拦截') };
+  if (/验证|captcha|风控|冷却|cooldown/i.test(diagnostic))
+    return { status: 'failed', reason: t('触发风控验证或仍在冷却期') };
+  if (/ModuleNotFoundError/i.test(diagnostic))
+    return { status: 'failed', reason: t('缺少抓取脚本依赖') };
+  if (parsed?.ok === false) return { status: 'failed' };
   return { status: error?.killed || error?.code === 'ETIMEDOUT' || /超时|timed?\s*out/i.test(diagnostic) ? 'timeout' : 'failed' };
 }
 

@@ -1,7 +1,7 @@
 <script setup>
 import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { file_preview, put_visual_result } from "./file-preview.js";
-import { INLINE_VISUAL_SANDBOX, VISUAL_RESULT_LIMIT, inline_visual_document, inline_visual_height, inline_visual_input, inline_visual_theme, observe_inline_visual, observe_visual_theme, remember_visual_height, remembered_visual_height, send_visual_theme, visual_result } from "./inline-visual.js";
+import { INLINE_VISUAL_SANDBOX, STATIC_VISUAL_BASE_CSS, VISUAL_RESULT_LIMIT, inline_visual_document, inline_visual_height, inline_visual_input, inline_visual_theme, observe_inline_visual, observe_visual_theme, parse_static_visual, remember_visual_height, remembered_visual_height, send_visual_theme, visual_result } from "./inline-visual.js";
 import PreviewLoading from "./loading/PreviewLoading.vue";
 import { t } from "./i18n.js";
 
@@ -10,9 +10,34 @@ const notify = inject("discussion", null)?.bridge?.notify;
 // A panel that submits in a loop only keeps replacing its own quote; the notice is shown at most this often.
 const RESULT_NOTICE_INTERVAL_MS = 1500;
 let last_result_notice = 0;
-const panel = ref(null), frame = ref(null);
+const panel = ref(null), frame = ref(null), static_host = ref(null);
 const visible = ref(false);
 const hovered = ref(false);
+// Scriptless static visuals render natively inside an isolated Shadow DOM so iOS Safari text selection works normally.
+const static_visual = computed(() => parse_static_visual(props.visual.source));
+let shadow_root = null;
+function apply_static_theme() {
+  if (!static_host.value || !panel.value) return;
+  const theme = inline_visual_theme(panel.value);
+  for (const [key, value] of Object.entries(theme)) static_host.value.style.setProperty(key, value);
+}
+function render_static_visual() {
+  const data = static_visual.value;
+  if (!data || !static_host.value) return;
+  shadow_root ??= static_host.value.attachShadow({ mode: "open" });
+  const base_css = document.createElement("style");
+  base_css.textContent = STATIC_VISUAL_BASE_CSS;
+  const extra_css = data.styles.length ? document.createElement("style") : null;
+  if (extra_css) extra_css.textContent = data.styles.join("\n");
+  const wrapper = document.createElement("div");
+  wrapper.innerHTML = data.html;
+  shadow_root.replaceChildren(base_css, ...(extra_css ? [extra_css] : []), wrapper);
+  apply_static_theme();
+}
+watch([static_visual, static_host], render_static_visual, { flush: "post" });
+watch(static_host, (element, previous, on_cleanup) => {
+  if (element) on_cleanup(observe_visual_theme(apply_static_theme));
+});
 // The opaque frame may not get a leave when the pointer moves directly into the parent.
 watch(hovered, (inside, previous, on_cleanup) => {
   if (!inside) return;
@@ -20,7 +45,7 @@ watch(hovered, (inside, previous, on_cleanup) => {
   document.addEventListener("pointerover", clear, true);
   on_cleanup(() => document.removeEventListener("pointerover", clear, true));
 });
-const srcdoc = computed(() => inline_visual_document(props.visual.source, true, { submit: file_preview.visual_results }));
+const srcdoc = computed(() => static_visual.value ? "" : inline_visual_document(props.visual.source, true, { submit: file_preview.visual_results }));
 
 /** Take a panel's result into the composer as a quote; the reader still reviews and sends it. */
 function receive_result(event) {
@@ -101,6 +126,10 @@ watch(frame, (element, previous, on_cleanup) => {
 });
 
 onMounted(() => {
+  if (static_visual.value) {
+    render_static_visual();
+    return;
+  }
   transcript = panel.value.closest(".channel-transcript");
   transcript?.addEventListener("reader-settled", apply_height);
   window.addEventListener("message", receive_height);
@@ -121,9 +150,12 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div ref="panel" class="channel-inline-html" :class="{ 'is-hovered': hovered }" :style="{ '--inline-html-height': height + 'px' }">
-    <iframe v-if="visible" ref="frame" :class="{ 'is-waiting': !shown }" :sandbox="INLINE_VISUAL_SANDBOX" referrerpolicy="no-referrer"
-      :srcdoc="srcdoc" :title="visual.name" @load="frame_loaded"></iframe>
-    <PreviewLoading v-if="!shown" class="channel-inline-html-loading" :label="t('正在加载交互式可视化…')" />
+  <div ref="panel" class="channel-inline-html" :class="{ 'is-hovered': hovered, 'is-static': Boolean(static_visual) }" :style="static_visual ? undefined : { '--inline-html-height': height + 'px' }">
+    <div v-if="static_visual" ref="static_host" class="channel-inline-html-static"></div>
+    <template v-else>
+      <iframe v-if="visible" ref="frame" :class="{ 'is-waiting': !shown }" :sandbox="INLINE_VISUAL_SANDBOX" referrerpolicy="no-referrer"
+        :srcdoc="srcdoc" :title="visual.name" @load="frame_loaded"></iframe>
+      <PreviewLoading v-if="!shown" class="channel-inline-html-loading" :label="t('正在加载交互式可视化…')" />
+    </template>
   </div>
 </template>

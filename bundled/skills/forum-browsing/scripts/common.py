@@ -95,15 +95,25 @@ def _host_allowed(host, allowed_hosts):
     return False
 
 
-def _is_disallowed_ip(address):
-    """拒绝非全球单播地址（含回环、私网、链路本地、CGNAT 100.64.0.0/10、保留、组播、未指定及 IPv4 映射 IPv6）。"""
-    if getattr(address, "ipv4_mapped", None) is not None:
-        address = address.ipv4_mapped
+FAKE_IP_NETWORK = ipaddress.ip_network("198.18.0.0/15")
+
+
+def _is_disallowed_ip(address, allow_fake_ip=False):
+    """拒绝非全球单播地址（含回环、私网、链路本地、CGNAT 100.64.0.0/10、保留、组播、未指定及 IPv4 映射 IPv6）。
+
+    allow_fake_ip=True 时仅放行纯 IPv4 的代理/TUN Fake-IP 段（198.18.0.0/15，RFC 2544），
+    供已做严格域名白名单校验的短链解析使用；IP 字面量与 IPv4 映射 IPv6 仍一律拒绝。
+    """
+    mapped = getattr(address, "ipv4_mapped", None)
+    if mapped is not None:
+        address = mapped
+    if allow_fake_ip and mapped is None and address.version == 4 and address in FAKE_IP_NETWORK:
+        return False
     return (not address.is_global or address.is_private or address.is_loopback or address.is_link_local
             or address.is_multicast or address.is_reserved or address.is_unspecified)
 
 
-def _assert_public_host(host, port=None):
+def _assert_public_host(host, port=None, allow_fake_ip=False):
     """校验主机名不是内网/回环/链路本地 IP，且 DNS 解析结果不包含此类地址。"""
     normalized = (host or "").rstrip(".").lower()
     if not normalized:
@@ -128,7 +138,7 @@ def _assert_public_host(host, port=None):
             addr = ipaddress.ip_address(raw_ip)
         except ValueError:
             raise ValueError(f"主机解析结果无效：{host}") from None
-        if _is_disallowed_ip(addr):
+        if _is_disallowed_ip(addr, allow_fake_ip=allow_fake_ip):
             raise ValueError(f"拒绝访问解析到内网或保留地址的主机：{host}")
 
 
@@ -138,6 +148,7 @@ def resolve_short_url(url, short_hosts, allowed_hosts, headers=None, method="GET
 
     边界说明：代理为空时不传 ProxyHandler({})，沿用 urllib 默认系统代理行为；
     直连下在发起请求前用 socket.getaddrinfo 校验全部解析 IP，但不对 urllib 底层连接做 IP 绑定（仍受极短窗口 DNS 重绑定限制）。
+    对域名 DNS 结果放行 198.18.0.0/15（Clash/TUN Fake-IP，同 runner/adapters/api_web.mjs）；IP 字面量、IPv4 映射 IPv6 及其他内网/保留地址仍拒绝。
     使用显式或系统代理时，本机仍会预检 DNS，解析失败会拒绝请求。代理可能独立解析目标，本机预检无法保证出口实际连接的地址，公网限制需由可信代理在出口执行。
     """
     current = (url or "").strip()
@@ -164,7 +175,7 @@ def resolve_short_url(url, short_hosts, allowed_hosts, headers=None, method="GET
         if not _host_allowed(host, expected):
             label = "短链主机" if hop == 0 else "重定向目标主机"
             raise ValueError(f"拒绝不允许的{label}：{host or '空'}")
-        _assert_public_host(host, default_port)
+        _assert_public_host(host, default_port, allow_fake_ip=True)
         netloc = f"[{host}]" if ":" in host else host
         normalized_url = urlunsplit((scheme, netloc, parsed.path or "/", parsed.query, ""))
         req = Request(normalized_url, headers=headers or {}, method=method)

@@ -144,7 +144,7 @@ class ShortUrlSsrfTests(unittest.TestCase):
                 common.resolve_short_url("https://b23.tv/abc", {"b23.tv"}, {"b23.tv", ".bilibili.com"})
 
     def test_private_and_loopback_ips_rejected(self):
-        for bad_ip in ("127.0.0.1", "10.0.0.1", "100.64.0.1", "169.254.169.254", "::1", "::ffff:127.0.0.1"):
+        for bad_ip in ("127.0.0.1", "10.0.0.1", "100.64.0.1", "169.254.169.254", "::1", "::ffff:127.0.0.1", "::ffff:198.18.4.75"):
             with self.subTest(ip=bad_ip):
                 opener = MagicMock()
                 with patch.object(common.socket, "getaddrinfo", return_value=_fake_addrinfo(bad_ip)), \
@@ -154,6 +154,31 @@ class ShortUrlSsrfTests(unittest.TestCase):
                 opener.open.assert_not_called()
         with self.assertRaisesRegex(ValueError, "内网或保留地址"):
             common._assert_public_host("127.0.0.1", 80)
+        with self.assertRaisesRegex(ValueError, "内网或保留地址"):
+            common._assert_public_host("198.18.4.75", 443)
+        with self.assertRaisesRegex(ValueError, "内网或保留地址"):
+            common._assert_public_host("198.18.4.75", 443, allow_fake_ip=True)
+
+    def test_fake_ip_dns_allowed_for_allowlisted_short_url_only(self):
+        target = "https://www.xiaohongshu.com/discovery/item/65abc123?xsec_token=tok123&xsec_source=pc_share"
+        responses = [
+            _redirect_error("https://xhslink.com/m/abc", 302, target),
+            _FakeResponse(target),
+        ]
+        opener = MagicMock()
+        opener.open.side_effect = responses
+        with patch.object(common.socket, "getaddrinfo", return_value=_fake_addrinfo("198.18.4.75")), \
+                patch.object(common, "build_opener", return_value=opener):
+            note_id, token = xhs.parse_note_url("https://xhslink.com/m/abc")
+        self.assertEqual((note_id, token), ("65abc123", "tok123"))
+        self.assertEqual(opener.open.call_count, 2)
+        mixed_fake_and_loopback = [
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("198.18.4.75", 443)),
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", 443)),
+        ]
+        with patch.object(common.socket, "getaddrinfo", return_value=mixed_fake_and_loopback):
+            with self.assertRaisesRegex(ValueError, "内网或保留地址"):
+                common.resolve_short_url("https://xhslink.com/m/abc", {"xhslink.com"}, {"xhslink.com", ".xiaohongshu.com"})
 
     def test_mixed_dns_userinfo_and_non_default_port_rejected(self):
         mixed = [

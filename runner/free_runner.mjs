@@ -39,13 +39,14 @@ import { image_settings, native_image_platforms } from './image_service.mjs';
 import { outside_directory, project_html_kind, read_only_enforced, room_directories, room_directory_entries } from './project_files.mjs';
 import { DELIVERED_GRACE_SECONDS, named_deliverable_paths } from './share_shared.mjs';
 import { SessionDriver } from './session_driver.mjs';
+import { SideChatRunner } from './side_chat_runner.mjs';
 import { parse_slash_workflow, slash_names } from './slash_names.mjs';
 import { effective_profile, load_room_workflow, member_knowledge, workflow_directory, workflow_execution_binding, workflow_in_use, workflow_task_field } from './workflows.mjs';
 import { GOAL_CONFIDENCE, GOAL_PROMPT_VERSION, decide_goal_wake, decide_sequence_checkpoint, REVIEW_CONFIDENCE, REVIEW_PROMPT_VERSION, SEQUENCE_CONFIDENCE, SEQUENCE_PROMPT_VERSION, ROUTE_CONFIDENCE, ROUTE_CONTEXT_MESSAGES, ROUTE_GUIDED_PROMPT_VERSION, ROUTE_WIDE_CONFIDENCE, SCHEDULER_MODE, decide_review_completion, route_free_message, some_members } from './scheduler.mjs';
 import { room_text, room_payload } from './room_text.mjs';
 import { question_notice } from './question_weixin.mjs';
 import { guest_protection, guest_state_of, HOST_ACTION_ITEMS, host_allowed, host_permissions } from './host_permissions.mjs';
-import { EXPERIENCE_REVIEW_DUTY, steward_memory_path, steward_system_prompt, steward_task_catalog, steward_task_permissions, steward_task_proactive, steward_task_skills } from './steward.mjs';
+import { steward_memory_path, steward_system_prompt, steward_task_catalog, steward_task_permissions, steward_task_proactive, steward_task_skills } from './steward.mjs';
 import { CHANNEL_FILE_MAX_BYTES, moss_private_channel_task, moss_request_source, refresh_moss_private_routes } from './channels.mjs';
 import { moss_authority_rules, moss_group_access, moss_group_enabled, moss_task_settings, moss_window_habits, moss_window_key, moss_window_prompt, moss_windows } from './moss_windows.mjs';
 const room_snapshot_epochs = new WeakMap();
@@ -1122,12 +1123,9 @@ export function free_task_files(config, member, execution, binding, { session = 
     if (workflow_field || named?.workflows) skills.push('discuss-host/references/workflow.md');
     if (reviews.length) skills.push('discuss-host/references/dev-flow.md');
   }
-  const daily_review = config.steward && requests.some(item => item.steward_scheduled?.duty_id === EXPERIENCE_REVIEW_DUTY);
-  const catalog = steward_window && !execution.restricted_group_report ? steward_task_catalog(config, steward_window, group_key, daily_review) : [];
+  const catalog = steward_window && !execution.restricted_group_report ? steward_task_catalog(config, steward_window, group_key) : [];
   const skill_root_exclusions = [skills_directory, knowledge_directory, workflow && !workflow.error && workflow.directory].filter(Boolean);
   const selected_skills = config.moss_window ? [] : steward_window ? steward_task_skills(config, request_texts, catalog) : skills.map(file => join(skills_directory, file));
-  const review_skill = daily_review && catalog.find(item => item.id === 'dispatch-analysis')?.path;
-  if (review_skill && !selected_skills.includes(review_skill)) selected_skills.push(review_skill);
   const ordinary_room_task = !config.moss_window && !steward_window && !service_room && !execution.restricted_group_report;
   const promoted_skills = ordinary_room_task ? promoted_skill_paths(request_texts, { knowledge_directory }) : [];
   for (const path of promoted_skills) {
@@ -1671,6 +1669,7 @@ export class FreeRoomRunner {
     // Per member, the private chat turn running in its session.
     this.chat_turns = new Map();
     this.chat_receipts = new Map();
+    this.side_chats = new SideChatRunner({ config, store, api, deliver, request_stop: child => this.request_stop(child), log });
     this.members = new Map();
     // An empty set proves every tracked handle for this execution closed; a missing set proves nothing after restart.
     this.execution_processes = new Map();
@@ -2098,6 +2097,7 @@ export class FreeRoomRunner {
     }
     // Room work starts first; a private chat line waits until its member is idle.
     if (!inbox.archived && !this.guest_state?.hold_dispatch) await this.run_chats(inbox.members, inbox.chat_approval_decisions);
+    if (!inbox.archived && !this.guest_state?.hold_dispatch) void this.side_chats.tick(inbox.members).catch(error => this.log(`侧聊轮询失败：${error.message}`));
     await this.admit_guest();
   }
   /** Only a regular poll may reuse room context. The inbox itself is never cached. */

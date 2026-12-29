@@ -26,7 +26,7 @@ import { member_protection, paused_reason } from "../frontend/external-guests.js
 import { account_peaks, cell_text, member_quota, ordered_lines, pinned_lines, profile_quota, quota_line, quota_peak,
   quota_rows, quota_state, quota_text, quota_title, remaining_fraction } from "../frontend/quota.js";
 import { build_default_share_copy, encode_cover, resolve_share_copy, share_card_diagnostic } from "../frontend/share-card.js";
-import { VISUAL_RESULT_LIMIT, inline_visual_collapsed, inline_visual_document, inline_visual_height, inline_visual_input, remember_visual_height, remembered_visual_height, send_visual_theme, start_visual_tab, visual_result } from "../frontend/inline-visual.js";
+import { VISUAL_RESULT_LIMIT, inline_visual_collapsed, inline_visual_document, inline_visual_height, inline_visual_input, parse_static_visual, remember_visual_height, remembered_visual_height, send_visual_theme, start_visual_tab, visual_result } from "../frontend/inline-visual.js";
 import { excerpts_markdown, file_preview, html_document, html_loads_local_files, put_visual_result } from "../frontend/file-preview.js";
 import { declined, external_of, external_tag, invited_items, lockdown_problem, remaining_label, take_join_fragment } from "../frontend/external-members.js";
 
@@ -7919,6 +7919,20 @@ test("file cards render finalized results immediately and scope cached legacy lo
   assert.deepEqual(mount([], 'site:computer-A').first_frame, []);
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(calls.length, 0);
+  // A single-file stage matching an attachment by filename is deduplicated even when its title differs; multi-file stages stay.
+  context.sites_state.rooms.one = {
+    sites: [],
+    stages: [
+      { stage_id: "stage-dup", message_id: 1, kind: "file", title: "Friendly Title", directory: "out", entry: { root: 0, path: "out/report.html" } },
+      { stage_id: "stage-other", message_id: 1, kind: "file", title: "Other", directory: "out", entry: { root: 0, path: "out/other.html" } },
+      { stage_id: "stage-dir", message_id: 1, kind: "directory", title: "Site", directory: "dist", entry: { root: 0, path: "dist/report.html" } },
+    ],
+  };
+  const stage_props = { message: { id: 1, author: "Codex", text: "" }, roomId: "one", startedAt: 1, finishedAt: 10, deliveredFiles: [], attachments: [{ file_name: "REPORT.HTML" }] };
+  const stage_view = ref({ file_cache_scope: "site:computer-A", launch: { room_models: { room_id: "one", project_directory: "/repo" } } });
+  const stage_cards = vm.runInContext(`(props, view) => { ${setup}; return shown_files.value; }`, context)(stage_props, stage_view);
+  assert.deepEqual(Array.from(stage_cards, card => card.stage?.stage_id), ["stage-other", "stage-dir"]);
+  delete context.sites_state.rooms.one;
   const legacy = mount(null, 'site:computer-A');
   assert.deepEqual(legacy.first_frame, []);
   await new Promise(resolve => setImmediate(resolve));
@@ -8272,6 +8286,61 @@ test("an inline visual forwards unconsumed scroll input to its parent and ignore
   ]);
   assert.equal(inline_visual_input({ source: {}, data: posted[0] }, own), null);
   assert.equal(inline_visual_input({ source: own, data: { codiscuss_visual_input: { type: "click" } } }, own), null);
+});
+
+test("parse_static_visual allows only scriptless safe HTML/SVG/CSS and falls back to null on risky content", () => {
+  const prev = globalThis.DOMParser;
+  const parse_node = (tag, attrs = {}, children = [], ns = "http://www.w3.org/1999/xhtml", text = "") => {
+    const attr_map = new Map(Object.entries(attrs));
+    return {
+      nodeType: 1,
+      tagName: tag.toUpperCase(),
+      namespaceURI: ns,
+      textContent: text,
+      get attributes() { return [...attr_map.entries()].map(([name, value]) => ({ name, value })); },
+      hasAttribute: (name) => attr_map.has(name),
+      getAttribute: (name) => attr_map.get(name) ?? null,
+      setAttribute: (name, value) => attr_map.set(name, value),
+      childNodes: children,
+      children,
+      remove() { this.removed = true; },
+    };
+  };
+  const fixtures = new Map();
+  globalThis.DOMParser = class {
+    parseFromString(src) { return fixtures.get(src); }
+  };
+  try {
+    const safe_src = `<style>body{color:var(--codiscuss-text);}</style><div class="cd-card"><a href="https://example.com">link</a><svg><path d="M0 0"></path></svg></div>`;
+    const style_el = parse_node("style", {}, [], undefined, "body{color:var(--codiscuss-text);}");
+    const a_el = parse_node("a", { href: "https://example.com" });
+    const path_el = parse_node("path", { d: "M0 0" }, [], "http://www.w3.org/2000/svg");
+    const svg_el = parse_node("svg", {}, [path_el], "http://www.w3.org/2000/svg");
+    const div_el = parse_node("div", { class: "cd-card" }, [a_el, svg_el]);
+    fixtures.set(safe_src, { head: { children: [style_el] }, body: { childNodes: [div_el], innerHTML: "<div>ok</div>" } });
+    const ok = parse_static_visual(safe_src);
+    assert.ok(ok);
+    assert.equal(ok.styles[0], ":host{color:var(--codiscuss-text);}");
+    assert.equal(a_el.getAttribute("target"), "_blank");
+    assert.equal(a_el.getAttribute("rel"), "noopener noreferrer");
+
+    assert.equal(parse_static_visual("<script>alert(1)</script>"), null);
+    assert.equal(parse_static_visual('<div onclick="alert(1)">x</div>'), null);
+
+    const bad_cases = [
+      ["<iframe src='x'></iframe>", [parse_node("iframe", { src: "x" })], []],
+      ["<a href='javascript:alert(1)'>x</a>", [parse_node("a", { href: "javascript:alert(1)" })], []],
+      ["<img src='data:image/svg+xml,<svg></svg>'>", [parse_node("img", { src: "data:image/svg+xml,<svg></svg>" })], []],
+      ["<style>@import url(x);</style><p>x</p>", [parse_node("p")], [parse_node("style", {}, [], undefined, "@import url(x);")]],
+      ["<style>.x{position:fixed;}</style><p>x</p>", [parse_node("p")], [parse_node("style", {}, [], undefined, ".x{position:fixed;}")]],
+    ];
+    for (const [src, body_nodes, head_nodes] of bad_cases) {
+      fixtures.set(src, { head: { children: head_nodes }, body: { childNodes: body_nodes, innerHTML: "" } });
+      assert.equal(parse_static_visual(src), null, `should reject: ${src}`);
+    }
+  } finally {
+    globalThis.DOMParser = prev;
+  }
 });
 
 test("html_document intercepts same-document fragment links so srcdoc frames scroll instead of navigating", () => {

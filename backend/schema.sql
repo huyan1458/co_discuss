@@ -2701,3 +2701,39 @@ BEGIN
     UPDATE bot_turn_tickets SET status='cancelled',updated_at=unixepoch()
     WHERE execution_id=NEW.id AND status='active';
 END;
+
+-- Independent multi-turn side chats branched from a member's last completed turn; never written to `messages`.
+CREATE TABLE IF NOT EXISTS side_chats (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    room_id TEXT NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
+    parent_member_id INTEGER NOT NULL REFERENCES room_members(id) ON DELETE CASCADE,
+    parent_session_id TEXT NOT NULL DEFAULT '',
+    fork_after_message_id INTEGER,
+    mode TEXT NOT NULL DEFAULT 'portable' CHECK(mode IN ('native','portable')),
+    based_on TEXT NOT NULL DEFAULT 'last_completed_turn',
+    fallback_reason TEXT NOT NULL DEFAULT '',
+    session_id TEXT NOT NULL DEFAULT '',
+    title TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active','archived')),
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS side_chats_room ON side_chats(room_id, updated_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS side_chats_parent_member ON side_chats(room_id, parent_member_id, id DESC);
+
+CREATE TABLE IF NOT EXISTS side_chat_messages (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    side_chat_id INTEGER NOT NULL REFERENCES side_chats(id) ON DELETE CASCADE,
+    room_id TEXT NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
+    role TEXT NOT NULL DEFAULT 'user' CHECK(role IN ('user','assistant')),
+    text TEXT NOT NULL DEFAULT '',
+    reply TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','running','answered','failed','stopped')),
+    reason TEXT NOT NULL DEFAULT '',
+    submission_id TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    UNIQUE(room_id, submission_id)
+);
+CREATE INDEX IF NOT EXISTS side_chat_messages_chat ON side_chat_messages(side_chat_id, id);
+CREATE INDEX IF NOT EXISTS side_chat_messages_room_status ON side_chat_messages(room_id, status);

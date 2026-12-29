@@ -113,7 +113,7 @@ export function send_visual_theme(frame_window, theme) {
 // The room's base look plus a small opt-in kit (`cd-*` classes, documented in the participant skill), so every visual
 // shares the site's restrained controls in both themes instead of each one drawing its own. Selectors sit in :where()
 // so a page's own rules still win.
-const VISUAL_DEFAULTS = `<style>
+const VISUAL_DEFAULTS_RULES = `
   /* A full page that sets its own background, colors or fonts keeps them (user 2026-12-02, #22142): only pages that leave
      them unset take the room's look. */
   html, body { margin: 0 !important; }
@@ -203,7 +203,124 @@ const VISUAL_DEFAULTS = `<style>
     :where(.cd-stats) { gap: .6em 1.4em; }
     :where(.cd-stat) > :where(b, strong) { font-size: 1.3em; }
   }
-</style>`;
+`;
+const VISUAL_DEFAULTS = `<style>${VISUAL_DEFAULTS_RULES}</style>`;
+
+const STATIC_HTML_TAGS = new Set([
+  "div", "span", "p", "br", "hr", "h1", "h2", "h3", "h4", "h5", "h6",
+  "strong", "b", "em", "i", "u", "s", "del", "ins", "mark", "small", "sub", "sup",
+  "code", "pre", "kbd", "samp", "blockquote", "cite", "q",
+  "ul", "ol", "li", "dl", "dt", "dd",
+  "table", "caption", "thead", "tbody", "tfoot", "tr", "th", "td", "colgroup", "col",
+  "section", "article", "aside", "header", "footer", "main", "nav",
+  "figure", "figcaption", "details", "summary", "abbr", "time", "address",
+  "a", "img", "style",
+]);
+const STATIC_SVG_TAGS = new Set([
+  "svg", "g", "path", "rect", "circle", "ellipse", "line", "polyline", "polygon",
+  "text", "tspan", "defs", "lineargradient", "radialgradient", "stop", "marker",
+  "clippath", "title", "desc",
+]);
+const STATIC_DATA_IMAGE_RE = /^data:image\/(?:png|jpeg|jpg|gif|webp|avif)(?:;[a-z0-9.+-]+=[^;,]+)*(?:;base64)?,/i;
+const STATIC_SAFE_LINK_RE = /^(?:#|https?:\/\/|mailto:)/i;
+const STATIC_UNSAFE_CSS_RE = /@import\b|expression\s*\(|behavior\s*:|-moz-binding\s*:|position\s*:\s*fixed\b|javascript\s*:/i;
+
+function is_safe_static_css(css) {
+  if (STATIC_UNSAFE_CSS_RE.test(css)) return false;
+  for (const match of css.matchAll(/url\(\s*(['"]?)([^'")]+)\1\s*\)/gi)) {
+    if (!match[2].trim().startsWith("#")) return false;
+  }
+  return true;
+}
+
+function scope_static_css(css) {
+  return css
+    .replace(/:root\b/gi, ":host")
+    .replace(/(^|[},;\s])(html|body)(?=[\s{,:>+~.[#]|$)/gi, "$1:host");
+}
+
+/**
+ * Shared base stylesheet for Shadow DOM static visuals, matching the iframe's VISUAL_DEFAULTS look.
+ */
+export const STATIC_VISUAL_BASE_CSS = `:host { display: block; contain: layout style; color: var(--codiscuss-text, CanvasText); font-family: var(--codiscuss-font-family, system-ui); font-size: var(--codiscuss-font-size, 14px); line-height: 1.6; -webkit-font-smoothing: antialiased; }`
+  + scope_static_css(VISUAL_DEFAULTS_RULES);
+
+/**
+ * Fail-closed check for scriptless static visuals (cards, text lists, SVG diagrams).
+ * Returns `{ styles, html }` suitable for rendering inside a Shadow DOM so native touch
+ * text selection works normally on iOS Safari, or `null` to fall back to the sandboxed iframe.
+ */
+export function parse_static_visual(source) {
+  if (typeof source !== "string" || !source.trim() || typeof DOMParser !== "function") return null;
+  if (/<script\b/i.test(source) || /\bon[a-z]+\s*=/i.test(source)) return null;
+  const doc = new DOMParser().parseFromString(source, "text/html");
+  if (!doc || !doc.body) return null;
+
+  const styles = [];
+  for (const el of doc.head?.children || []) {
+    const tag = el.tagName.toLowerCase();
+    if (tag === "style") {
+      const css = el.textContent || "";
+      if (!is_safe_static_css(css)) return null;
+      styles.push(scope_static_css(css));
+    } else if (tag === "title") {
+      continue;
+    } else if (tag === "meta") {
+      if (el.hasAttribute("http-equiv") || el.hasAttribute("content") && !["viewport", "color-scheme"].includes((el.getAttribute("name") || "").toLowerCase())) return null;
+    } else {
+      return null;
+    }
+  }
+
+  const walk = (node) => {
+    if (node.nodeType !== 1) return true;
+    const tag = node.tagName.toLowerCase();
+    const is_svg = node.namespaceURI === "http://www.w3.org/2000/svg";
+    if (is_svg ? !STATIC_SVG_TAGS.has(tag) : !STATIC_HTML_TAGS.has(tag)) return false;
+
+    for (const attr of [...node.attributes]) {
+      const name = attr.name.toLowerCase();
+      const value = attr.value || "";
+      if (name.startsWith("on") || name === "srcdoc" || name === "formaction") return false;
+      if (name === "style" && !is_safe_static_css(value)) return false;
+      if (name === "href" || name === "xlink:href") {
+        if (is_svg) {
+          if (!value.trim().startsWith("#")) return false;
+        } else if (tag === "a") {
+          const trimmed = value.trim();
+          if (trimmed && !STATIC_SAFE_LINK_RE.test(trimmed)) return false;
+          if (/^https?:\/\//i.test(trimmed)) {
+            node.setAttribute("target", "_blank");
+            node.setAttribute("rel", "noopener noreferrer");
+          }
+        } else {
+          return false;
+        }
+      } else if (name === "src") {
+        if (tag !== "img" || !STATIC_DATA_IMAGE_RE.test(value.trim())) return false;
+      } else if (name === "action") {
+        return false;
+      }
+    }
+
+    if (tag === "style") {
+      const css = node.textContent || "";
+      if (!is_safe_static_css(css)) return false;
+      styles.push(scope_static_css(css));
+      node.remove();
+      return true;
+    }
+    for (const child of [...node.childNodes]) {
+      if (!walk(child)) return false;
+    }
+    return true;
+  };
+
+  for (const child of [...doc.body.childNodes]) {
+    if (!walk(child)) return null;
+  }
+  return { styles, html: doc.body.innerHTML };
+}
 const VISUAL_CSP = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' blob: data:; style-src 'unsafe-inline'; img-src data: blob:; font-src data: blob:; media-src data: blob:; base-uri 'none'; form-action 'none'">`;
 
 /** Runs inside the sandbox. Reports body height independently of the frame's current height. */

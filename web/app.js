@@ -5872,7 +5872,7 @@ const ATTACHMENT_KINDS = [
   [/^(mp3|wav|ogg|oga|opus|m4a|aac|flac|aiff?|wma)$/, t('音频'), "purple"], [/^(srt|vtt|ass|ssa|lrc|sub|sbv)$/, t('字幕'), "purple"],
   [/^(prproj|fcpxml|fcpbundle|kdenlive|mlt|otio|edl|aep|aepx|drp|veg|imovieproj)$/, t('剪辑工程'), "purple"],
   [/^(json|jsonc|ya?ml|toml|ini|xml|env)$/, t('配置数据'), "gray"], [/^(md|markdown|txt|log)$/, t('文本'), "blue"],
-  [/^(html?|css|vue|[cm]?js|jsx|tsx?|py|sql|sh|ps1|bat)$/, t('代码'), "gray"], [/^(zip|rar|7z|tar|gz|tgz)$/, t('压缩包'), "gray"],
+  [/^html?$/, t('单文件 HTML'), "gray"], [/^(css|vue|[cm]?js|jsx|tsx?|py|sql|sh|ps1|bat)$/, t('代码'), "gray"], [/^(zip|rar|7z|tar|gz|tgz)$/, t('压缩包'), "gray"],
 ];
 
 /** `[label, tone]` of a file's kind, or a plain file for an extension not listed. */
@@ -11996,6 +11996,55 @@ function stop_member_chat(room_id, chat_id) {
   return request_json(`/api/rooms/${room_id}/chats/${chat_id}`, { action: "stop" });
 }
 
+/** List independent side chats for a room (owner only). */
+function read_side_chats(room_id, { parent_member_id, status } = {}) {
+  const params = new URLSearchParams();
+  if (parent_member_id != null) params.set("parent_member_id", String(parent_member_id));
+  if (status) params.set("status", status);
+  const query = params.toString();
+  return request_json(`/api/rooms/${room_id}/side-chats${query ? `?${query}` : ""}`);
+}
+
+/** Create an independent side chat anchored to a room member. */
+function create_side_chat(room_id, payload) {
+  return request_json(`/api/rooms/${room_id}/side-chats`, payload);
+}
+
+/** Read one side chat with its messages and bounded portable context. */
+function read_side_chat(room_id, side_chat_id) {
+  return request_json(`/api/rooms/${room_id}/side-chats/${side_chat_id}`);
+}
+
+/** Delete a side chat (supports only_if_unused=true for silently cleaning empty tabs). */
+async function delete_side_chat(room_id, side_chat_id, { only_if_unused = false } = {}) {
+  const query = only_if_unused ? "?only_if_unused=1" : "";
+  const path = `/api/rooms/${room_id}/side-chats/${side_chat_id}${query}`;
+  const token = localStorage.getItem(`discuss-access:${room_id}`);
+  const response = await fetch(path, {
+    method: "DELETE",
+    cache: "no-store",
+    headers: token ? { "X-Discussion-Token": token } : {},
+  });
+  const result = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    throw Object.assign(new Error(server_text(result.error_text, result.error) || t("请求失败，请重试")), {
+      status: response.status,
+      code: result.code,
+    });
+  }
+  return result;
+}
+
+/** Queue a follow-up question in a side chat with an idempotent submission_id. */
+function send_side_chat_message(room_id, side_chat_id, text, submission_id) {
+  return request_json(`/api/rooms/${room_id}/side-chats/${side_chat_id}/messages`, { text, submission_id });
+}
+
+/** Request stopping a pending or running side chat message. */
+function stop_side_chat_message(room_id, side_chat_id, message_id) {
+  return request_json(`/api/rooms/${room_id}/side-chats/${side_chat_id}/messages/${message_id}`, { action: "stop" });
+}
+
 /**
  * Answer a private turn's tool request. A website elsewhere cannot release a tool on its own word, so there the paired
  * device signs the answer for the computer, which records it and tells the website.
@@ -15945,7 +15994,7 @@ window.discuss_view = { snapshot: view_snapshot, write_field: write_view_field, 
   device: { recent_timings: () => recent_relay_times.slice(), request: device_request, pair: pair_this_device, take_scanned: take_scanned_pairing, totp: device_totp, renew: renew_this_device, forget: forget_pairing,
     label: device_label, prompt_confirm: () => state.device.prompt?.run(), prompt_cancel: () => state.device.prompt?.cancel() },
   request: request_json, handover_room, room_patch, rewind_plan, load_earlier_messages, load_messages_until, can_retract_message, identities: IDENTITIES, platform_identity: name => PLATFORM_IDENTITIES[name], display_name, mention_handles, mentioned_members, render_room_markdown, sources: SOURCE_LABELS,
-  set_member_access, set_member_model, set_member_prompt, manage_experience, start_experience_intent, refine_with_moss, chat_with_moss, cancel_experience_reference, read_system_prompts, read_prompt_preview, read_experience_dispatches, save_system_prompts, set_member_adapter, reload_room_models, experience_notification_link, save_intervention_reason, service_tier_label, participant_speed_tier, speed_tier_badge, load_storage, clean_storage, read_attachment_usage, clear_attachments, read_member_skills, read_room_files, manage_room_files, room_daemons, save_project_to_cloud, project_cloud_status, upload_project_via_cloud, upload_to_cloud_space, save_cloud_thumbnail, cloud_thumbnail_url, download_project_via_cloud, download_project_entry, preview_cloud_file, opened_on_this_computer, can_open_local, is_local_open_blocked, open_project_local, upload_project_file, upload_project_file_local, download_project_file, download_project_folder, room_title, read_room_page, can_cloud_open_project_page, local_page_info, local_page_url, open_project_preview, uses_direct_project_preview, read_room_media, read_room_thumbnail, project_media_route, project_media_url, read_execution_details, interject_execution, read_member_chat, send_member_chat, stop_member_chat, decide_chat_approval, decide_execution_approval, pause_execution, limits_label, stop_reason_label, participant_model, participant_files, participant_session_hint, participant_access,
+  set_member_access, set_member_model, set_member_prompt, manage_experience, start_experience_intent, refine_with_moss, chat_with_moss, cancel_experience_reference, read_system_prompts, read_prompt_preview, read_experience_dispatches, save_system_prompts, set_member_adapter, reload_room_models, experience_notification_link, save_intervention_reason, service_tier_label, participant_speed_tier, speed_tier_badge, load_storage, clean_storage, read_attachment_usage, clear_attachments, read_member_skills, read_room_files, manage_room_files, room_daemons, save_project_to_cloud, project_cloud_status, upload_project_via_cloud, upload_to_cloud_space, save_cloud_thumbnail, cloud_thumbnail_url, download_project_via_cloud, download_project_entry, preview_cloud_file, opened_on_this_computer, can_open_local, is_local_open_blocked, open_project_local, upload_project_file, upload_project_file_local, download_project_file, download_project_folder, room_title, read_room_page, can_cloud_open_project_page, local_page_info, local_page_url, open_project_preview, uses_direct_project_preview, read_room_media, read_room_thumbnail, project_media_route, project_media_url, read_execution_details, interject_execution, read_member_chat, send_member_chat, stop_member_chat, read_side_chats, create_side_chat, read_side_chat, delete_side_chat, send_side_chat_message, stop_side_chat_message, decide_chat_approval, decide_execution_approval, pause_execution, limits_label, stop_reason_label, participant_model, participant_files, participant_session_hint, participant_access,
   turn_label, turn_guidance, round_groups, limit_rounds, progress_speaker, brief_meta, max_message_length: MAX_MESSAGE_LENGTH, provenance: message_provenance, format_time,
   download_private_attachment, discard_draft_upload, copy_text,
   rooms_read_seq: () => state.rooms_read_seq || 0 };

@@ -617,6 +617,34 @@ export async function branch_session(profile, session_id, executions, { always =
   return branch(profile, session_id, executions.map(execution_marker), { always, env, home, spawn_process });
 }
 
+/**
+ * Prepare a side-chat session fork from the parent member's last completed turn, never throwing.
+ * Returns `{ mode: 'native'|'portable', session_id, fork, based_on: 'last_completed_turn', fallback_reason }`.
+ * Any unsupported adapter, missing `session_id`, lock conflict (`held_by_other_process`, `EBUSY`, `SQLITE_BUSY`),
+ * historical-point degradation, or thrown error automatically downgrades to `portable`.
+ */
+export async function side_chat_fork(profile, session_id, { executions = [], always = true, env = process.env, home = homedir(), spawn_process = spawn } = {}) {
+  const based_on = 'last_completed_turn';
+  const portable = fallback_reason => ({ mode: 'portable', session_id: '', fork: null, based_on, fallback_reason: String(fallback_reason || 'unsupported') });
+  const adapter = adapter_of(profile?.adapter);
+  if (!adapter) return portable('unknown_adapter');
+  if (adapter.capabilities?.side_chat !== 'native' || typeof adapter.session?.branch !== 'function') {
+    return portable('adapter_portable_only');
+  }
+  if (!session_id) return portable('missing_session_id');
+  try {
+    const result = await adapter.session.branch(profile, session_id, executions.map(execution_marker), { always, side_chat: true, env, home, spawn_process });
+    if (!result) return portable('branch_empty');
+    if (result.mode === 'portable') return portable(result.fallback_reason || 'branch_portable_fallback');
+    if (!result.session_id && !result.fork) return portable('branch_returned_empty_session');
+    return { mode: 'native', session_id: result.session_id || '', fork: result.fork || null, based_on, fallback_reason: '' };
+  } catch (error) {
+    const message = String(error?.message || error || 'branch_failed');
+    if (/held_by_other_process/i.test(message)) return portable('held_by_other_process');
+    return portable(message);
+  }
+}
+
 /** Record branch metadata and return any profile fields the adapter needs to preserve the source permissions. */
 export function register_branched_session(adapter_id, directory, participant, session_id, adopted) {
   if (!session_id) return;

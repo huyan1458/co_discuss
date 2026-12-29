@@ -853,10 +853,20 @@ function session_usage(id, { log_path = '' } = {}) {
   return { turn, ...(calls.length === 1 && calls[0] === 1 && used ? { context: { used, window } } : {}) };
 }
 
-/** Fork a latest session or make a fresh session for a historical room branch. Never copy later turns. */
-function branch(_profile, session_id, markers, { always }) {
+/**
+ * Fork a latest session via `_x.ai/session/fork` (native) or fall back for a historical room branch.
+ * Grok 2.0.25's `_x.ai/rewind/execute` stably returns `{ success: false, error: null }`, so historical-point forks
+ * never call it and return a portable degradation signal when requested for side chat.
+ * Lock constraint: after `_x.ai/session/fork`, if the parent process still holds the session lock, concurrent access
+ * triggers `held_by_other_process` (caught and downgraded to portable by `side_chat_fork`).
+ */
+function branch(_profile, session_id, markers, { always, side_chat = false }) {
   if (!always) return null;
-  if (markers.length) return { session_id: '' };
+  if (markers.length) {
+    return side_chat
+      ? { session_id: '', mode: 'portable', fallback_reason: 'rewind_execute_unsupported' }
+      : { session_id: '' };
+  }
   if (!UUID.test(session_id)) throw new Error(t('Grok 会话 ID 必须是 UUID'));
   return { session_id: randomUUID(), fork: { from: session_id } };
 }
