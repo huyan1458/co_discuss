@@ -16,6 +16,7 @@ import { t } from "./i18n.js";
 import { is_trial_mode } from "./trial-mode.js";
 import { cache_scope, preload_software_cache } from "./latest-guard.js";
 import { adapter_profile } from "../runner/adapters/profiles.mjs";
+import { perf_debug_enabled, set_perf_debug_enabled } from "./perf-debug.js";
 
 const props = defineProps({ targetRoom: { type: Object, default: null }, targetFolder: { type: Object, default: null }, readingOptions: { type: Array, default: () => [] }, effectOptions: { type: Array, default: () => [] }, foldOptions: { type: Array, default: () => [] }, foldKeepOptions: { type: Array, default: () => [] }, cardTextOptions: { type: Array, default: () => [] }, roomArchiveOptions: { type: Array, default: () => [] } });
 const mode = defineModel({ type: String, default: "" });
@@ -464,6 +465,13 @@ const keep_open = (event) => event.preventDefault();
           <section class="channel-setting-row">
             <h3 id="channel-effects-label">{{ t("视觉效果") }}</h3>
             <div class="channel-reading-options channel-effect-options" role="group" aria-labelledby="channel-effects-label"><UButton v-for="option in effectOptions" :key="option.value" :label="option.label" color="neutral" variant="ghost" :class="{ chosen: effects === option.value }" :aria-pressed="effects === option.value" @click="effects = option.value" /></div>
+          </section>
+          <section class="channel-setting-row" :title="t('在角落实时显示帧率与长任务，并可按需录制性能日志')">
+            <h3 id="channel-perf-debug-label">{{ t("性能调试悬浮窗") }}</h3>
+            <div class="channel-reading-options channel-effect-options" role="group" aria-labelledby="channel-perf-debug-label">
+              <UButton :label="t('关闭')" color="neutral" variant="ghost" :class="{ chosen: !perf_debug_enabled }" :aria-pressed="!perf_debug_enabled" @click="set_perf_debug_enabled(false)" />
+              <UButton :label="t('开启')" color="neutral" variant="ghost" :class="{ chosen: perf_debug_enabled }" :aria-pressed="perf_debug_enabled" @click="set_perf_debug_enabled(true)" />
+            </div>
           </section>
           <section class="channel-setting-row">
             <h3 id="channel-room-archive-label">{{ t("房间列表存档按钮") }}</h3>

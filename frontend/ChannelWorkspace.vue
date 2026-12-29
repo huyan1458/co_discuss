@@ -56,6 +56,8 @@ import ExpertsPage from "./ExpertsPage.vue";
 import { services_title } from "./order-links.js";
 import OrderRail from "./order/OrderRail.vue";
 import { format_duration } from "./LimitPicker.vue";
+import PerfDebugHud from "./PerfDebugHud.vue";
+import { perf_debug_enabled } from "./perf-debug.js";
 
 const { view, bridge, field, act, is_running } = inject("discussion");
 const shell_overlay_active = ref(Boolean(typeof window !== "undefined" && window.__CODISCUSS_SHELL_OVERLAY_ACTIVE__));
@@ -1372,6 +1374,7 @@ function resize_nav_by_key(event) {
     <JoinInvitedDialog />
     <WorkspaceDialogs v-model="modal" v-model:settings-section="settings_section" v-model:reading-width="reading_width" v-model:effects="effects" v-model:fold-level="fold_level" v-model:fold-keep="fold_keep" v-model:card-text="card_text" v-model:room-archive="room_archive" :room-archive-options="ROOM_ARCHIVE_OPTIONS" :fold-options="FOLD_OPTIONS" :fold-keep-options="FOLD_KEEP_OPTIONS" :card-text-options="CARD_TEXT_OPTIONS" :reading-options="width_options" :effect-options="EFFECT_OPTIONS" :target-room="managed_room" :target-folder="target_folder" />
     <TrialTourOverlay />
+    <PerfDebugHud v-if="perf_debug_enabled" />
   </div>
 </template>
 

@@ -10,9 +10,14 @@ import { keep_reading } from "./scroll-anchor.js";
 import { float_box } from "./float-box.js";
 import "./theme.css";
 import "./channel.css";
+import { enable_perf_debug_from_url } from "./perf-debug.js";
 
 // `?scrolldebug` turns on the transcript's scroll log for this tab; read now, before opening a room rewrites the address.
-try { if (new URLSearchParams(location.search).has("scrolldebug")) sessionStorage.setItem("scrolldebug", "1"); } catch { /* Storage may be unavailable. */ }
+try {
+  const params = new URLSearchParams(location.search);
+  if (params.has("scrolldebug")) sessionStorage.setItem("scrolldebug", "1");
+  if (params.has("perfdebug")) enable_perf_debug_from_url();
+} catch { /* Storage may be unavailable. */ }
 
 /** Mount the channel workspace once over the shared discussion controller. */
 function mount_workspace() {

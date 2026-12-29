@@ -278,12 +278,16 @@ function schedule_listen() {
   listen_timer = 0;
   if (!pointer_down) listen_timer = window.setTimeout(track_selection, LISTEN_SETTLE_MS);
 }
+let has_active_selection = false;
+/** Track selection presence on selectionchange so scroll never calls document.getSelection() and forces style recalc. */
+function on_selection_change() {
+  const selection = document.getSelection?.();
+  has_active_selection = Boolean(selection?.rangeCount && !selection.isCollapsed);
+  schedule_listen();
+}
 /** Skip resetting the selection timer on scroll when there is no active selection or offer to hide. */
 function schedule_listen_on_scroll() {
-  if (!listen_here.value && !listen_timer) {
-    const selection = document.getSelection?.();
-    if (!selection?.rangeCount || selection.isCollapsed) return;
-  }
+  if (!listen_here.value && !listen_timer && !has_active_selection) return;
   schedule_listen();
 }
 // Pressing the offer or the comment box must not hide it before its click lands; pressing elsewhere drops the comment box.
@@ -448,7 +452,7 @@ function listen_from_selection() {
   reader.start(id, range);
 }
 onMounted(() => {
-  document.addEventListener("selectionchange", schedule_listen);
+  document.addEventListener("selectionchange", on_selection_change);
   document.addEventListener("pointerdown", press);
   document.addEventListener("pointerup", release);
   // A touch long-press that starts a selection ends in pointercancel, not pointerup.
@@ -465,7 +469,7 @@ onMounted(() => {
   watch(voice_input_ready, (ready) => { if (!ready) voice.cancel(); });
   speech_settings().catch(() => {});
 });
-onBeforeUnmount(() => { save_room_reading(room.value?.id); document.removeEventListener("selectionchange", schedule_listen); document.removeEventListener("pointerdown", press); document.removeEventListener("pointerup", release); document.removeEventListener("pointercancel", release); window.removeEventListener("resize", place_marks); window.clearTimeout(listen_timer); narrow_query.removeEventListener("change", track_narrow); reader.stop(); voice.cancel(); hold_selection(null); globalThis.CSS?.highlights?.delete(QUOTED_HIGHLIGHT); });
+onBeforeUnmount(() => { save_room_reading(room.value?.id); document.removeEventListener("selectionchange", on_selection_change); document.removeEventListener("pointerdown", press); document.removeEventListener("pointerup", release); document.removeEventListener("pointercancel", release); window.removeEventListener("resize", place_marks); window.clearTimeout(listen_timer); narrow_query.removeEventListener("change", track_narrow); reader.stop(); voice.cancel(); hold_selection(null); globalThis.CSS?.highlights?.delete(QUOTED_HIGHLIGHT); });
 // A folded excerpt ends at a sentence boundary when one falls past this share of its length.
 const MESSAGE_PREVIEW_BOUNDARY_SHARE = 0.6;
 // The least of a block cut by the fold that is still worth showing; less, and the excerpt ends before the block.

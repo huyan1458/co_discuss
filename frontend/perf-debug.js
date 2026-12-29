@@ -1,0 +1,424 @@
+import { ref } from "vue";
+
+const STORAGE_KEY = "codiscuss.perf-debug";
+const MAX_FRAME_SAMPLES = 120;
+const SPARK_SAMPLES = 60;
+const MAX_LOG_ENTRIES = 2000;
+const FRAME_SPIKE_MS = 25;
+const DOM_POLL_MS = 2000;
+
+function read_saved() {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === "object" ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+const initial = read_saved();
+export const perf_debug_enabled = ref(Boolean(initial.enabled));
+export const perf_debug_corner = ref(initial.corner === "top-left" ? "top-left" : "top-right");
+export const perf_debug_mode = ref(initial.mode === "full" ? "full" : "compact");
+export const perf_debug_recording = ref(false);
+export const perf_debug_log_count = ref(0);
+
+function save_prefs() {
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify({
+      enabled: perf_debug_enabled.value,
+      corner: perf_debug_corner.value,
+      mode: perf_debug_mode.value,
+    }));
+  } catch {
+    // Storage may be blocked in private contexts.
+  }
+}
+
+export function enable_perf_debug_from_url() {
+  perf_debug_enabled.value = true;
+  save_prefs();
+}
+
+export function set_perf_debug_enabled(value) {
+  const next = Boolean(value);
+  if (perf_debug_enabled.value === next) return;
+  perf_debug_enabled.value = next;
+  if (!next) perf_debug_recording.value = false;
+  save_prefs();
+}
+
+export function set_perf_debug_corner(corner) {
+  perf_debug_corner.value = corner === "top-left" ? "top-left" : "top-right";
+  save_prefs();
+}
+
+export function set_perf_debug_mode(mode) {
+  perf_debug_mode.value = mode === "full" ? "full" : "compact";
+  save_prefs();
+}
+
+// High-frequency raw state stays outside Vue reactivity so sampling never triggers component renders.
+const frame_ring = new Float64Array(MAX_FRAME_SAMPLES);
+let frame_cursor = 0;
+let frame_filled = 0;
+export const spark_ring = new Float64Array(SPARK_SAMPLES);
+let spark_cursor = 0;
+
+let log_entries = [];
+let session_started_at = 0;
+let record_started_at = 0;
+
+export const metrics = {
+  fps: 0,
+  p50: 0,
+  p95: 0,
+  max: 0,
+  drop8: 0,
+  drop16: 0,
+  long_count: 0,
+  long_max: 0,
+  loaf_count: 0,
+  loaf_max: 0,
+  cls: 0,
+  dom_nodes: 0,
+  running_anims: 0,
+  heap_mb: 0,
+  effects: "full",
+  scrolling: false,
+  gliding: false,
+  last_blocker: "",
+  view_publishes: 0,
+};
+
+let fps_window_start = 0;
+let fps_window_frames = 0;
+let raf_id = 0;
+let last_frame_ts = 0;
+let last_dom_poll = 0;
+let observers = [];
+let running = false;
+let view_listener = null;
+let click_listener = null;
+
+function current_context() {
+  const root = document.documentElement;
+  let room = "";
+  try {
+    room = new URLSearchParams(location.search).get("room") || "";
+  } catch { /* ignore */ }
+  return {
+    room,
+    effects: root.dataset.effects || "full",
+    scrolling: root.hasAttribute("data-reader-scrolling"),
+    gliding: root.hasAttribute("data-send-gliding"),
+  };
+}
+
+function push_log(kind, dur, detail = "", meta = null) {
+  if (!perf_debug_recording.value) return;
+  const entry = {
+    t: Math.round(performance.now() - record_started_at),
+    kind,
+    ...(typeof dur === "number" ? { dur: +dur.toFixed(2) } : {}),
+    ...(detail ? { detail } : {}),
+    ...(meta ? { meta } : {}),
+    ...current_context(),
+  };
+  if (log_entries.length >= MAX_LOG_ENTRIES) log_entries.shift();
+  log_entries.push(entry);
+  if ((log_entries.length & 7) === 0 || log_entries.length === 1 || log_entries.length === MAX_LOG_ENTRIES) {
+    perf_debug_log_count.value = log_entries.length;
+  }
+}
+
+export function mark_perf(name, dur, detail = "", meta = null) {
+  if (!running) return;
+  push_log(name, dur, detail, meta);
+}
+
+function poll_dom_stats(now) {
+  if (now - last_dom_poll < DOM_POLL_MS) return;
+  last_dom_poll = now;
+  metrics.dom_nodes = document.getElementsByTagName("*").length;
+  try {
+    const anims = document.getAnimations?.({ subtree: true }) || [];
+    let active = 0;
+    for (let i = 0; i < anims.length; i++) {
+      if (anims[i].playState === "running") active++;
+    }
+    metrics.running_anims = active;
+  } catch {
+    metrics.running_anims = 0;
+  }
+  const mem = performance.memory;
+  metrics.heap_mb = mem?.usedJSHeapSize ? +(mem.usedJSHeapSize / (1024 * 1024)).toFixed(1) : 0;
+  metrics.effects = document.documentElement.dataset.effects || "full";
+}
+
+function compute_frame_percentiles() {
+  if (frame_filled === 0) {
+    metrics.p50 = 0;
+    metrics.p95 = 0;
+    metrics.max = 0;
+    return;
+  }
+  const copy = new Float64Array(frame_filled);
+  for (let i = 0; i < frame_filled; i++) copy[i] = frame_ring[i];
+  copy.sort();
+  metrics.p50 = +copy[Math.min(frame_filled - 1, Math.floor(frame_filled * 0.5))].toFixed(1);
+  metrics.p95 = +copy[Math.min(frame_filled - 1, Math.floor(frame_filled * 0.95))].toFixed(1);
+  metrics.max = +copy[frame_filled - 1].toFixed(1);
+}
+
+function on_frame(now) {
+  if (!running) return;
+  if (last_frame_ts > 0) {
+    const dt = now - last_frame_ts;
+    // Ignore huge pauses caused by background tabs so averages stay readable.
+    if (dt > 0 && dt < 1000) {
+      frame_ring[frame_cursor] = dt;
+      frame_cursor = (frame_cursor + 1) % MAX_FRAME_SAMPLES;
+      if (frame_filled < MAX_FRAME_SAMPLES) frame_filled++;
+
+      spark_ring[spark_cursor] = dt;
+      spark_cursor = (spark_cursor + 1) % SPARK_SAMPLES;
+
+      if (dt > 8.4) metrics.drop8++;
+      if (dt > 16.8) metrics.drop16++;
+      if (dt >= FRAME_SPIKE_MS) {
+        push_log("frame-spike", dt, "", null);
+      }
+
+      fps_window_frames++;
+      const span = now - fps_window_start;
+      if (span >= 500) {
+        metrics.fps = Math.round((fps_window_frames * 1000) / span);
+        fps_window_start = now;
+        fps_window_frames = 0;
+        compute_frame_percentiles();
+      }
+    }
+  } else {
+    fps_window_start = now;
+  }
+  last_frame_ts = now;
+  const root = document.documentElement;
+  metrics.scrolling = root.hasAttribute("data-reader-scrolling");
+  metrics.gliding = root.hasAttribute("data-send-gliding");
+  metrics.effects = root.dataset.effects || "full";
+  poll_dom_stats(now);
+  raf_id = requestAnimationFrame(on_frame);
+}
+
+function short_script_name(url) {
+  if (!url) return "";
+  try {
+    const parsed = new URL(url, location.href);
+    const base = parsed.pathname.split("/").pop() || parsed.hostname;
+    return base;
+  } catch {
+    return String(url).split("/").pop() || "";
+  }
+}
+
+function attach_observers() {
+  if (typeof PerformanceObserver === "undefined") return;
+  try {
+    const long_obs = new PerformanceObserver((list) => {
+      for (const entry of list.getEntries()) {
+        metrics.long_count++;
+        if (entry.duration > metrics.long_max) metrics.long_max = +entry.duration.toFixed(1);
+        const attr = entry.attribution?.[0];
+        const detail = attr ? `${attr.name || "script"} (${attr.containerType || ""})` : entry.name;
+        if (entry.duration >= 50 && !metrics.last_blocker) {
+          metrics.last_blocker = `longtask ${Math.round(entry.duration)} ms`;
+        }
+        push_log("longtask", entry.duration, detail);
+      }
+    });
+    long_obs.observe({ type: "longtask", buffered: false });
+    observers.push(long_obs);
+  } catch { /* unsupported */ }
+
+  try {
+    const loaf_obs = new PerformanceObserver((list) => {
+      for (const entry of list.getEntries()) {
+        metrics.loaf_count++;
+        const blocking = entry.blockingDuration || 0;
+        if (entry.duration > metrics.loaf_max) metrics.loaf_max = +entry.duration.toFixed(1);
+        const scripts = (entry.scripts || [])
+          .slice()
+          .sort((a, b) => (b.duration || 0) - (a.duration || 0))
+          .slice(0, 3)
+          .map((s) => ({
+            fn: s.sourceFunctionName || "(anon)",
+            file: short_script_name(s.sourceURL),
+            invoker: s.invoker || "",
+            dur: +(s.duration || 0).toFixed(1),
+          }));
+        const top = scripts[0];
+        if (top && entry.duration >= 35) {
+          metrics.last_blocker = `${top.fn || top.invoker || "loaf"} @ ${top.file} (${Math.round(entry.duration)} ms)`;
+        }
+        push_log("loaf", entry.duration, top ? `${top.fn} @ ${top.file}` : entry.name, { blocking: +blocking.toFixed(1), scripts });
+      }
+    });
+    loaf_obs.observe({ type: "long-animation-frame", buffered: false });
+    observers.push(loaf_obs);
+  } catch { /* unsupported outside Chromium 123+ */ }
+
+  try {
+    const cls_obs = new PerformanceObserver((list) => {
+      for (const entry of list.getEntries()) {
+        if (entry.hadRecentInput) continue;
+        metrics.cls = +(metrics.cls + (entry.value || 0)).toFixed(4);
+        const first = entry.sources?.[0]?.node;
+        const detail = first ? String(first.className || first.tagName || "").slice(0, 60) : "";
+        push_log("layout-shift", (entry.value || 0) * 1000, detail, { value: +Number(entry.value || 0).toFixed(4) });
+      }
+    });
+    cls_obs.observe({ type: "layout-shift", buffered: false });
+    observers.push(cls_obs);
+  } catch { /* unsupported */ }
+}
+
+export function start_perf_monitor() {
+  if (running) return;
+  running = true;
+  session_started_at = Date.now();
+  last_frame_ts = 0;
+  last_dom_poll = 0;
+  fps_window_start = 0;
+  fps_window_frames = 0;
+  attach_observers();
+
+  view_listener = () => {
+    metrics.view_publishes++;
+    if (perf_debug_recording.value) push_log("view-publish", undefined, "");
+  };
+  document.addEventListener("discuss:view", view_listener);
+
+  click_listener = (event) => {
+    if (!perf_debug_recording.value) return;
+    const target = event.target instanceof Element ? event.target.closest("button, [role='tab'], [role='menuitem']") : null;
+    if (!target || target.closest(".perf-debug-hud")) return;
+    const label = (target.getAttribute("aria-label") || target.textContent || target.className || "").trim().replace(/\s+/g, " ").slice(0, 48);
+    if (label) push_log("action", undefined, label);
+  };
+  document.addEventListener("click", click_listener, { capture: true, passive: true });
+
+  window.__codiscuss_perf = { mark: mark_perf, metrics, export_json: build_perf_report };
+  raf_id = requestAnimationFrame(on_frame);
+}
+
+export function stop_perf_monitor() {
+  if (!running) return;
+  running = false;
+  if (raf_id) { cancelAnimationFrame(raf_id); raf_id = 0; }
+  for (const obs of observers) {
+    try { obs.disconnect(); } catch { /* ignore */ }
+  }
+  observers = [];
+  if (view_listener) { document.removeEventListener("discuss:view", view_listener); view_listener = null; }
+  if (click_listener) { document.removeEventListener("click", click_listener, { capture: true }); click_listener = null; }
+  delete window.__codiscuss_perf;
+}
+
+export function toggle_perf_recording() {
+  if (perf_debug_recording.value) {
+    perf_debug_recording.value = false;
+    perf_debug_log_count.value = log_entries.length;
+    return false;
+  }
+  record_started_at = performance.now();
+  perf_debug_recording.value = true;
+  push_log("record-start", undefined, "", {
+    viewport: `${window.innerWidth}x${window.innerHeight}`,
+    dpr: window.devicePixelRatio || 1,
+    ua: navigator.userAgent,
+  });
+  perf_debug_log_count.value = log_entries.length;
+  return true;
+}
+
+export function clear_perf_stats() {
+  frame_ring.fill(0);
+  spark_ring.fill(0);
+  frame_cursor = 0;
+  frame_filled = 0;
+  spark_cursor = 0;
+  metrics.fps = 0;
+  metrics.p50 = 0;
+  metrics.p95 = 0;
+  metrics.max = 0;
+  metrics.drop8 = 0;
+  metrics.drop16 = 0;
+  metrics.long_count = 0;
+  metrics.long_max = 0;
+  metrics.loaf_count = 0;
+  metrics.loaf_max = 0;
+  metrics.cls = 0;
+  metrics.last_blocker = "";
+  metrics.view_publishes = 0;
+  log_entries = [];
+  record_started_at = performance.now();
+  perf_debug_log_count.value = 0;
+}
+
+export function spark_cursor_index() {
+  return spark_cursor;
+}
+
+export function build_perf_report() {
+  return {
+    generated_at: new Date().toISOString(),
+    session_started_at: session_started_at ? new Date(session_started_at).toISOString() : null,
+    url: location.href,
+    viewport: `${window.innerWidth}x${window.innerHeight}`,
+    dpr: window.devicePixelRatio || 1,
+    effects: document.documentElement.dataset.effects || "full",
+    user_agent: navigator.userAgent,
+    summary: { ...metrics },
+    log_count: log_entries.length,
+    entries: log_entries.slice(),
+  };
+}
+
+export function format_perf_summary() {
+  const top_events = log_entries
+    .filter((item) => item.kind === "loaf" || item.kind === "longtask" || item.kind === "frame-spike")
+    .slice()
+    .sort((a, b) => (b.dur || 0) - (a.dur || 0))
+    .slice(0, 8);
+  const lines = [
+    `CoDiscuss Perf (${window.innerWidth}x${window.innerHeight} @ ${window.devicePixelRatio || 1}x, effects=${metrics.effects})`,
+    `FPS: ${metrics.fps} | P50/P95/Max: ${metrics.p50}/${metrics.p95}/${metrics.max} ms`,
+    `Drops: >8.3ms ${metrics.drop8}, >16.7ms ${metrics.drop16} | LongTasks: ${metrics.long_count} (max ${metrics.long_max} ms) | LoAF: ${metrics.loaf_count} (max ${metrics.loaf_max} ms)`,
+    `DOM: ${metrics.dom_nodes} | Anims: ${metrics.running_anims} | CLS: ${metrics.cls} | Heap: ${metrics.heap_mb ? `${metrics.heap_mb} MB` : "n/a"} | view-publish: ${metrics.view_publishes}`,
+  ];
+  if (top_events.length) {
+    lines.push("Top spikes:");
+    for (const item of top_events) {
+      const ctx = [item.scrolling ? "scrolling" : "", item.gliding ? "gliding" : ""].filter(Boolean).join(",");
+      lines.push(`- [${item.t}ms] ${item.kind} ${item.dur ?? ""}ms${item.detail ? ` ${item.detail}` : ""}${ctx ? ` (${ctx})` : ""}`);
+    }
+  }
+  return lines.join("\n");
+}
+
+export function download_perf_json() {
+  const report = build_perf_report();
+  const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+  const blob = new Blob([JSON.stringify(report, null, 2)], { type: "application/json;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = `codiscuss-perf-${stamp}.json`;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
