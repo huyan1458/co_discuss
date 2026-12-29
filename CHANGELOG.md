@@ -2,6 +2,12 @@
 
 This changelog records major changes by npm package version. Entries before 0.5.0 cover selected milestones. The Chinese edition is available in `CHANGELOG.zh-CN.md`. The version number at the top left of the website links to the changelog.
 
+## 0.7.39 (2026-12-29 21:51)
+
+- Fixed: The sidebar “Workflows” alert dot no longer flickers or reappears when switching rooms, and dismissed items are remembered individually.
+- Fixed: The navigation drawer backdrop no longer covers dialogs and menus such as the changelog, settings, and feedback.
+- Changed: Reduced style recalculation overhead while image attachments are loading.
+
 ## 0.7.38 (2026-12-29 20:05)
 
 - Changed: Improved rendering performance when opening/closing the navigation drawer and scrolling the message transcript to reduce jank.
