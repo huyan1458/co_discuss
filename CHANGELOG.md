@@ -2,6 +2,11 @@
 
 This changelog records major changes by npm package version. Entries before 0.5.0 cover selected milestones. The Chinese edition is available in `CHANGELOG.zh-CN.md`. The version number at the top left of the website links to the changelog.
 
+## 0.7.35 (2026-12-29 14:55)
+
+- New: Added a floating pill for Side chat so you can jump back or dismiss it after returning to the main chat.
+- Changed: Side chat keeps a “Draft” tab before sending, and unused empty tabs clean up properly when closed.
+
 ## 0.7.34 (2026-12-29 12:34)
 
 - Changed: Added direct “Side chat” entry on member reply cards, and /btw or /side in the main composer now anchors to the latest member reply by default.
