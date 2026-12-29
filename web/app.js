@@ -14817,8 +14817,27 @@ function arm_deferred_view_publish() {
   }, VIEW_DEFER_MAX_MS);
 }
 
+let view_publish_reason = "";
+
+function capture_view_publish_reason() {
+  try {
+    const stack = new Error().stack || "";
+    const lines = stack.split("\n");
+    for (let i = 2; i < lines.length; i++) {
+      const line = lines[i].trim();
+      if (!line || line.includes("publish_view") || line.includes("capture_view_publish_reason")) continue;
+      const match = line.match(/at\s+(?:async\s+)?([^\s(]+)/) || line.match(/^([^@\s]+)@/);
+      if (match) return match[1].replace(/^Object\./, "");
+    }
+  } catch { /* ignore */ }
+  return "";
+}
+
 function publish_view(options) {
   if (view_publish_pending) return;
+  if (window.__codiscuss_perf?.recording) {
+    view_publish_reason = options?.reason || capture_view_publish_reason();
+  }
   if (options?.deferrable && view_motion_active()) {
     view_publish_deferred = true;
     arm_deferred_view_publish();
@@ -14834,7 +14853,9 @@ function flush_view_publish() {
   if (!view_publish_pending && !view_publish_deferred) return;
   clear_deferred_view_publish();
   view_publish_pending = false;
-  document.dispatchEvent(new CustomEvent("discuss:view"));
+  const reason = view_publish_reason;
+  view_publish_reason = "";
+  document.dispatchEvent(new CustomEvent("discuss:view", reason ? { detail: { reason } } : undefined));
 }
 
 /** Start a browser-only diagnostic sequence. Callers provide only IDs, flags and protocol status. */

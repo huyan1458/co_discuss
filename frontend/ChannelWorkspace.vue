@@ -57,7 +57,7 @@ import { services_title } from "./order-links.js";
 import OrderRail from "./order/OrderRail.vue";
 import { format_duration } from "./LimitPicker.vue";
 import PerfDebugHud from "./PerfDebugHud.vue";
-import { perf_debug_enabled } from "./perf-debug.js";
+import { mark_perf, perf_debug_enabled } from "./perf-debug.js";
 
 const { view, bridge, field, act, is_running } = inject("discussion");
 const shell_overlay_active = ref(Boolean(typeof window !== "undefined" && window.__CODISCUSS_SHELL_OVERLAY_ACTIVE__));
@@ -399,8 +399,36 @@ const creating_tabs = computed(() => tabs.value.map((item) => ({ ...item, disabl
  * page in the middle in place of the room (with no room selected too), first the list, then a chosen workflow's canvas. */
 const workflow_library = use_workflow_library();
 const { page_open: workflow_page, overview: workflow_overview, draft: workflow_draft, loading: workflow_loading, saved_id: workflow_saved, deleting: workflow_deleting, leaving: workflow_leaving, stacked: workflow_stacked, scope_label: workflow_scope_label, active_scope: workflow_scope, active_project_name: workflow_project_name, writable_roots: workflow_writable_roots } = workflow_library;
-// Opening the mobile sidebar drawer should reflect workflows saved via CLI without a full page reload.
-watch(nav_open, (open) => { if (open) workflow_library.refresh_list(); });
+// Opening the mobile sidebar drawer should reflect workflows saved via CLI without a full page reload,
+// deferred slightly so the slide-in frame stays free of extra network and reactive work.
+let nav_refresh_timer = 0;
+let nav_open_started = 0;
+watch(nav_open, (open) => {
+  if (nav_refresh_timer) { window.clearTimeout(nav_refresh_timer); nav_refresh_timer = 0; }
+  if (!open) return;
+  nav_open_started = performance.now();
+  window.requestAnimationFrame(() => {
+    window.requestAnimationFrame(() => {
+      if (!nav_open_started) return;
+      const dur = performance.now() - nav_open_started;
+      nav_open_started = 0;
+      const snap = window.__codiscuss_perf?.snapshot?.();
+      mark_perf("nav-open", dur, snap ? `dom=${snap.dom_nodes} anim=${snap.running_anims}` : "", snap || null);
+    });
+  });
+  nav_refresh_timer = window.setTimeout(() => {
+    nav_refresh_timer = 0;
+    if (nav_open.value) workflow_library.refresh_list();
+  }, 180);
+});
+onBeforeUnmount(() => { if (nav_refresh_timer) { window.clearTimeout(nav_refresh_timer); nav_refresh_timer = 0; } });
+// On touch devices, Reka UI autofocusing the first button (changelog link) inside the drawer forces a synchronous
+// style/layout flush (~85 ms on long rooms) and shows an unwanted focus ring; desktop keyboard users keep normal focus.
+function handle_nav_drawer_autofocus(event) {
+  if (window.matchMedia?.("(pointer: coarse), (hover: none), (max-width: 860px)")?.matches) {
+    event.preventDefault();
+  }
+}
 // An invited room (a room on another computer this computer's AI joined) also fills the middle in place of the room.
 const invited_rooms = use_invited_rooms();
 const { page_open: invited_page, selected: invited_record } = invited_rooms;
@@ -786,9 +814,18 @@ function show_find_match(id) { discussion_view.value?.show_match(Number(id)); }
 
 /** Select a shared room (leaving the workflow/analytics page) and close the mobile navigation. */
 function choose_room(id) {
+  const started = performance.now();
   experience_jump += 1;
   nav_open.value = false;
   workflow_library.close_page(() => show_room(id));
+  if (window.__codiscuss_perf?.recording) {
+    window.requestAnimationFrame(() => {
+      window.requestAnimationFrame(() => {
+        const snap = window.__codiscuss_perf?.snapshot?.();
+        mark_perf("room-switch", performance.now() - started, snap ? `${id} dom=${snap.dom_nodes} anim=${snap.running_anims}` : String(id), snap || null);
+      });
+    });
+  }
 }
 function show_room(id) {
   services_page.value = false;
@@ -1060,7 +1097,12 @@ function keep_drawer_for_file_float(event) {
 // `body:has(.progress-drawer)` rule did this before, but it restyled the whole page on every DOM change (~170ms per change
 // in a 600-card room).
 watch(info_open, (open) => document.body.classList.toggle("progress-drawer-open", open), { immediate: true });
-onBeforeUnmount(() => document.body.classList.remove("progress-drawer-open"));
+watch(() => Boolean((room.value || creating_preview.value) && !middle_page.value && (view.value.tab === "discussion" || view.value.split === "discussion")),
+  (active) => document.documentElement.toggleAttribute("data-channel-conversation", active), { immediate: true });
+onBeforeUnmount(() => {
+  document.body.classList.remove("progress-drawer-open");
+  document.documentElement.removeAttribute("data-channel-conversation");
+});
 
 /** Capture the divider so dragging continues outside its narrow hit area. */
 function start_rail_resize(event) {
@@ -1360,7 +1402,8 @@ function resize_nav_by_key(event) {
 
     <ShareDialog />
     <SiteDeployDialog />
-    <USlideover v-model:open="nav_open" side="left" :title="t('房间导航')" :ui="{ overlay: 'channel-drawer-overlay', content: 'channel-navigation-drawer' }">
+    <Teleport to="body"><div v-if="nav_open" class="channel-drawer-backdrop" aria-hidden="true" @click="nav_open = false" /></Teleport>
+    <USlideover v-model:open="nav_open" side="left" :modal="false" :overlay="false" :title="t('房间导航')" :content="{ onOpenAutoFocus: handle_nav_drawer_autofocus }" :ui="{ content: 'channel-navigation-drawer' }">
       <template #content><ChannelSidebar  :steward-setup="steward_setup" :inert="share && !order_mode ? true : undefined" @order-forget="order_forget" @order-create="order_create" @select="choose_room" @manage="manage_room" @create="create_channel" @create-folder="create_folder" @manage-folder="edit_folder" @delete-folder="remove_folder" @archive-folder="archive_folder" @archives="open_archives" @destructions="nav_open = false; modal = 'destructions'" @workflows="open_workflows" @invited="open_invited" :services-open="services_page" @services="open_services" :experience-open="experience_page" @experience="open_experience" :experts-open="experts_page" @experts="open_experts" @analytics="open_analytics" @settings="open_settings" /></template>
     </USlideover>
     <USlideover v-if="room || invited_page" v-model:open="info_open" side="right" :content="{ onInteractOutside: keep_drawer_for_file_float }" :title="invited_page ? t('外部房间') : steward_room ? moss_page_title : room.title" :description="order_mode ? '' : invited_page ? [invited_record?.room_title, invited_record?.machine_name].filter(Boolean).join(' · ') : room.host && !steward_room ? t('{value1} 主持', { value1: bridge.display_name(room.host) }) : ''" :ui="{ overlay: 'channel-drawer-overlay', content: 'progress-drawer', title: !invited_page && !steward_room ? 'room-drawer-title' : '', body: 'progress-drawer-body' }">

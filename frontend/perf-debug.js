@@ -102,6 +102,30 @@ let observers = [];
 let running = false;
 let view_listener = null;
 let click_listener = null;
+const view_source_counts = new Map();
+
+function collect_dom_snapshot() {
+  const dom_nodes = document.getElementsByTagName("*").length;
+  let running_anims = 0;
+  const anim_map = new Map();
+  try {
+    const anims = document.getAnimations?.({ subtree: true }) || [];
+    for (let i = 0; i < anims.length; i++) {
+      const anim = anims[i];
+      if (anim.playState !== "running") continue;
+      running_anims++;
+      const name = anim.animationName || anim.transitionProperty || anim.constructor?.name || "anim";
+      anim_map.set(name, (anim_map.get(name) || 0) + 1);
+    }
+  } catch {
+    running_anims = 0;
+  }
+  const anims_top = [...anim_map.entries()]
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 8)
+    .map(([name, count]) => `${name}x${count}`);
+  return { dom_nodes, running_anims, anims_top };
+}
 
 function current_context() {
   const root = document.documentElement;
@@ -295,22 +319,31 @@ export function start_perf_monitor() {
   fps_window_frames = 0;
   attach_observers();
 
-  view_listener = () => {
+  view_listener = (event) => {
     metrics.view_publishes++;
-    if (perf_debug_recording.value) push_log("view-publish", undefined, "");
+    if (!perf_debug_recording.value) return;
+    const reason = String(event?.detail?.reason || "").slice(0, 64);
+    if (reason) view_source_counts.set(reason, (view_source_counts.get(reason) || 0) + 1);
+    push_log("view-publish", undefined, reason);
   };
   document.addEventListener("discuss:view", view_listener);
 
   click_listener = (event) => {
     if (!perf_debug_recording.value) return;
     const target = event.target instanceof Element ? event.target.closest("button, [role='tab'], [role='menuitem']") : null;
-    if (!target || target.closest(".perf-debug-hud")) return;
+    if (!target || target.closest(".perf-hud")) return;
     const label = (target.getAttribute("aria-label") || target.textContent || target.className || "").trim().replace(/\s+/g, " ").slice(0, 48);
     if (label) push_log("action", undefined, label);
   };
   document.addEventListener("click", click_listener, { capture: true, passive: true });
 
-  window.__codiscuss_perf = { mark: mark_perf, metrics, export_json: build_perf_report };
+  window.__codiscuss_perf = {
+    get recording() { return perf_debug_recording.value; },
+    mark: mark_perf,
+    snapshot: collect_dom_snapshot,
+    metrics,
+    export_json: build_perf_report,
+  };
   raf_id = requestAnimationFrame(on_frame);
 }
 
@@ -333,12 +366,20 @@ export function toggle_perf_recording() {
     perf_debug_log_count.value = log_entries.length;
     return false;
   }
+  log_entries = [];
+  view_source_counts.clear();
   record_started_at = performance.now();
   perf_debug_recording.value = true;
+  const snap = collect_dom_snapshot();
+  metrics.dom_nodes = snap.dom_nodes;
+  metrics.running_anims = snap.running_anims;
   push_log("record-start", undefined, "", {
     viewport: `${window.innerWidth}x${window.innerHeight}`,
     dpr: window.devicePixelRatio || 1,
     ua: navigator.userAgent,
+    dom_nodes: snap.dom_nodes,
+    running_anims: snap.running_anims,
+    anims_top: snap.anims_top,
   });
   perf_debug_log_count.value = log_entries.length;
   return true;
@@ -364,6 +405,7 @@ export function clear_perf_stats() {
   metrics.last_blocker = "";
   metrics.view_publishes = 0;
   log_entries = [];
+  view_source_counts.clear();
   record_started_at = performance.now();
   perf_debug_log_count.value = 0;
 }
@@ -372,7 +414,15 @@ export function spark_cursor_index() {
   return spark_cursor;
 }
 
+function top_view_sources(limit = 8) {
+  return [...view_source_counts.entries()]
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, limit)
+    .map(([source, count]) => ({ source, count }));
+}
+
 export function build_perf_report() {
+  const snap = collect_dom_snapshot();
   return {
     generated_at: new Date().toISOString(),
     session_started_at: session_started_at ? new Date(session_started_at).toISOString() : null,
@@ -381,7 +431,13 @@ export function build_perf_report() {
     dpr: window.devicePixelRatio || 1,
     effects: document.documentElement.dataset.effects || "full",
     user_agent: navigator.userAgent,
-    summary: { ...metrics },
+    summary: {
+      ...metrics,
+      dom_nodes: snap.dom_nodes,
+      running_anims: snap.running_anims,
+      anims_top: snap.anims_top,
+      view_sources: top_view_sources(),
+    },
     log_count: log_entries.length,
     entries: log_entries.slice(),
   };
@@ -389,16 +445,20 @@ export function build_perf_report() {
 
 export function format_perf_summary() {
   const top_events = log_entries
-    .filter((item) => item.kind === "loaf" || item.kind === "longtask" || item.kind === "frame-spike")
+    .filter((item) => item.kind === "loaf" || item.kind === "longtask" || item.kind === "frame-spike" || item.kind === "nav-open" || item.kind === "room-switch")
     .slice()
     .sort((a, b) => (b.dur || 0) - (a.dur || 0))
     .slice(0, 8);
+  const sources = top_view_sources(5);
   const lines = [
     `CoDiscuss Perf (${window.innerWidth}x${window.innerHeight} @ ${window.devicePixelRatio || 1}x, effects=${metrics.effects})`,
     `FPS: ${metrics.fps} | P50/P95/Max: ${metrics.p50}/${metrics.p95}/${metrics.max} ms`,
     `Drops: >8.3ms ${metrics.drop8}, >16.7ms ${metrics.drop16} | LongTasks: ${metrics.long_count} (max ${metrics.long_max} ms) | LoAF: ${metrics.loaf_count} (max ${metrics.loaf_max} ms)`,
     `DOM: ${metrics.dom_nodes} | Anims: ${metrics.running_anims} | CLS: ${metrics.cls} | Heap: ${metrics.heap_mb ? `${metrics.heap_mb} MB` : "n/a"} | view-publish: ${metrics.view_publishes}`,
   ];
+  if (sources.length) {
+    lines.push(`View sources: ${sources.map((s) => `${s.source}x${s.count}`).join(", ")}`);
+  }
   if (top_events.length) {
     lines.push("Top spikes:");
     for (const item of top_events) {

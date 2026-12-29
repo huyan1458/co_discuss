@@ -466,13 +466,6 @@ const keep_open = (event) => event.preventDefault();
             <h3 id="channel-effects-label">{{ t("视觉效果") }}</h3>
             <div class="channel-reading-options channel-effect-options" role="group" aria-labelledby="channel-effects-label"><UButton v-for="option in effectOptions" :key="option.value" :label="option.label" color="neutral" variant="ghost" :class="{ chosen: effects === option.value }" :aria-pressed="effects === option.value" @click="effects = option.value" /></div>
           </section>
-          <section class="channel-setting-row" :title="t('在角落实时显示帧率与长任务，并可按需录制性能日志')">
-            <h3 id="channel-perf-debug-label">{{ t("性能调试悬浮窗") }}</h3>
-            <div class="channel-reading-options channel-effect-options" role="group" aria-labelledby="channel-perf-debug-label">
-              <UButton :label="t('关闭')" color="neutral" variant="ghost" :class="{ chosen: !perf_debug_enabled }" :aria-pressed="!perf_debug_enabled" @click="set_perf_debug_enabled(false)" />
-              <UButton :label="t('开启')" color="neutral" variant="ghost" :class="{ chosen: perf_debug_enabled }" :aria-pressed="perf_debug_enabled" @click="set_perf_debug_enabled(true)" />
-            </div>
-          </section>
           <section class="channel-setting-row">
             <h3 id="channel-room-archive-label">{{ t("房间列表存档按钮") }}</h3>
             <div class="channel-reading-options channel-effect-options" role="group" aria-labelledby="channel-room-archive-label"><UButton v-for="option in roomArchiveOptions" :key="option.value" :label="option.label" color="neutral" variant="ghost" :class="{ chosen: room_archive === option.value }" :aria-pressed="room_archive === option.value" @click="room_archive = option.value" /></div>
@@ -492,6 +485,13 @@ const keep_open = (event) => event.preventDefault();
           <section class="channel-setting-row">
             <h3 id="channel-fold-keep-label">{{ t("折叠后显示") }}</h3>
             <div class="channel-reading-options" role="group" aria-labelledby="channel-fold-keep-label"><UButton v-for="option in foldKeepOptions" :key="option.value" :label="option.label" color="neutral" variant="ghost" :class="{ chosen: fold_keep === option.value }" :aria-pressed="fold_keep === option.value" @click="fold_keep = option.value" /></div>
+          </section>
+          <section class="channel-setting-row" :title="t('在角落实时显示帧率与长任务，并可按需录制性能日志')">
+            <h3 id="channel-perf-debug-label">{{ t("性能调试悬浮窗") }}</h3>
+            <div class="channel-reading-options channel-effect-options" role="group" aria-labelledby="channel-perf-debug-label">
+              <UButton :label="t('关闭')" color="neutral" variant="ghost" :class="{ chosen: !perf_debug_enabled }" :aria-pressed="!perf_debug_enabled" @click="set_perf_debug_enabled(false)" />
+              <UButton :label="t('开启')" color="neutral" variant="ghost" :class="{ chosen: perf_debug_enabled }" :aria-pressed="perf_debug_enabled" @click="set_perf_debug_enabled(true)" />
+            </div>
           </section>
         </div>
         </section>

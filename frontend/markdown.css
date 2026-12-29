@@ -130,6 +130,7 @@ html[data-theme="channel-light"] .markdown-body {
 .attachment-image:is([data-img-loading], [data-img-failed])::after { position: absolute; inset: 0; margin: auto; pointer-events: none; }
 .attachment-image[data-img-failed]::after { content: attr(data-img-failed); display: grid; place-items: center; font-size: 12px; opacity: .6; }
 html[data-motion="off"] .attachment-image[data-img-loading]::after { animation: none; }
+html[data-reader-scrolling] .attachment-image:is([data-img-loading], :has(img[data-relay-src]:not([src]):not([data-relay-failed])))::after { animation-play-state: paused; }
 /* Audio and video attachments play in place; the name below links the original for a download. */
 .attachment-media { display: grid; gap: 4px; width: min(400px, 100%); }
 .attachment-media video { display: block; width: 100%; background: #000; }

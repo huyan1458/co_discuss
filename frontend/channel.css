@@ -681,6 +681,10 @@ html[data-theme^="channel"] .pb-end:hover { border-color: color-mix(in srgb, #f0
 /* An open drawer turns off pointer events on the page; the floating file button shown above it keeps working. The class is
    set by ChannelWorkspace: never `body:has(...)` (or `:has` on any other large ancestor) with a descendant subject, which
    makes every DOM change restyle the whole page. */
+/* Dedicated backdrop for the non-modal nav drawer so Reka UI does not toggle inherited `body { pointer-events: none }`
+   (which restyles the entire transcript on open/close), while dropdown/context menus keep modal click blocking. */
+.channel-drawer-backdrop { position: fixed; inset: 0; z-index: 49; background: rgba(0, 0, 0, 0.42); }
+.channel-navigation-drawer { z-index: 50; }
 body.progress-drawer-open .file-float { z-index: 45; pointer-events: auto; }
 @media (max-width: 700px) {
   /* Phones: leave a clear strip of the page to tap closed while keeping names and models legible (#18570). */
@@ -1820,8 +1824,9 @@ html[data-theme^="channel"] .advanced-fields { border-color: #414957; }
   .channel-message-actions button { width: 25px; height: 24px; padding: 4px; color: #929eb2; }
   .channel-message-actions button [class*="icon"] { width: 14px; height: 14px; }
   .channel-composer-dock { padding: 4px 0 6px; }
-  /* Keep a swipe on the composer inside the room, including at either end of a long draft. */
-  html:has(.channel-conversation) { overscroll-behavior-y: none; }
+  /* Keep a swipe on the composer inside the room, including at either end of a long draft.
+     Attribute toggled by ChannelWorkspace instead of `html:has(.channel-conversation)` to avoid full-page style recalc on every DOM mutation. */
+  html[data-channel-conversation] { overscroll-behavior-y: none; }
   .channel-conversation .channel-composer { touch-action: pan-x pinch-zoom; }
   .channel-conversation textarea.channel-editor { overflow-y: auto; overscroll-behavior-y: none; }
   .channel-composer-column { padding: 0 8px; }
