@@ -1042,9 +1042,27 @@ async function start_run(home, record, execution, { confined, software, request_
     on_process: handle => {
       if (monitor.aborted_by_jev || blocked_executions.has(run_key)
           || (loan && (cleaning.has(loan.lease_id) || !read_store(home).records[record.id]))) {
-        return handle.kill?.();
+        if (loan && cleaning.has(loan.lease_id)) {
+          let list = late_cleaning_handles.get(loan.lease_id);
+          if (!list) { list = []; late_cleaning_handles.set(loan.lease_id, list); }
+          list.push({ handle, execution_id: execution.id });
+          if (Number.isInteger(handle?.pid) && handle.pid > 0 && read_store(home).records[record.id]) {
+            change_record(home, record.id, current => {
+              current.processes ||= {};
+              current.processes[String(execution.id)] = { pid: handle.pid, started_at: Date.now(), execution_id: execution.id };
+            });
+          }
+        }
+        try { handle.kill?.(); } catch { /* already gone */ }
+        return;
       }
       run_processes.set(run_key, { handle, end });
+      if (loan && Number.isInteger(handle?.pid) && handle.pid > 0) {
+        change_record(home, record.id, current => {
+          current.processes ||= {};
+          current.processes[String(execution.id)] = { pid: handle.pid, started_at: Date.now(), execution_id: execution.id };
+        });
+      }
     }, on_activity: () => {}, on_note: () => {}, on_edits: () => {}, on_denials: take_denials,
     on_output: (path, chunk) => appendFileSync(log_path, chunk, { mode: 0o600 }),
     on_failure: error => {
@@ -1114,11 +1132,24 @@ function run_output(home, id, execution_id) {
 
 async function finish(home, id, execution_id, reason, deps, retry = null) {
   const run_key = id + ':' + execution_id;
-  run_processes.delete(run_key);
+  const run = run_processes.get(run_key);
+  const exited_on_finish = !run?.handle || (
+    ('exitCode' in run.handle || 'signalCode' in run.handle)
+    && (run.handle.exitCode != null || run.handle.signalCode != null)
+  );
+  if (exited_on_finish) run_processes.delete(run_key);
   if (!retry) execution_monitors.delete(run_key);
   if (!read_store(home).records[id]) {
+    run_processes.delete(run_key);
     execution_monitors.delete(run_key);
     return;
+  }
+  if (exited_on_finish) {
+    change_record(home, id, record => {
+      if (record.processes && Object.hasOwn(record.processes, String(execution_id))) {
+        delete record.processes[String(execution_id)];
+      }
+    });
   }
   change_record(home, id, record => { if (!record.hire && record.running?.execution_id === execution_id) record.running = null; });
   const record = read_store(home).records[id];
@@ -1783,14 +1814,73 @@ export function publish_lease(home, result, pending, link_id) {
 }
 
 const QUIET_MS = 120000;
+const DEFAULT_RETIRE_KILL_TIMEOUT_MS = 5000;
 const cleaning = new Map();
+// Handles reported by `on_process` while cleanup for their lease is already in progress.
+const late_cleaning_handles = new Map();
+
+/** Wait for a handle (exit/close/tree-kill) and optional OS PID check; unobservable handles return false. */
+async function wait_for_handle_exit(handle, { is_pid_alive, timeout_ms }) {
+  if (!handle) return true;
+  const has_exit_state = 'exitCode' in handle || 'signalCode' in handle;
+  const has_once = typeof handle.once === 'function';
+  const has_pid = Number.isInteger(handle.pid) && handle.pid > 0;
+  // Unobservable handles cannot be confirmed exited.
+  if (!has_exit_state && !has_once && !has_pid) return false;
+  const { await_process_exit } = await import('./adapters/common.mjs');
+  const { wait_for_pid_exit } = await import('./trial_lease.mjs');
+  const deadline = Date.now() + timeout_ms;
+  const remaining = () => Math.max(0, deadline - Date.now());
+  if (has_exit_state) {
+    const exited = await await_process_exit(handle, remaining());
+    if (!exited) return false;
+    if (has_pid) return wait_for_pid_exit(handle.pid, is_pid_alive, remaining());
+    return true;
+  }
+  if (has_once) {
+    const exited = await new Promise(resolve => {
+      let settled = false;
+      const timer = setTimeout(() => { if (!settled) { settled = true; resolve(false); } }, remaining());
+      timer.unref?.();
+      const done = () => { if (!settled) { settled = true; clearTimeout(timer); resolve(true); } };
+      handle.once('exit', done);
+      handle.once('close', done);
+    });
+    if (!exited) return false;
+    if (has_pid) return wait_for_pid_exit(handle.pid, is_pid_alive, remaining());
+    return true;
+  }
+  return wait_for_pid_exit(handle.pid, is_pid_alive, remaining());
+}
+
+/** Verify ownership of a persisted PID with no live in-memory handle. */
+async function verify_persisted_pid_owner(entry, deps) {
+  if (typeof deps.verify_pid_owner === 'function') {
+    return await deps.verify_pid_owner(entry);
+  }
+  if (entry.creation_time != null && typeof deps.read_process_creation_time === 'function') {
+    const actual = await deps.read_process_creation_time(entry.pid).catch(() => null);
+    if (actual == null) return 'unknown';
+    return actual === entry.creation_time ? 'match' : 'mismatch';
+  }
+  // Without creation_time or an explicit verifier, ownership cannot be safely proven across restarts.
+  return 'unknown';
+}
+
+/** Test-only helper to register an active run handle for a lease execution. */
+export function _register_run_process_for_test(id, execution_id, handle, end = () => {}) {
+  run_processes.set(id + ':' + execution_id, { handle, end });
+}
 
 /** Retire only this lease, even when another lease has reused its code or execution number. */
 export async function cleanup_lease(home, lease_id, reason = 'released', deps = {}) {
   if (cleaning.has(lease_id)) return cleaning.get(lease_id);
   const record = Object.values(read_store(home).records).find(item => item.hire?.lease_id === lease_id);
   if (!record) return;
-  const work = retire_lease(home, record, reason, deps).finally(() => cleaning.delete(lease_id));
+  const work = retire_lease(home, record, reason, deps).finally(() => {
+    cleaning.delete(lease_id);
+    late_cleaning_handles.delete(lease_id);
+  });
   cleaning.set(lease_id, work);
   return work;
 }
@@ -1798,15 +1888,127 @@ export async function cleanup_lease(home, lease_id, reason = 'released', deps = 
 async function retire_lease(home, record, reason, deps) {
   const { id, hire, running } = record;
   const { lease_active } = await import('./order_links.mjs');
+  const { default_is_pid_alive, default_kill_pid } = await import('./trial_lease.mjs');
   lease_active(home, hire.lease_id, reason);
-  change_record(home, id, current => { current.status = 'ended'; });
-  if (running) {
-    const key = id + ':' + running.execution_id;
-    run_processes.get(key)?.handle?.kill?.();
+  change_record(home, id, current => { current.status = 'restoring'; });
+  const kill_timeout_ms = Number.isInteger(deps.kill_timeout_ms) && deps.kill_timeout_ms >= 0
+    ? deps.kill_timeout_ms : DEFAULT_RETIRE_KILL_TIMEOUT_MS;
+  const is_pid_alive = typeof deps.is_pid_alive === 'function' ? deps.is_pid_alive : default_is_pid_alive;
+  const kill_pid = typeof deps.kill_pid === 'function'
+    ? deps.kill_pid
+    : (pid => default_kill_pid(pid, record, { is_pid_alive, timeout_ms: kill_timeout_ms }));
+  const reasons = new Set();
+  const remaining_processes = {};
+  const remaining_pids = [];
+  const confirmed_keys = new Set();
+  const handled_pids = new Set();
+
+  // 1. Collect all live in-memory handles belonging to this record (plus any late handles).
+  const live_entries = [];
+  for (const [key, entry] of run_processes.entries()) {
+    if (key.startsWith(id + ':') && entry?.handle) {
+      live_entries.push({ key, execution_id: key.slice(id.length + 1), handle: entry.handle });
+    }
+  }
+  const wait_live_handle = async (handle, execution_id, key) => {
+    const pid = Number.isInteger(handle?.pid) && handle.pid > 0 ? handle.pid : null;
+    if (pid) handled_pids.add(pid);
+    try { handle.kill?.(); } catch (error) { deps.log?.(error?.message || String(error)); }
+    const exited = await wait_for_handle_exit(handle, { is_pid_alive, timeout_ms: kill_timeout_ms });
+    if (!exited) {
+      reasons.add('pid_stop_unconfirmed');
+      if (pid) {
+        remaining_pids.push(pid);
+        if (execution_id) remaining_processes[String(execution_id)] = { pid, started_at: Date.now(), execution_id };
+      }
+      return false;
+    }
+    if (key) confirmed_keys.add(key);
+    return true;
+  };
+  for (const item of live_entries) {
+    await wait_live_handle(item.handle, item.execution_id, item.key);
+  }
+
+  // 2. Check persisted per-execution processes (and legacy bare PIDs) without a live handle.
+  const persisted = [];
+  if (record.processes && typeof record.processes === 'object') {
+    for (const [exec_id, entry] of Object.entries(record.processes)) {
+      if (Number.isInteger(entry?.pid) && entry.pid > 0) persisted.push({ ...entry, execution_id: entry.execution_id ?? exec_id });
+    }
+  }
+  if (Array.isArray(record.pids)) {
+    for (const pid of record.pids) {
+      if (Number.isInteger(pid) && pid > 0 && !persisted.some(item => item.pid === pid)) {
+        persisted.push({ pid, execution_id: null, legacy: true });
+      }
+    }
+  }
+  for (const entry of persisted) {
+    const { pid, execution_id } = entry;
+    if (handled_pids.has(pid)) continue;
+    if (!(await is_pid_alive(pid))) continue;
+    const ownership = await verify_persisted_pid_owner(entry, deps);
+    if (ownership === 'mismatch') {
+      deps.log?.(`retire_lease skipped reused PID ${pid} for ${hire.lease_id}`);
+      continue;
+    }
+    if (ownership !== 'match') {
+      reasons.add('pid_ownership_unconfirmed');
+      remaining_pids.push(pid);
+      if (execution_id != null) remaining_processes[String(execution_id)] = entry;
+      deps.log?.(`retire_lease deferred cleanup for ${hire.lease_id}: cannot confirm ownership of PID ${pid}`);
+      continue;
+    }
+    try {
+      const outcome = await kill_pid(pid, record);
+      if ((outcome && typeof outcome === 'object' && (outcome.ok === false || outcome.alive === true)) || await is_pid_alive(pid)) {
+        reasons.add('pid_stop_unconfirmed');
+        remaining_pids.push(pid);
+        if (execution_id != null) remaining_processes[String(execution_id)] = entry;
+      }
+    } catch {
+      reasons.add('pid_stop_unconfirmed');
+      remaining_pids.push(pid);
+      if (execution_id != null) remaining_processes[String(execution_id)] = entry;
+    }
+  }
+
+  // 3. Notify inviting room before draining any late handles that arrived during cleanup.
+  if (reason !== 'released') await record_send(home, id, 'external-leave', {}, { ...deps, retry_delays: [] }).catch(() => {});
+
+  // 4. Drain any late handles registered while cleanup was running.
+  while (true) {
+    const pending_late = late_cleaning_handles.get(hire.lease_id);
+    if (!pending_late || pending_late.length === 0) break;
+    const batch = pending_late.splice(0, pending_late.length);
+    for (const item of batch) {
+      await wait_live_handle(item.handle, item.execution_id, null);
+    }
+  }
+
+  if (reasons.size > 0 || remaining_pids.length > 0) {
+    const reason_list = [...reasons];
+    const clean_pids = [...new Set(remaining_pids.filter(pid => Number.isInteger(pid) && pid > 0))];
+    change_record(home, id, current => {
+      current.status = 'restoring';
+      current.processes = remaining_processes;
+      current.pids = clean_pids;
+      current.restore_reason = reason_list[0] || 'pid_stop_unconfirmed';
+      current.restore_failed_at = Date.now();
+    });
+    deps.log?.(`retire_lease deferred cleanup for ${hire.lease_id}: ${reason_list.join(',')}`);
+    return { ok: false, status: 'restoring', reasons: reason_list, failed_pids: clean_pids };
+  }
+  for (const key of confirmed_keys) {
     run_processes.delete(key);
     execution_monitors.delete(key);
   }
-  if (reason !== 'released') await record_send(home, id, 'external-leave', {}, { ...deps, retry_delays: [] }).catch(() => {});
+  if (running) {
+    const key = id + ':' + running.execution_id;
+    run_processes.delete(key);
+    execution_monitors.delete(key);
+  }
   const adapters = await import('./adapters/index.mjs');
   if (!RECORD_ID.test(id) || read_store(home).records[id]?.hire?.lease_id !== hire.lease_id) return;
   const folder = name => join(external_home(home), name, id);
@@ -1821,6 +2023,7 @@ async function retire_lease(home, record, reason, deps) {
     delete store.records[id];
     forget_keys(secrets, id);
   });
+  return { ok: true, status: 'ended', reasons: [], failed_pids: [] };
 }
 
 async function check_loan(home, record, deps) {

@@ -440,7 +440,7 @@ export function register_lease_runtime(config, lease_id, { room_id, cli_session,
   return lease;
 }
 
-function default_is_pid_alive(pid) {
+export function default_is_pid_alive(pid) {
   try {
     process.kill(pid, 0);
     return true;
@@ -452,7 +452,7 @@ function default_is_pid_alive(pid) {
   }
 }
 
-async function wait_for_pid_exit(pid, is_pid_alive, timeout_ms) {
+export async function wait_for_pid_exit(pid, is_pid_alive, timeout_ms) {
   const deadline = Date.now() + timeout_ms;
   while (true) {
     if (!(await is_pid_alive(pid))) return true;
@@ -461,7 +461,7 @@ async function wait_for_pid_exit(pid, is_pid_alive, timeout_ms) {
   }
 }
 
-async function default_kill_pid(pid, _lease, { is_pid_alive = default_is_pid_alive, timeout_ms = DEFAULT_KILL_TIMEOUT_MS } = {}) {
+export async function default_kill_pid(pid, _lease, { is_pid_alive = default_is_pid_alive, timeout_ms = DEFAULT_KILL_TIMEOUT_MS } = {}) {
   try {
     process.kill(pid, 'SIGTERM');
   } catch (error) {

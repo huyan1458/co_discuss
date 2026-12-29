@@ -68,11 +68,14 @@ const LOCKDOWN_REASONS = {
   "托管的已有会话沿用它自己的权限，无法收窄": t("托管的已有会话沿用它自己的权限，无法收窄"),
 };
 
-/** "" when this software supports managed read-only runs, else why not, in the page language. */
+/** "" when this software supports the requested confined run scene, else why not, in the page language. */
 export function lockdown_problem(adapter, config = {}) {
   if (!adapter) return "";
-  const { allowed: supported, reason } = resolve_launch({ ...config, adapter }, launch_policy("guest"), { dpapi_current_user: true, ...config });
-  return supported ? "" : LOCKDOWN_REASONS[reason] || reason || t("不能收窄");
+  const { scene = "external_confined", ...rest } = config;
+  const { allowed: supported, missing, reason } = resolve_launch({ ...rest, adapter }, launch_policy(scene), { dpapi_current_user: true, ...rest });
+  if (supported) return "";
+  if (reason) return LOCKDOWN_REASONS[reason] || reason;
+  return missing?.length ? t("未通过受限运行检查：{missing}", { missing: missing.join(", ") }) : t("不能收窄");
 }
 
 const MINUTE_MS = 60_000, HOUR_MS = 60 * MINUTE_MS, DAY_MS = 24 * HOUR_MS;

@@ -8137,7 +8137,7 @@ class DiscussionServer(ThreadingHTTPServer):
     allow_reuse_address = os.name != "nt"
     allow_reuse_port = False
 
-    def __init__(self, address, database, local_launch=False, hub=None):
+    def __init__(self, address, database, local_launch=False, hub=None, disable_loopback_admin=None):
         """Listen on one address; with `hub`, act as that site's remote entry, sharing its updates but requiring login.
 
         A remote entry is reached through a tunnel that connects from this computer, so its loopback address must not
@@ -8178,9 +8178,12 @@ class DiscussionServer(ThreadingHTTPServer):
         self.page_tickets = {}
         self.page_sessions = {}
         self.media_lock = threading.Lock()
+        if disable_loopback_admin is None:
+            disable_loopback_admin = os.getenv("CODISCUSS_DISABLE_LOOPBACK_ADMIN") == "1"
+        self.disable_loopback_admin = bool(disable_loopback_admin)
         self.local_site = not hub and address[0] in ("127.0.0.1", "::1", "localhost")
-        # Reading follows the listening address; `local_site` says whether a visitor is the administrator.
-        self.loopback_bound = self.local_site
+        # Reading follows the listening address; `local_site` says whether a visitor is the administrator unless disabled.
+        self.loopback_bound = self.local_site and not self.disable_loopback_admin
         self.admin_setup_key = os.getenv("DISCUSS_ADMIN_SETUP_KEY") or secrets.token_urlsafe(18)
         service_home = os.getenv("DISCUSS_SERVICE_HOME")
         self.service_home = Path(service_home).resolve() if service_home else None
@@ -8976,6 +8979,10 @@ class DiscussionHandler(BaseHTTPRequestHandler):
         if (method == "OPTIONS" or self.headers.get("X-CoDiscuss-Local") != "1"
                 or self.headers.get("Sec-Fetch-Site", "same-origin") not in ("same-origin", "none")):
             raise PermissionError(Text('本机启动只接受本机同源请求'))
+        if method != "OPTIONS" and self.server.disable_loopback_admin and not self.bridged:
+            with closing(connect_db(self.server.database)) as connection:
+                if not session_valid(connection, self.admin_token()):
+                    raise PermissionError(Text('需要管理员登录'))
         return f"http://{host}"
 
     def connected_request_site(self, origin, method):
@@ -9922,7 +9929,7 @@ class DiscussionHandler(BaseHTTPRequestHandler):
         itself rather than another page. Programs on this computer can still send these headers; this guards browsers only.
         During creation the caller supplies a new room capability; it is not an existing room credential.
         """
-        if not self.server.local_site or self.trial_request() or (self.entry_member_request() and not creating_room):
+        if not self.server.local_site or self.server.disable_loopback_admin or self.trial_request() or (self.entry_member_request() and not creating_room):
             return False
         host = self.headers.get("Host", "")
         if host not in (f"127.0.0.1:{self.server.server_port}", f"localhost:{self.server.server_port}"):
@@ -10248,20 +10255,21 @@ class DiscussionHandler(BaseHTTPRequestHandler):
     def handle_admin_api(self, connection, parts, method):
         """Serve administrator registration, login sessions and profile."""
         token = self.admin_token()
+        implicit_local_admin = self.server.local_site and not self.server.disable_loopback_admin
         if parts == ["api", "admin"] and method == "GET":
-            result = admin_status(connection, token, True, self.server.local_site)
+            result = admin_status(connection, token, True, implicit_local_admin)
             connection.commit()
             # A site others reach is not the computer that runs the AI: it takes computers bound by a one-time token.
             if not self.server.local_site and self.server.hub is self.server:
                 result["pairing"] = True
             return self.respond(result)
         now = int(time.time())
-        if parts == ["api", "admin", "sessions"] and method == "GET" and not self.server.local_site:
+        if parts == ["api", "admin", "sessions"] and method == "GET" and not implicit_local_admin:
             return self.respond(list_sessions(connection, token, now))
         if len(parts) != 3 or method != "POST":
             raise LookupError(Text('地址不存在'))
         payload = self.read_payload()
-        if self.server.local_site and parts[2] != "profile":
+        if implicit_local_admin and parts[2] != "profile":
             raise ValueError(Text('本地站点无需管理员账号'))
         if parts[2] in ("register", "login", "password") and not self.secure_transport():
             raise AdminError(HTTPS_LOGIN_REQUIRED, 403)
@@ -10273,7 +10281,7 @@ class DiscussionHandler(BaseHTTPRequestHandler):
                    "logout": lambda: logout_admin(connection, token),
                    "revoke": lambda: revoke_sessions(connection, token, payload, now),
                    "password": lambda: change_password(connection, token, payload, now, source),
-                   "profile": lambda: update_profile(connection, token, payload, self.server.local_site)}
+                   "profile": lambda: update_profile(connection, token, payload, implicit_local_admin)}
         if parts[2] not in actions:
             raise LookupError(Text('地址不存在'))
         result = actions[parts[2]]()
@@ -12590,6 +12598,9 @@ def main():
     parser.add_argument("--database", default=os.getenv("DATABASE_PATH", str(ROOT / "data" / "discuss.sqlite3")))
     parser.add_argument("--no-demo", action="store_true", help="Do not seed sample data in a new database")
     parser.add_argument("--local-launch", action="store_true", help="Enable local AI launch and configuration (127.0.0.1 only)")
+    parser.add_argument("--disable-loopback-admin", action="store_true",
+                        default=os.getenv("CODISCUSS_DISABLE_LOOPBACK_ADMIN") == "1",
+                        help="Disable implicit administrator access from 127.0.0.1 (for official trial/loan nodes)")
     parser.add_argument("--reset-admin", action="store_true", help="Delete the administrator account and sessions, then exit")
     parser.add_argument("--backfill-thumbnails", metavar="ROOM", help="Generate missing PNG previews / 补齐房间 PNG 预览图")
     args = parser.parse_args()
@@ -12606,10 +12617,11 @@ def main():
             connection.execute("DELETE FROM admin_setup")
         logging.info("管理员账号已清除；再次打开网站时可用安装令牌重新注册")
         return
-    server = DiscussionServer((args.host, args.port), args.database, local_launch=args.local_launch)
+    server = DiscussionServer((args.host, args.port), args.database, local_launch=args.local_launch,
+                              disable_loopback_admin=args.disable_loopback_admin)
     logging.info("AI CoDiscuss ready at http://%s:%s", args.host, args.port)
     with closing(connect_db(args.database)) as connection:
-        login_site = server if not server.local_site else None
+        login_site = server if (not server.local_site or server.disable_loopback_admin) else None
         if login_site and connection.execute("SELECT 1 FROM site_admin").fetchone() is None:
             logging.info("尚未注册管理员账号；注册所需安装令牌：%s",
                          "见环境变量 DISCUSS_ADMIN_SETUP_KEY" if os.getenv("DISCUSS_ADMIN_SETUP_KEY") else login_site.admin_setup_key)

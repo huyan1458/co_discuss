@@ -62,7 +62,7 @@ export function duration_label(seconds) {
  * Follows the adapter layer's own declaration (`resolve_launch`), never the software's name.
  */
 export function paused_reason(adapter, config = {}) {
-  return adapter ? lockdown_problem(adapter, { ...config, dpapi_current_user: false }) : "";
+  return adapter ? lockdown_problem(adapter, { ...config, scene: "guest", dpapi_current_user: false }) : "";
 }
 
 /** The owner's credential for a room when this browser holds one; without it the local website acts as the owner. */

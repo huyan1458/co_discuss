@@ -22,13 +22,13 @@ import { workflow_problem, workflow_card_unavailable, workflow_key } from "../fr
 import { active_workflow } from "../frontend/workflow-state.js";
 import { answer_stages, close_deploy, confirm_deploy, deploy_source, direct_stage_preview, generate_site_password, legacy_stage_entry, valid_site_password, load_room_sites, merge_answer_files, open_deploy, resolve_staged_entry, sites_state } from "../frontend/sites.js";
 import { compare_versions, version_mismatch_notice } from "../frontend/version-notice.js";
-import { member_protection } from "../frontend/external-guests.js";
+import { member_protection, paused_reason } from "../frontend/external-guests.js";
 import { account_peaks, cell_text, member_quota, ordered_lines, pinned_lines, profile_quota, quota_line, quota_peak,
   quota_rows, quota_state, quota_text, quota_title, remaining_fraction } from "../frontend/quota.js";
 import { build_default_share_copy, encode_cover, resolve_share_copy, share_card_diagnostic } from "../frontend/share-card.js";
 import { VISUAL_RESULT_LIMIT, inline_visual_collapsed, inline_visual_document, inline_visual_height, inline_visual_input, remember_visual_height, remembered_visual_height, send_visual_theme, start_visual_tab, visual_result } from "../frontend/inline-visual.js";
 import { excerpts_markdown, file_preview, html_document, html_loads_local_files, put_visual_result } from "../frontend/file-preview.js";
-import { declined, external_of, external_tag, invited_items, remaining_label, take_join_fragment } from "../frontend/external-members.js";
+import { declined, external_of, external_tag, invited_items, lockdown_problem, remaining_label, take_join_fragment } from "../frontend/external-members.js";
 
 // Sliced component code calls t() for interface text; every sandbox gets the translator (Chinese here).
 const create_context = vm.createContext;
@@ -6802,6 +6802,24 @@ test("an answered run shows kept texts, never its process note, and says when th
   const kept = invited_items(reopened.record, reopened.messages);
   const item = kept.find((entry) => entry.key === "e9");
   assert.deepEqual([item.requests.map((message) => message.text), item.answers.map((message) => message.text), item.missing_text], [["问题"], ["回答"], false]);
+});
+
+test("lockdown_problem aligns with external_confined and JoinInvitedDialog requires explicit risk confirmation", () => {
+  const codebuddy_problem = lockdown_problem("codebuddy", { platform: "darwin" });
+  const agy_problem = lockdown_problem("antigravity_cli", { platform: "darwin" });
+  assert.match(codebuddy_problem, /host_context_inherited/);
+  assert.match(agy_problem, /not_verified/);
+  assert.equal(lockdown_problem("codebuddy", { platform: "darwin", scene: "guest" }), "");
+  assert.equal(paused_reason("codebuddy", { platform: "darwin" }), "");
+  assert.equal(paused_reason("antigravity_cli", { platform: "darwin" }), "");
+  assert.deepEqual(member_protection({ phase: "active", mode: "conservative" }, { access: "runner", name: "CB", adapter: "codebuddy" }, {}), { paused: false, reason: "", order: false });
+  assert.deepEqual(member_protection({ phase: "active", mode: "conservative" }, { access: "runner", name: "AG", adapter: "antigravity_cli" }, {}), { paused: false, reason: "", order: false });
+  const dialog = readFileSync(new URL("../frontend/JoinInvitedDialog.vue", import.meta.url), "utf8");
+  assert.doesNotMatch(dialog, /\bforced\b/, "must not silently force trust.confined to false");
+  assert.match(dialog, /const risk_confirmed = ref\(false\);/);
+  assert.match(dialog, /const needs_risk_confirm = computed\(\(\) => !trust\.value\.confined && !risk_confirmed\.value\);/);
+  assert.match(dialog, /!needs_risk_confirm\.value/);
+  assert.match(dialog, /<UCheckbox v-if="!trust\.confined" v-model="risk_confirmed"/);
 });
 
 test("a share page carries none of what only this computer and its owner should see", () => {

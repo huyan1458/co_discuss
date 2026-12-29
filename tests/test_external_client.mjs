@@ -14,7 +14,7 @@ import { external_task_text, TASK_SUBCOMMANDS } from '../runner/expert_prompts.m
 import { task_extra_commands } from '../runner/adapters/common.mjs';
 import { agy_denial, antigravity_cli } from '../runner/adapters/antigravity_cli.mjs';
 import { allowed_command } from '../runner/adapters/claude_lockdown_hook.mjs';
-import { APPROVAL_TIMEOUT_MS, external_main, fingerprint_of, invite_proof, invited_command, key_id_of, member_api, MEMBER_API, parse_invite, poll_record, proxy_request,
+import { _register_run_process_for_test, APPROVAL_TIMEOUT_MS, cleanup_lease, external_main, fingerprint_of, invite_proof, invited_command, key_id_of, member_api, MEMBER_API, parse_invite, poll_record, proxy_request,
   read_store, RENEW_MS, repo_command, use_plain_secrets } from '../runner/external_client.mjs';
 import { model_catalog_key } from '../runner/model_catalog.mjs';
 import { verified_test_cli } from './external_harness.mjs';
@@ -946,4 +946,142 @@ test('the kept history still shows request and answer texts once the inviting ro
   const answer = view.messages.find(item => item.execution_id === 100);
   assert.deepEqual([answer.author, answer.text, answer.kept], ['Claude-ext', '回答正文', true]);
   assert.ok(view.messages.every((item, index, list) => index === 0 || list[index - 1].id < item.id));
+});
+
+test('cleanup_lease keeps restoring state and temp directories until process exit is confirmed', async t => {
+  const b = fake_b();
+  const { home, record } = await joined(t, b);
+  const lease_id = 'lease-exit-check-1';
+  const runtime_dir = join(home, 'external', 'runtime', record.id);
+  const draft_dir = join(home, 'external', 'drafts', record.id);
+  const work_dir = join(home, 'external', 'work', record.id);
+  for (const dir of [runtime_dir, draft_dir, work_dir]) {
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, 'marker.txt'), 'keep');
+  }
+  const store_path = join(home, 'external', 'invited.json');
+  const store = JSON.parse(readFileSync(store_path, 'utf8'));
+  store.records[record.id].hire = { lease_id, link_id: 'link-1', sessions: {} };
+  store.records[record.id].processes = { '10': { pid: 424242, creation_time: 1000, execution_id: 10 } };
+  writeFileSync(store_path, JSON.stringify(store));
+
+  // 1) Unknown ownership (no verifier / creation_time mismatch unknown) -> never blindly kill, stay restoring.
+  let killed = 0;
+  const unknown = await cleanup_lease(home, lease_id, 'revoked', {
+    fetcher: b.fetcher,
+    kill_timeout_ms: 0,
+    is_pid_alive: async () => true,
+    read_process_creation_time: async () => null,
+    kill_pid: async () => { killed++; return true; },
+  });
+  assert.equal(killed, 0);
+  assert.equal(unknown.ok, false);
+  assert.equal(unknown.status, 'restoring');
+  assert.deepEqual(unknown.reasons, ['pid_ownership_unconfirmed']);
+  assert.equal(existsSync(runtime_dir), true);
+
+  // 2) Confirmed owner refuses to die -> stay in restoring and keep directories intact.
+  const first = await cleanup_lease(home, lease_id, 'revoked', {
+    fetcher: b.fetcher,
+    kill_timeout_ms: 0,
+    is_pid_alive: async () => true,
+    verify_pid_owner: async () => 'match',
+    kill_pid: async () => { killed++; return { ok: false, stopped: false, alive: true }; },
+  });
+  assert.equal(killed, 1);
+  assert.equal(first.ok, false);
+  assert.equal(first.status, 'restoring');
+  assert.deepEqual(first.failed_pids, [424242]);
+  assert.deepEqual(first.reasons, ['pid_stop_unconfirmed']);
+  const pending = read_store(home).records[record.id];
+  assert.ok(pending);
+  assert.equal(pending.status, 'restoring');
+  assert.equal(pending.restore_reason, 'pid_stop_unconfirmed');
+  assert.deepEqual(pending.pids, [424242]);
+  assert.equal(existsSync(runtime_dir), true);
+  assert.equal(existsSync(draft_dir), true);
+  assert.equal(existsSync(work_dir), true);
+
+  // 3) Retry when PID is confirmed exited -> clean up directories and remove record.
+  const second = await cleanup_lease(home, lease_id, 'revoked', {
+    fetcher: b.fetcher,
+    kill_timeout_ms: 0,
+    is_pid_alive: async () => false,
+    kill_pid: async () => true,
+  });
+  assert.equal(second.ok, true);
+  assert.equal(second.status, 'ended');
+  assert.equal(read_store(home).records[record.id], undefined);
+  assert.equal(existsSync(runtime_dir), false);
+  assert.equal(existsSync(draft_dir), false);
+  assert.equal(existsSync(work_dir), false);
+});
+
+test('cleanup_lease skips reused PID from earlier execution without killing it', async t => {
+  const b = fake_b();
+  const { home, record } = await joined(t, b);
+  const lease_id = 'lease-reused-pid-1';
+  const runtime_dir = join(home, 'external', 'runtime', record.id);
+  mkdirSync(runtime_dir, { recursive: true });
+  const store_path = join(home, 'external', 'invited.json');
+  const store = JSON.parse(readFileSync(store_path, 'utf8'));
+  store.records[record.id].hire = { lease_id, link_id: 'link-1', sessions: {} };
+  store.records[record.id].processes = { '1': { pid: 55555, creation_time: 1000, execution_id: 1 } };
+  writeFileSync(store_path, JSON.stringify(store));
+
+  let kill_calls = 0;
+  const result = await cleanup_lease(home, lease_id, 'revoked', {
+    fetcher: b.fetcher,
+    kill_timeout_ms: 0,
+    is_pid_alive: async () => true,
+    read_process_creation_time: async () => 9999,
+    kill_pid: async () => { kill_calls++; return true; },
+  });
+  assert.equal(kill_calls, 0);
+  assert.equal(result.ok, true);
+  assert.equal(result.status, 'ended');
+  assert.equal(existsSync(runtime_dir), false);
+});
+
+test('cleanup_lease rejects unobservable handle and waits for close-only handle', async t => {
+  const b = fake_b();
+  const { home, record } = await joined(t, b);
+  const lease_id = 'lease-handle-check-1';
+  const runtime_dir = join(home, 'external', 'runtime', record.id);
+  mkdirSync(runtime_dir, { recursive: true });
+  const store_path = join(home, 'external', 'invited.json');
+  const store = JSON.parse(readFileSync(store_path, 'utf8'));
+  store.records[record.id].hire = { lease_id, link_id: 'link-1', sessions: {} };
+  writeFileSync(store_path, JSON.stringify(store));
+
+  // Unobservable handle (no pid, no exitCode/signalCode, no once) -> stay in restoring.
+  _register_run_process_for_test(record.id, 77, { kill() {} });
+  const blocked = await cleanup_lease(home, lease_id, 'revoked', {
+    fetcher: b.fetcher,
+    kill_timeout_ms: 50,
+  });
+  assert.equal(blocked.ok, false);
+  assert.equal(blocked.status, 'restoring');
+  assert.deepEqual(blocked.reasons, ['pid_stop_unconfirmed']);
+  assert.equal(existsSync(runtime_dir), true);
+
+  // Replace with close-only handle that emits 'close' shortly after kill -> cleanup completes.
+  const listeners = new Map();
+  _register_run_process_for_test(record.id, 77, {
+    kill() {
+      setTimeout(() => { for (const fn of listeners.get('close') || []) fn(); }, 10);
+    },
+    once(event, fn) {
+      const list = listeners.get(event) || [];
+      list.push(fn);
+      listeners.set(event, list);
+    },
+  });
+  const done = await cleanup_lease(home, lease_id, 'revoked', {
+    fetcher: b.fetcher,
+    kill_timeout_ms: 500,
+  });
+  assert.equal(done.ok, true);
+  assert.equal(done.status, 'ended');
+  assert.equal(existsSync(runtime_dir), false);
 });

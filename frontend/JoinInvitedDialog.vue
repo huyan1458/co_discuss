@@ -54,7 +54,7 @@ watch(open, (value) => {
   // Each opening starts empty: no card from the last join, and the settings back at their defaults (user 2026-11-19).
   platform.value = "";
   trust.value = { wake: "auto", confined: true, duration: "1h" };
-  forced = false;
+  risk_confirmed.value = false;
 });
 const platforms = computed(() => Object.keys(bridge.launch_clients));
 // As in the new-room panel, software not set up yet stays grey at the end of the row and its chip opens the setup.
@@ -71,21 +71,20 @@ const profile = computed(() => (platform.value && view.value.launch.profiles[pla
 const card_status = computed(() => bridge.platform_configured(platform.value) ? { text: t("已配置本机软件"), tone: "ready" } : { text: t("待补齐接入配置"), tone: "warn" });
 // The link alone says where the inviting computer is and carries its key fingerprint.
 const is_link = computed(() => /^https?:\/\//i.test(text.value.trim()));
-// Software that cannot be confined to codiscuss commands can only run unrestricted: choosing it switches to 不受限, and
-// choosing other software again puts back 只在房间里发言.
+// Match the backend (`external_confined`): never silently switch to unrestricted when software cannot be confined.
+// Keep the default at confined; the user must manually switch to unrestricted and confirm the risk.
 const lockdown = computed(() => lockdown_problem(profile.value.adapter, { ...profile.value, platform: view.value.launch?.os_platform }));
-let forced = false;
-watch(lockdown, (reason) => {
-  if (reason && trust.value.confined) {
-    forced = true;
-    trust.value = { ...trust.value, confined: false };
-  } else if (!reason && forced) {
-    forced = false;
-    trust.value = { ...trust.value, confined: true };
-  }
+const risk_confirmed = ref(false);
+watch(platform, () => {
+  trust.value = { ...trust.value, confined: true };
+  risk_confirmed.value = false;
+});
+watch(() => trust.value.confined, (confined) => {
+  if (confined) risk_confirmed.value = false;
 });
 const blocked = computed(() => Boolean(lockdown.value) && trust.value.confined);
-const ready = computed(() => Boolean(is_link.value && platform.value && profile.value.adapter && invited.available.value && !blocked.value));
+const needs_risk_confirm = computed(() => !trust.value.confined && !risk_confirmed.value);
+const ready = computed(() => Boolean(is_link.value && platform.value && profile.value.adapter && invited.available.value && !blocked.value && !needs_risk_confirm.value));
 
 /** What the link carries about the room: its name and what it opens. */
 function link_payload(link) {
@@ -147,7 +146,10 @@ async function submit() {
           <ExpertCard :key="platform" :name="platform" mode="cli" :choices="['cli', 'manual']" :status="card_status" joining v-model:trust="trust" :confine_reason="lockdown" />
         </div>
         <p v-else-if="platforms.length" class="join-invited-empty">{{ t("选择一个 AI 派去对方房间，点卡片翻面可设置软件、模型和本机权限。") }}</p>
-        <p v-if="lockdown" class="fine-print" role="note" :title="lockdown">{{ t("这个 AI 只能不受限运行。") }}</p>
+        <p v-if="lockdown && trust.confined" class="fine-print join-invited-warning" role="alert" :title="lockdown">{{ t("这个 AI 无法在受限模式下运行。如需继续，请翻开卡片手动将「本机权限」切换为「不受限」并确认风险。") }}</p>
+        <p v-else-if="lockdown" class="fine-print" role="note" :title="lockdown">{{ t("这个 AI 只能不受限运行。") }}</p>
+        <UCheckbox v-if="!trust.confined" v-model="risk_confirmed" class="join-invited-risk-confirm"
+          :label="t('我已了解风险：对方房间的内容可能诱导此 AI 读写本机文件、执行命令或联网，仍允许以「不受限」模式加入。')" />
         <p v-if="!invited.available.value" class="fine-print" role="alert">{{ t("加入需要本机服务，请在运行 AI 的电脑打开本机网站。") }}</p>
       </form>
     </template>
