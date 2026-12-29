@@ -2,6 +2,11 @@
 
 This changelog records major changes by npm package version. Entries before 0.5.0 cover selected milestones. The Chinese edition is available in `CHANGELOG.zh-CN.md`. The version number at the top left of the website links to the changelog.
 
+## 0.7.37 (2026-12-29 17:36)
+
+- New: Added the bundled “Job Hunter” workflow with resume-forge and interview-camp sub-workflows.
+- Changed: Updated companion asset package to 1.0.2 to align KaTeX font hash caching and complete the release.
+
 ## 0.7.36 (2026-12-29 16:19)
 
 - New: Handover now supports “Generate handover document (HANDOFF.md)”, keeping core members’ and the host’s sessions while optionally removing others and letting the host add analysis; new members receive the latest document automatically on their first turn.
