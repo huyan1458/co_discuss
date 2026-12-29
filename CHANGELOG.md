@@ -2,6 +2,12 @@
 
 This changelog records major changes by npm package version. Entries before 0.5.0 cover selected milestones. The Chinese edition is available in `CHANGELOG.zh-CN.md`. The version number at the top left of the website links to the changelog.
 
+## 0.7.33 (2026-12-29 11:54)
+
+- New: Added “Side chat” (via /btw or /side in the main composer) for read-only multi-turn follow-ups anchored to a member’s last completed turn, with “Quote to main chat”.
+- New: Added the “Reading digest” scheduled task option for MOSS with delivery choices and “Only run when the reading queue has items”.
+- Fixed: Hardened loopback authentication checks, borrowed-expert exit confirmation, and dispatch risk prompts, and improved inline HTML preview stability.
+
 ## 0.7.32 (2026-12-28 23:17)
 
 - Fixed: Returned inline HTML previews to direct embedded rendering to avoid overlay clipping and scroll drift, and stopped touch text selection from triggering outer scrolling.
