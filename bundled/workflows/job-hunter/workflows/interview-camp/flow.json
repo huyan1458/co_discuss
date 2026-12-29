@@ -1,0 +1,96 @@
+{
+  "nodes": [
+    {
+      "id": "start",
+      "type": "start",
+      "x": 0,
+      "y": 0
+    },
+    {
+      "id": "brief",
+      "type": "host",
+      "label": "锁定轮次与JD",
+      "x": 0,
+      "y": 0
+    },
+    {
+      "id": "camp_tutor",
+      "type": "card",
+      "card": "camp_tutor",
+      "x": 0,
+      "y": 0
+    },
+    {
+      "id": "mock_examiner",
+      "type": "card",
+      "card": "mock_examiner",
+      "x": 0,
+      "y": 0
+    },
+    {
+      "id": "review",
+      "type": "host",
+      "label": "汇总薄弱项",
+      "x": 0,
+      "y": 0
+    },
+    {
+      "id": "gate",
+      "type": "branch",
+      "label": "是否过关",
+      "branches": [
+        {
+          "id": "retry",
+          "label": "继续补练"
+        },
+        {
+          "id": "pass",
+          "label": "可上阵"
+        }
+      ],
+      "x": 0,
+      "y": 0
+    },
+    {
+      "id": "done",
+      "type": "user",
+      "label": "实战面试",
+      "x": 0,
+      "y": 0
+    }
+  ],
+  "edges": [
+    {
+      "source": "start",
+      "target": "brief"
+    },
+    {
+      "source": "brief",
+      "target": "camp_tutor"
+    },
+    {
+      "source": "camp_tutor",
+      "target": "mock_examiner",
+      "label": "带练完开考"
+    },
+    {
+      "source": "mock_examiner",
+      "target": "review"
+    },
+    {
+      "source": "review",
+      "target": "gate"
+    },
+    {
+      "source": "gate",
+      "branch": "retry",
+      "target": "camp_tutor",
+      "label": "针对薄弱点复练"
+    },
+    {
+      "source": "gate",
+      "branch": "pass",
+      "target": "done"
+    }
+  ]
+}

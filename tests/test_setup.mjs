@@ -137,7 +137,7 @@ test('shipped workflows install only when asked, replacing a different copy afte
   const home = mkdtempSync(join(tmpdir(), 'codiscuss-workflows-'));
   try {
     // What ships passes the same check as any import, so the library can read it.
-    const shipped_ids = ['decision-council', 'human-writing', 'story-serial', 'task-dispatch', 'tri-model-dev', 'trpg-classic'];
+    const shipped_ids = ['decision-council', 'human-writing', 'job-hunter', 'story-serial', 'task-dispatch', 'tri-model-dev', 'trpg-classic'];
     for (const id of shipped_ids) {
       const shipped = fileURLToPath(new URL(`../bundled/workflows/${id}`, import.meta.url));
       assert.equal(preview_workflow({ folder: shipped }, validate_preset, () => true).id, id);
@@ -219,7 +219,7 @@ test('setup configures native CLI, preserves existing profile and uses configure
     assert(!existsSync(join(directory, '.agents/skills/forum-browsing')));
     const asked = execute(['setup', ...options, '--workflows']);
     assert.deepEqual(JSON.parse(asked.stdout).workflows.map(item => [item.name, item.status]),
-      ['decision-council', 'human-writing', 'story-serial', 'task-dispatch', 'tri-model-dev', 'trpg-classic'].map(id => [id, 'installed']));
+      ['decision-council', 'human-writing', 'job-hunter', 'story-serial', 'task-dispatch', 'tri-model-dev', 'trpg-classic'].map(id => [id, 'installed']));
     assert(!existsSync(join(directory, '.agents/skills/forum-browsing')));
     const schema = execute(['schema', 'message', 'post']);
     assert.equal(schema.status, 0, schema.stderr);

@@ -1,0 +1,259 @@
+{
+  "nodes": [
+    {
+      "id": "start",
+      "type": "start",
+      "x": 0,
+      "y": 0
+    },
+    {
+      "id": "intake",
+      "type": "host",
+      "label": "建档与红线校准",
+      "x": 0,
+      "y": 0
+    },
+    {
+      "id": "sub_resume",
+      "type": "sub",
+      "sub": "resume-forge",
+      "x": 0,
+      "y": 0
+    },
+    {
+      "id": "scout",
+      "type": "card",
+      "card": "scout",
+      "x": 0,
+      "y": 0
+    },
+    {
+      "id": "recon_gate",
+      "type": "branch",
+      "label": "是否命中风控",
+      "branches": [
+        {
+          "id": "locked",
+          "label": "锁定停机"
+        },
+        {
+          "id": "ok",
+          "label": "拿到岗位"
+        }
+      ],
+      "x": 0,
+      "y": 0
+    },
+    {
+      "id": "user_unlock",
+      "type": "user",
+      "label": "人工确认后解锁",
+      "x": 0,
+      "y": 0
+    },
+    {
+      "id": "user_pick",
+      "type": "user",
+      "label": "选定目标岗位",
+      "x": 0,
+      "y": 0
+    },
+    {
+      "id": "coach",
+      "type": "card",
+      "card": "coach",
+      "x": 0,
+      "y": 0
+    },
+    {
+      "id": "accept",
+      "type": "host",
+      "label": "校验码与事实复核",
+      "x": 0,
+      "y": 0
+    },
+    {
+      "id": "check_gate",
+      "type": "branch",
+      "label": "硬校验结论",
+      "branches": [
+        {
+          "id": "fail",
+          "label": "未过检"
+        },
+        {
+          "id": "pass",
+          "label": "通过"
+        }
+      ],
+      "x": 0,
+      "y": 0
+    },
+    {
+      "id": "user_send",
+      "type": "user",
+      "label": "用户确认发送",
+      "x": 0,
+      "y": 0
+    },
+    {
+      "id": "followup_host",
+      "type": "host",
+      "label": "跟进与台账复盘",
+      "x": 0,
+      "y": 0
+    },
+    {
+      "id": "sub_interview",
+      "type": "sub",
+      "sub": "interview-camp",
+      "x": 0,
+      "y": 0
+    },
+    {
+      "id": "evolve_propose",
+      "type": "host",
+      "label": "自学习提议",
+      "x": 0,
+      "y": 0
+    },
+    {
+      "id": "evolve_confirm",
+      "type": "user",
+      "label": "确认更新画像策略",
+      "x": 0,
+      "y": 0
+    }
+  ],
+  "edges": [
+    {
+      "source": "start",
+      "target": "intake"
+    },
+    {
+      "source": "intake",
+      "target": "sub_resume",
+      "label": "按需盲审精修"
+    },
+    {
+      "source": "intake",
+      "target": "scout"
+    },
+    {
+      "source": "scout",
+      "target": "recon_gate"
+    },
+    {
+      "source": "recon_gate",
+      "branch": "locked",
+      "target": "user_unlock"
+    },
+    {
+      "source": "user_unlock",
+      "target": "scout",
+      "label": "恢复低频侦察"
+    },
+    {
+      "source": "recon_gate",
+      "branch": "ok",
+      "target": "user_pick"
+    },
+    {
+      "source": "user_pick",
+      "target": "coach"
+    },
+    {
+      "source": "coach",
+      "target": "accept"
+    },
+    {
+      "source": "accept",
+      "target": "check_gate"
+    },
+    {
+      "source": "check_gate",
+      "branch": "fail",
+      "target": "coach",
+      "label": "退回重写"
+    },
+    {
+      "source": "check_gate",
+      "branch": "pass",
+      "target": "user_send"
+    },
+    {
+      "source": "user_send",
+      "target": "coach",
+      "label": "微调重拟并重检"
+    },
+    {
+      "source": "user_send",
+      "target": "followup_host"
+    },
+    {
+      "source": "followup_host",
+      "target": "sub_interview",
+      "label": "进入面试阶段"
+    },
+    {
+      "source": "followup_host",
+      "target": "evolve_propose",
+      "label": "侦察/反馈/纠偏"
+    },
+    {
+      "source": "sub_interview",
+      "target": "evolve_propose",
+      "label": "面试复盘回写"
+    },
+    {
+      "source": "evolve_propose",
+      "target": "evolve_confirm",
+      "label": "propose 提议单"
+    },
+    {
+      "source": "evolve_confirm",
+      "target": "intake",
+      "label": "apply 更新画像"
+    }
+  ],
+  "stages": [
+    {
+      "id": "intake",
+      "label": "建档校准",
+      "nodes": [
+        "intake",
+        "sub_resume"
+      ]
+    },
+    {
+      "id": "recon",
+      "label": "只读侦察",
+      "nodes": [
+        "scout",
+        "recon_gate",
+        "user_unlock",
+        "user_pick"
+      ]
+    },
+    {
+      "id": "outreach",
+      "label": "破冰回复",
+      "nodes": [
+        "coach",
+        "accept",
+        "check_gate",
+        "user_send"
+      ]
+    },
+    {
+      "id": "followup",
+      "label": "跟进复盘",
+      "nodes": [
+        "followup_host",
+        "sub_interview",
+        "evolve_propose",
+        "evolve_confirm"
+      ]
+    }
+  ]
+}

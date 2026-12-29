@@ -1,0 +1,112 @@
+{
+  "nodes": [
+    {
+      "id": "start",
+      "type": "start",
+      "x": 0,
+      "y": 0
+    },
+    {
+      "id": "collect",
+      "type": "host",
+      "label": "收集JD与档案",
+      "x": 0,
+      "y": 0
+    },
+    {
+      "id": "hr_critic",
+      "type": "card",
+      "card": "hr_critic",
+      "x": 0,
+      "y": 0
+    },
+    {
+      "id": "tech_reviewer",
+      "type": "card",
+      "card": "tech_reviewer",
+      "x": 0,
+      "y": 0
+    },
+    {
+      "id": "resume_writer",
+      "type": "card",
+      "card": "resume_writer",
+      "x": 0,
+      "y": 0
+    },
+    {
+      "id": "accept",
+      "type": "host",
+      "label": "事实与版面验收",
+      "x": 0,
+      "y": 0
+    },
+    {
+      "id": "gate",
+      "type": "branch",
+      "label": "是否过审",
+      "branches": [
+        {
+          "id": "fail",
+          "label": "有硬伤"
+        },
+        {
+          "id": "pass",
+          "label": "定稿"
+        }
+      ],
+      "x": 0,
+      "y": 0
+    },
+    {
+      "id": "deliver",
+      "type": "user",
+      "label": "确认一页纸简历",
+      "x": 0,
+      "y": 0
+    }
+  ],
+  "edges": [
+    {
+      "source": "start",
+      "target": "collect"
+    },
+    {
+      "source": "collect",
+      "target": "hr_critic",
+      "label": "并行盲审"
+    },
+    {
+      "source": "collect",
+      "target": "tech_reviewer",
+      "label": "口径核查"
+    },
+    {
+      "source": "hr_critic",
+      "target": "resume_writer"
+    },
+    {
+      "source": "tech_reviewer",
+      "target": "resume_writer"
+    },
+    {
+      "source": "resume_writer",
+      "target": "accept"
+    },
+    {
+      "source": "accept",
+      "target": "gate"
+    },
+    {
+      "source": "gate",
+      "branch": "fail",
+      "target": "resume_writer",
+      "label": "返修"
+    },
+    {
+      "source": "gate",
+      "branch": "pass",
+      "target": "deliver"
+    }
+  ]
+}

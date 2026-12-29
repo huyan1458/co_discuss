@@ -79,6 +79,7 @@
   "workflows": [
     { "id": "decision-council", "source": "bundled/workflows/decision-council" },
     { "id": "human-writing", "source": "bundled/workflows/human-writing" },
+    { "id": "job-hunter", "source": "bundled/workflows/job-hunter" },
     { "id": "story-serial", "source": "bundled/workflows/story-serial" },
     { "id": "task-dispatch", "source": "bundled/workflows/task-dispatch" },
     { "id": "tri-model-dev", "source": "bundled/workflows/tri-model-dev" },
