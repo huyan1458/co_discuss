@@ -20,6 +20,12 @@ export const side_chat_state = reactive({
 
 const sessions = new Map();
 const detail_inflight = new Map();
+let draft_seq = 0;
+
+/** Whether a tab id represents a local unsent draft that has not been persisted or forked yet. */
+export function is_draft_side_chat_id(id) {
+  return typeof id === "string" && id.startsWith("draft:");
+}
 
 export function side_room_key(view) {
   return JSON.stringify([cache_scope(view), view?.room?.id]);
@@ -36,6 +42,7 @@ export function side_chat_session(key) {
       drafts: new Map(),
       sending: new Map(),
       loaded: false,
+      float_dismissed: false,
     }));
   }
   return sessions.get(key);
@@ -45,6 +52,7 @@ export function side_chat_session(key) {
 export function _reset_side_chat_sessions_for_test() {
   sessions.clear();
   detail_inflight.clear();
+  draft_seq = 0;
   side_chat_state.room_key = "";
   side_chat_state.active_id = null;
   side_chat_state.open_ids = [];
@@ -159,7 +167,7 @@ export function resolve_latest_member_answer(room, messages = []) {
 /** Build the compact one-line mode/base status label shown at the top of a side chat pane. */
 export function side_chat_status_label(chat, t) {
   if (!chat) return "";
-  const mode_label = chat.mode === "native" ? t("原生分叉") : t("文本交接");
+  const mode_label = chat.is_draft ? t("待发送") : (chat.mode === "native" ? t("原生分叉") : t("文本交接"));
   if (chat.fork_after_message_id) {
     return t("基于 #{id} · {mode}", { id: chat.fork_after_message_id, mode: mode_label });
   }
@@ -172,6 +180,9 @@ export function side_chat_tab_title(chat, t) {
   if (title) return title.length > 20 ? `${title.slice(0, 19)}…` : title;
   const first_q = (chat?.messages?.[0]?.text || "").trim();
   if (first_q) return first_q.length > 16 ? `${first_q.slice(0, 15)}…` : first_q;
+  if (chat?.is_draft) {
+    return chat.fork_after_message_id ? t("侧聊草稿 #{id}", { id: chat.fork_after_message_id }) : t("新侧聊");
+  }
   return chat?.id ? t("侧聊 #{id}", { id: chat.id }) : t("新侧聊");
 }
 
@@ -190,6 +201,50 @@ function ensure_open_tab(session, id, activate = true) {
   if (id == null) return;
   if (!session.open_ids.includes(id)) session.open_ids.push(id);
   if (activate) session.active_id = id;
+  session.float_dismissed = false;
+}
+
+/**
+ * Decide what the floating side chat capsule should show, or `null` when it must stay hidden.
+ */
+export function side_chat_float_target(session, { is_share = false, pane_visible = false } = {}) {
+  if (!session || is_share || pane_visible || session.float_dismissed) return null;
+  const open_ids = Array.isArray(session.open_ids) ? session.open_ids : [];
+  const chats = Array.isArray(session.chats) ? session.chats : [];
+  let target_id = null;
+  if (session.active_id != null && open_ids.includes(session.active_id)) {
+    target_id = session.active_id;
+  } else if (open_ids.length) {
+    target_id = open_ids[open_ids.length - 1];
+  } else if (chats.length && chats[0]?.id != null) {
+    target_id = chats[0].id;
+  }
+  if (target_id == null) return null;
+  const chat = session.details?.get(target_id) || chats.find((item) => item.id === target_id) || { id: target_id };
+  const count = open_ids.length || chats.length;
+  return { id: target_id, chat, count };
+}
+
+/**
+ * Dismiss the floating capsule: clear open tabs (dropping unsent drafts with 0 network requests)
+ * while keeping persisted history side chats intact on the server.
+ */
+export function dismiss_side_chat_float({ key = side_chat_state.room_key } = {}) {
+  const session = side_chat_session(key);
+  const previous_open = [...session.open_ids];
+  session.open_ids.splice(0, session.open_ids.length);
+  session.active_id = null;
+  session.float_dismissed = true;
+  for (const id of previous_open) {
+    const detail = session.details.get(id);
+    if (detail?.is_draft || is_draft_side_chat_id(id)) {
+      session.details.delete(id);
+      session.drafts.delete(id);
+      session.sending.delete(id);
+    }
+  }
+  sync_side_chat_state(key);
+  return { dismissed: true };
 }
 
 function request_api(bridge, path, payload) {
@@ -227,9 +282,10 @@ export async function load_side_chats(bridge, room_id, { key = side_chat_state.r
 /** Fetch full messages and context metadata for a single side chat, deduplicating concurrent reads by id. */
 export async function load_side_chat_detail(bridge, room_id, side_chat_id, { key = side_chat_state.room_key } = {}) {
   if (!room_id || side_chat_id == null) return null;
+  const session = side_chat_session(key);
+  if (is_draft_side_chat_id(side_chat_id)) return session.details.get(side_chat_id) || null;
   const inflight_key = `${key}\0${room_id}\0${side_chat_id}`;
   if (detail_inflight.has(inflight_key)) return detail_inflight.get(inflight_key);
-  const session = side_chat_session(key);
   let pending;
   try {
     pending = typeof bridge?.read_side_chat === "function"
@@ -252,6 +308,33 @@ export async function load_side_chat_detail(bridge, room_id, side_chat_id, { key
     });
   detail_inflight.set(inflight_key, promise);
   return promise;
+}
+
+/**
+ * Open a local-only draft side chat tab without creating a DB record or triggering a fork.
+ * The real side chat is created lazily when the user sends the first message.
+ */
+export function open_side_chat_draft(payload, { key = side_chat_state.room_key, activate = true } = {}) {
+  const session = side_chat_session(key);
+  const id = `draft:${++draft_seq}`;
+  const draft_chat = {
+    id,
+    is_draft: true,
+    room_id: payload.room_id || "",
+    parent_member_id: payload.parent_member_id,
+    parent_member_label: payload.parent_member_label || "",
+    fork_after_message_id: payload.fork_after_message_id ?? null,
+    mode: payload.mode || "portable",
+    fallback_reason: payload.fallback_reason || "",
+    title: payload.title || "",
+    status: "active",
+    message_count: 0,
+    messages: [],
+  };
+  session.details.set(id, draft_chat);
+  ensure_open_tab(session, id, activate);
+  sync_side_chat_state(key);
+  return draft_chat;
 }
 
 /** Create a new independent side chat, open its tab, and store its initial detail in cache. */
@@ -308,17 +391,52 @@ export function select_side_chat_tab(side_chat_id, { key = side_chat_state.room_
 
 /**
  * Send a question into a side chat with optimistic UI and idempotent submission_id.
+ * If the target is a local draft, creates the real side chat first and swaps the tab ID in place.
  */
 export async function send_side_chat_message(bridge, room_id, side_chat_id, text, { submission_id = "", key = side_chat_state.room_key } = {}) {
   const cleaned = String(text || "").trim();
   if (!cleaned) return null;
   const session = side_chat_session(key);
+  let target_id = side_chat_id;
+  const maybe_draft = session.details.get(side_chat_id);
+  if (maybe_draft?.is_draft || is_draft_side_chat_id(side_chat_id)) {
+    const draft_meta = maybe_draft || {};
+    session.sending.set(side_chat_id, true);
+    try {
+      const created = await create_side_chat(bridge, room_id, {
+        parent_member_id: draft_meta.parent_member_id,
+        mode: draft_meta.mode || "portable",
+        ...(draft_meta.fork_after_message_id != null ? { fork_after_message_id: draft_meta.fork_after_message_id } : {}),
+        ...(draft_meta.title ? { title: draft_meta.title } : {}),
+        ...(draft_meta.fallback_reason ? { fallback_reason: draft_meta.fallback_reason } : {}),
+      }, { key, activate: false });
+      target_id = created.id;
+      const open_idx = session.open_ids.indexOf(side_chat_id);
+      if (open_idx >= 0) {
+        const dup_idx = session.open_ids.indexOf(target_id);
+        if (dup_idx >= 0 && dup_idx !== open_idx) session.open_ids.splice(dup_idx, 1);
+        const replaced_idx = session.open_ids.indexOf(side_chat_id);
+        if (replaced_idx >= 0) session.open_ids.splice(replaced_idx, 1, target_id);
+      }
+      if (session.active_id === side_chat_id) session.active_id = target_id;
+      if (session.drafts.has(side_chat_id)) {
+        session.drafts.set(target_id, session.drafts.get(side_chat_id));
+        session.drafts.delete(side_chat_id);
+      }
+      session.details.delete(side_chat_id);
+      session.sending.delete(side_chat_id);
+      sync_side_chat_state(key);
+    } catch (error) {
+      session.sending.set(side_chat_id, false);
+      throw error;
+    }
+  }
   const sub_id = submission_id || `side-${typeof crypto !== "undefined" && crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`}`;
-  const existing_detail = session.details.get(side_chat_id) || { id: side_chat_id, messages: [] };
+  const existing_detail = session.details.get(target_id) || { id: target_id, messages: [] };
   const messages = Array.isArray(existing_detail.messages) ? [...existing_detail.messages] : [];
   const optimistic = {
     id: `temp-${sub_id}`,
-    side_chat_id,
+    side_chat_id: target_id,
     role: "user",
     text: cleaned,
     reply: "",
@@ -330,38 +448,38 @@ export async function send_side_chat_message(bridge, room_id, side_chat_id, text
     optimistic: true,
   };
   const next_detail = { ...existing_detail, messages: [...messages, optimistic] };
-  session.details.set(side_chat_id, next_detail);
-  session.sending.set(side_chat_id, true);
+  session.details.set(target_id, next_detail);
+  session.sending.set(target_id, true);
   sync_side_chat_state(key);
 
   try {
     const saved = typeof bridge?.send_side_chat_message === "function"
-      ? await bridge.send_side_chat_message(room_id, side_chat_id, cleaned, sub_id)
-      : await request_api(bridge, `/api/rooms/${encodeURIComponent(room_id)}/side-chats/${side_chat_id}/messages`, {
+      ? await bridge.send_side_chat_message(room_id, target_id, cleaned, sub_id)
+      : await request_api(bridge, `/api/rooms/${encodeURIComponent(room_id)}/side-chats/${target_id}/messages`, {
         text: cleaned,
         submission_id: sub_id,
       });
-    const current_detail = session.details.get(side_chat_id) || { id: side_chat_id, messages: [] };
+    const current_detail = session.details.get(target_id) || { id: target_id, messages: [] };
     const replaced = current_detail.messages.map((item) => item.submission_id === sub_id ? saved : item);
-    session.details.set(side_chat_id, {
+    session.details.set(target_id, {
       ...current_detail,
       messages: replaced,
       message_count: Math.max(current_detail.message_count || 0, replaced.filter((m) => !m.optimistic).length),
     });
-    const summary = session.chats.find((item) => item.id === side_chat_id);
-    if (summary) upsert_chat_summary(session, { ...summary, message_count: session.details.get(side_chat_id).message_count, updated_at: saved?.updated_at || summary.updated_at });
+    const summary = session.chats.find((item) => item.id === target_id);
+    if (summary) upsert_chat_summary(session, { ...summary, message_count: session.details.get(target_id).message_count, updated_at: saved?.updated_at || summary.updated_at });
     sync_side_chat_state(key);
     return saved;
   } catch (error) {
-    const current_detail = session.details.get(side_chat_id);
+    const current_detail = session.details.get(target_id);
     if (current_detail) {
       const rolled = current_detail.messages.filter((item) => item.submission_id !== sub_id);
-      session.details.set(side_chat_id, { ...current_detail, messages: rolled });
+      session.details.set(target_id, { ...current_detail, messages: rolled });
     }
     sync_side_chat_state(key);
     throw error;
   } finally {
-    session.sending.set(side_chat_id, false);
+    session.sending.set(target_id, false);
   }
 }
 
@@ -386,11 +504,13 @@ export async function stop_side_chat_message(bridge, room_id, side_chat_id, mess
 }
 
 /**
- * Close one side chat tab immediately. If the side chat has zero messages, silently delete it on the backend
- * with `?only_if_unused=1`. A 409 (already used) is ignored so no real conversation is ever lost.
+ * Close one side chat tab immediately. Draft tabs are dropped purely in memory (0 network requests).
+ * Persisted empty side chats are deleted on the backend with `?only_if_unused=1`.
  */
 export async function close_side_chat(bridge, room_id, side_chat_id, { key = side_chat_state.room_key, delete_unused = true } = {}) {
   const session = side_chat_session(key);
+  const detail = session.details.get(side_chat_id);
+  const is_draft = Boolean(detail?.is_draft) || is_draft_side_chat_id(side_chat_id);
   const idx = session.open_ids.indexOf(side_chat_id);
   if (idx >= 0) {
     session.open_ids.splice(idx, 1);
@@ -399,7 +519,13 @@ export async function close_side_chat(bridge, room_id, side_chat_id, { key = sid
       session.active_id = next;
     }
   }
-  const detail = session.details.get(side_chat_id);
+  if (is_draft) {
+    session.details.delete(side_chat_id);
+    session.drafts.delete(side_chat_id);
+    session.sending.delete(side_chat_id);
+    sync_side_chat_state(key);
+    return { closed: true, deleted: true, draft: true };
+  }
   const summary = session.chats.find((item) => item.id === side_chat_id);
   const message_count = detail?.messages ? detail.messages.length : (summary?.message_count ?? 0);
   sync_side_chat_state(key);

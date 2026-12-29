@@ -404,6 +404,37 @@ class SideChatTests(unittest.TestCase):
                 403,
             )
 
+    def test_post_delete_route_for_relay(self):
+        _, empty_chat = self.request(
+            f"{self.path}/side-chats",
+            {"parent_member_id": self.member_id},
+            self.owner,
+        )
+        status, deleted = self.request(
+            f"{self.path}/side-chats/{empty_chat['id']}/delete",
+            {"only_if_unused": True},
+            self.owner,
+        )
+        self.assertEqual(status, 200, deleted)
+        self.assertTrue(deleted["deleted"])
+
+        _, used_chat = self.request(
+            f"{self.path}/side-chats",
+            {"parent_member_id": self.member_id},
+            self.owner,
+        )
+        self.request(
+            f"{self.path}/side-chats/{used_chat['id']}/messages",
+            {"text": "已使用", "submission_id": uuid.uuid4().hex},
+            self.owner,
+        )
+        status, err = self.request(
+            f"{self.path}/side-chats/{used_chat['id']}/delete",
+            {"only_if_unused": True},
+            self.owner,
+        )
+        self.assertEqual(status, 409, err)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -5,14 +5,17 @@ import {
   can_create_side_chat,
   close_side_chat,
   create_side_chat,
+  dismiss_side_chat_float,
   load_side_chat_detail,
   load_side_chats,
+  open_side_chat_draft,
   parse_side_chat_command,
   quote_to_main_composer,
   resolve_latest_member_answer,
   resolve_side_chat_parent,
   select_side_chat_tab,
   send_side_chat_message,
+  side_chat_float_target,
   side_chat_session,
   side_chat_status_label,
 } from "../frontend/side-chat.js";
@@ -233,4 +236,92 @@ test("resolve_latest_member_answer anchors /btw and /side to latest member reply
   const latest = resolve_latest_member_answer(room, messages);
   assert.equal(latest.member.id, 2);
   assert.equal(latest.message_id, 12);
+});
+
+test("lazy draft side chat skips create/delete until first message send", async () => {
+  const key = '["scope","room-draft"]';
+  const calls = [];
+  const bridge = {
+    async create_side_chat(_room_id, body) {
+      calls.push({ op: "create", body });
+      return {
+        id: 77,
+        room_id: "room-draft",
+        parent_member_id: body.parent_member_id,
+        fork_after_message_id: body.fork_after_message_id ?? null,
+        mode: body.mode,
+        status: "active",
+        message_count: 0,
+        messages: [],
+      };
+    },
+    async delete_side_chat(_room_id, side_chat_id, options) {
+      calls.push({ op: "delete", side_chat_id, options });
+      return { deleted: true, id: side_chat_id };
+    },
+    async send_side_chat_message(_room_id, side_chat_id, text, submission_id) {
+      calls.push({ op: "send", side_chat_id, text, submission_id });
+      return {
+        id: 501,
+        side_chat_id,
+        role: "user",
+        text,
+        reply: "",
+        status: "pending",
+        submission_id,
+      };
+    },
+  };
+
+  // 1. Opening a draft and closing it makes zero network requests.
+  const d1 = open_side_chat_draft({ room_id: "room-draft", parent_member_id: 2, fork_after_message_id: 12 }, { key });
+  const closed = await close_side_chat(bridge, "room-draft", d1.id, { key });
+  assert.deepEqual(closed, { closed: true, deleted: true, draft: true });
+  assert.equal(calls.length, 0);
+
+  // 2. Sending the first message on a draft calls create -> send and swaps the tab ID in place.
+  const d2 = open_side_chat_draft({ room_id: "room-draft", parent_member_id: 2, fork_after_message_id: 12 }, { key });
+  const session = side_chat_session(key);
+  assert.deepEqual(session.open_ids, [d2.id]);
+  assert.equal(session.active_id, d2.id);
+
+  const saved = await send_side_chat_message(bridge, "room-draft", d2.id, "第一条追问", { key, submission_id: "draft-sub-1" });
+  assert.equal(saved.side_chat_id, 77);
+  assert.deepEqual(calls.map((item) => item.op), ["create", "send"]);
+  assert.equal(calls[0].body.parent_member_id, 2);
+  assert.equal(calls[0].body.fork_after_message_id, 12);
+  assert.deepEqual(session.open_ids, [77]);
+  assert.equal(session.active_id, 77);
+  assert.equal(session.details.has(d2.id), false);
+  assert.equal(session.details.get(77).messages[0].id, 501);
+});
+
+test("side chat float capsule visibility, dismiss, and reopen", () => {
+  const key = '["scope","room-float"]';
+  const session = side_chat_session(key);
+  // Hidden when empty.
+  assert.equal(side_chat_float_target(session, { is_share: false, pane_visible: false }), null);
+
+  // Shows when a draft exists and pane is hidden.
+  const draft = open_side_chat_draft({ room_id: "room-float", parent_member_id: 1, fork_after_message_id: 99 }, { key });
+  const t1 = side_chat_float_target(session, { is_share: false, pane_visible: false });
+  assert.equal(t1.id, draft.id);
+  assert.equal(t1.count, 1);
+
+  // Hidden when share page or side chat pane is visible.
+  assert.equal(side_chat_float_target(session, { is_share: true, pane_visible: false }), null);
+  assert.equal(side_chat_float_target(session, { is_share: false, pane_visible: true }), null);
+
+  // Dismiss drops draft and keeps persisted history intact.
+  session.chats.push({ id: 55, mode: "native", fork_after_message_id: 99, message_count: 1 });
+  dismiss_side_chat_float({ key });
+  assert.equal(side_chat_float_target(session, { is_share: false, pane_visible: false }), null);
+  assert.equal(session.details.has(draft.id), false);
+  assert.equal(session.chats.length, 1);
+
+  // Reopening a history tab clears dismissed flag and restores the capsule when hidden again.
+  select_side_chat_tab(55, { key });
+  const t2 = side_chat_float_target(session, { is_share: false, pane_visible: false });
+  assert.equal(t2.id, 55);
+  assert.equal(t2.count, 1);
 });

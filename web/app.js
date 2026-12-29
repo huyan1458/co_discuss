@@ -12015,24 +12015,11 @@ function read_side_chat(room_id, side_chat_id) {
   return request_json(`/api/rooms/${room_id}/side-chats/${side_chat_id}`);
 }
 
-/** Delete a side chat (supports only_if_unused=true for silently cleaning empty tabs). */
-async function delete_side_chat(room_id, side_chat_id, { only_if_unused = false } = {}) {
-  const query = only_if_unused ? "?only_if_unused=1" : "";
-  const path = `/api/rooms/${room_id}/side-chats/${side_chat_id}${query}`;
-  const token = localStorage.getItem(`discuss-access:${room_id}`);
-  const response = await fetch(path, {
-    method: "DELETE",
-    cache: "no-store",
-    headers: token ? { "X-Discussion-Token": token } : {},
+/** Delete a side chat through request_json POST so encrypted relay and local site behave identically. */
+function delete_side_chat(room_id, side_chat_id, { only_if_unused = false } = {}) {
+  return request_json(`/api/rooms/${room_id}/side-chats/${side_chat_id}/delete`, {
+    only_if_unused: Boolean(only_if_unused),
   });
-  const result = await response.json().catch(() => ({}));
-  if (!response.ok) {
-    throw Object.assign(new Error(server_text(result.error_text, result.error) || t("请求失败，请重试")), {
-      status: response.status,
-      code: result.code,
-    });
-  }
-  return result;
 }
 
 /** Queue a follow-up question in a side chat with an idempotent submission_id. */

@@ -947,6 +947,10 @@ button.channel-topic-bounds:hover { color: var(--ui-text-toned); text-decoration
 .channel-message-actions { position: absolute; inset: 12px 12px 12px auto; z-index: 2; width: 66px; pointer-events: none; }
 .channel-message-toolbar { position: sticky; top: 8px; display: flex; gap: 2px; padding: 3px; width: fit-content; border: 1px solid #ffffff18; border-radius: 7px; background: #24262c; box-shadow: 0 2px 6px #0004; pointer-events: auto; }
 .channel-message-actions button { color: #a7b0c0; width: 28px; height: 28px; padding: 5px; justify-content: center; border-radius: 4px; }
+.channel-message-toolbar > button.channel-toolbar-key { display: inline-flex; align-items: center; justify-content: center; border: 0; background: transparent; cursor: pointer; }
+.channel-message-toolbar > button.channel-toolbar-key > [class*="icon"] { width: 16px; height: 16px; flex-shrink: 0; }
+.channel-message-toolbar > button.channel-toolbar-key:disabled { opacity: .5; cursor: default; }
+.channel-message-toolbar > button.channel-toolbar-key:focus-visible { outline: 2px solid var(--ui-primary); outline-offset: 1px; }
 .channel-message-actions button:hover { color: #f2f3f5; background: var(--channel-ghost-hover); }
 /* A key's tooltip can lie over the next key; it lets the pointer through so the card keeps its hover. */
 [data-reka-popper-content-wrapper]:has(> .channel-key-tip), .channel-key-tip { pointer-events: none; }
@@ -2742,6 +2746,7 @@ html[data-reader-scrolling] .card-pet-eyes,
 html[data-reader-scrolling] .card-pet-eye,
 html[data-reader-scrolling] .card-pet-zzz,
 html[data-reader-scrolling] .pet-own-eye-shape,
+html[data-reader-scrolling] .preview-loading-page > span::after,
 html[data-reader-scrolling] .channel-sidebar .animate-pulse,
 html[data-reader-scrolling] .channel-inspector .animate-pulse {
   animation-play-state: paused !important;

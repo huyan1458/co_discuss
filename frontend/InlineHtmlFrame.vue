@@ -155,7 +155,7 @@ onBeforeUnmount(() => {
     <template v-else>
       <iframe v-if="visible" ref="frame" :class="{ 'is-waiting': !shown }" :sandbox="INLINE_VISUAL_SANDBOX" referrerpolicy="no-referrer"
         :srcdoc="srcdoc" :title="visual.name" @load="frame_loaded"></iframe>
-      <PreviewLoading v-if="!shown" class="channel-inline-html-loading" :label="t('正在加载交互式可视化…')" />
+      <PreviewLoading v-if="visible && !shown" class="channel-inline-html-loading" :label="t('正在加载交互式可视化…')" />
     </template>
   </div>
 </template>

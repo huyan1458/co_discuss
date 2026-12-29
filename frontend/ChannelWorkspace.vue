@@ -39,6 +39,7 @@ import ConfirmDialog from "./ConfirmDialog.vue";
 import { use_workflow_library } from "./workflow-library.js";
 import PrivateChat from "./PrivateChat.vue";
 import SideChat from "./SideChat.vue";
+import SideChatFloat from "./SideChatFloat.vue";
 import { select_side_chat_tab, side_room_key } from "./side-chat.js";
 import SchedulerLog from "./SchedulerLog.vue";
 import FilePreview from "./FilePreview.vue";
@@ -1367,6 +1368,7 @@ function resize_nav_by_key(event) {
       <template #body><MossWindowList drawer @open-room="moss_windows_open = false; choose_room($event)" @notify-settings="moss_windows_open = false; open_settings('notify')" /></template>
     </USlideover>
     <FilePreview :split-host="preview_host" @show-files="open_split('files')" />
+    <SideChatFloat v-if="room && !share && !middle_page" :pane-visible="Boolean(pane_of('side_chat'))" />
     <JoinInvitedDialog />
     <WorkspaceDialogs v-model="modal" v-model:settings-section="settings_section" v-model:reading-width="reading_width" v-model:effects="effects" v-model:fold-level="fold_level" v-model:fold-keep="fold_keep" v-model:card-text="card_text" v-model:room-archive="room_archive" :room-archive-options="ROOM_ARCHIVE_OPTIONS" :fold-options="FOLD_OPTIONS" :fold-keep-options="FOLD_KEEP_OPTIONS" :card-text-options="CARD_TEXT_OPTIONS" :reading-options="width_options" :effect-options="EFFECT_OPTIONS" :target-room="managed_room" :target-folder="target_folder" />
     <TrialTourOverlay />

@@ -9,11 +9,11 @@ import { t } from "./i18n.js";
 import { ENTER_SENDS } from "./enter-sends.js";
 import { quote_in_room } from "./file-preview.js";
 import {
-  can_create_side_chat,
   close_side_chat,
-  create_side_chat,
+  is_draft_side_chat_id,
   load_side_chat_detail,
   load_side_chats,
+  open_side_chat_draft,
   quote_to_main_composer,
   resolve_side_chat_parent,
   select_side_chat_tab,
@@ -114,7 +114,7 @@ async function refresh_list() {
 }
 
 async function refresh_active() {
-  if (!room_id.value || session.value.active_id == null || document.hidden) return;
+  if (!room_id.value || session.value.active_id == null || is_draft_side_chat_id(session.value.active_id) || document.hidden) return;
   try {
     await load_side_chat_detail(bridge, room_id.value, session.value.active_id, { key: room_key.value });
   } catch {
@@ -133,7 +133,7 @@ function schedule_poll() {
   }
 }
 
-async function handle_new_chat() {
+function handle_new_chat() {
   if (creating.value || !room_id.value || !active_chat.value) return;
   const parent = parent_member.value;
   if (!parent) {
@@ -141,21 +141,14 @@ async function handle_new_chat() {
     return;
   }
   const fork_id = active_chat.value.fork_after_message_id ?? null;
-  creating.value = true;
-  try {
-    const created = await create_side_chat(bridge, room_id.value, {
-      parent_member_id: parent.id,
-      mode: "portable",
-      fork_after_message_id: fork_id,
-    }, { key: room_key.value, activate: true });
-    if (created?.id != null) {
-      nextTick(() => composer_el.value?.focus());
-    }
-  } catch (error) {
-    bridge.notify("error", error.message || t("创建侧聊失败"));
-  } finally {
-    creating.value = false;
-  }
+  open_side_chat_draft({
+    room_id: room_id.value,
+    parent_member_id: parent.id,
+    parent_member_label: bridge.display_name(parent.name),
+    mode: "portable",
+    fork_after_message_id: fork_id,
+  }, { key: room_key.value, activate: true });
+  nextTick(() => composer_el.value?.focus());
 }
 
 function handle_select_tab(id) {
@@ -242,7 +235,7 @@ watch(() => active_messages.value.length, () => {
 });
 
 watch(() => side_chat_state.active_id, (id) => {
-  if (id != null && room_id.value && !session.value.details.get(id)?.messages) {
+  if (id != null && !is_draft_side_chat_id(id) && room_id.value && !session.value.details.get(id)?.messages) {
     load_side_chat_detail(bridge, room_id.value, id, { key: room_key.value }).catch(() => {});
   }
 });

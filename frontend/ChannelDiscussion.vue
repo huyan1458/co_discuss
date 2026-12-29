@@ -96,7 +96,7 @@ import RoomEmpty from "./RoomEmpty.vue";
 import DemoTopicChips from "./DemoTopicChips.vue";
 import { is_trial_mode } from "./trial-mode.js";
 import { open_private_chat } from "./private-chat.js";
-import { create_side_chat, open_side_chat, parse_side_chat_command, resolve_latest_member_answer, send_side_chat_message, side_room_key } from "./side-chat.js";
+import { create_side_chat, open_side_chat, open_side_chat_draft, parse_side_chat_command, resolve_latest_member_answer, send_side_chat_message, side_room_key } from "./side-chat.js";
 import { ENTER_SENDS } from "./enter-sends.js";
 import { speech_switches, take_speech_switches, use_read_aloud } from "./read-aloud.js";
 import { use_broadcast } from "./broadcast.js";
@@ -5368,10 +5368,19 @@ function message_actions(message) {
 /** An answer from an execution opens that execution in the private chat; the key takes the reply slot, and reply moves into the menu. */
 const has_private_chat = (message) => Boolean(view.value.access?.can_manage && answer_execution(message) && editing.value.id !== message.id);
 
+/** Live room members indexed by name so toolbar checks stay O(1). */
+const side_chat_members = computed(() => {
+  const map = new Map();
+  for (const item of room.value?.free?.members || []) {
+    if (item && item.status !== "removed" && item.name) map.set(item.name, item);
+  }
+  return map;
+});
+
 /** Find the live room member record matching one answer card's author. */
 function side_chat_member(message) {
   if (!message?.author || message.author === "用户") return null;
-  return (room.value?.free?.members || []).find((item) => item && item.status !== "removed" && item.name === message.author) || null;
+  return side_chat_members.value.get(message.author) || null;
 }
 
 /** A non-withdrawn member answer card can open a read-only side chat strictly anchored to that member and message. */
@@ -5379,21 +5388,19 @@ const has_side_chat = (message) => Boolean(
   view.value.access?.can_manage && !view.value.share && !message?.withdrawn && editing.value.id !== message.id && side_chat_member(message),
 );
 
-/** Create/open a side chat anchored strictly to this card's author and message id. */
-async function open_message_side_chat(message) {
+/** Open a local draft side chat anchored strictly to this card's author and message id (no DB write until first send). */
+function open_message_side_chat(message) {
   const member = side_chat_member(message);
   if (!member || !room.value?.id) return;
   const key = side_room_key(view.value);
-  try {
-    const created = await create_side_chat(bridge, room.value.id, {
-      parent_member_id: member.id,
-      mode: "portable",
-      fork_after_message_id: message.id,
-    }, { key, activate: true });
-    open_side_chat(act, { side_chat_id: created?.id ?? null, view: view.value, key });
-  } catch (error) {
-    bridge.notify("error", error.message || t("创建侧聊失败"));
-  }
+  const draft = open_side_chat_draft({
+    room_id: room.value.id,
+    parent_member_id: member.id,
+    parent_member_label: bridge.display_name(member.name),
+    mode: "portable",
+    fork_after_message_id: message.id,
+  }, { key, activate: true });
+  open_side_chat(act, { side_chat_id: draft.id, view: view.value, key });
 }
 
 /** Retract, edit and branch work only on visible free-room history no discussion reaches: a discussion's host reads messages itself.
@@ -6060,15 +6067,26 @@ async function send() {
     const key = side_room_key(view.value);
     const question = side_command.question;
     text.value = "";
+    if (!question) {
+      const draft = open_side_chat_draft({
+        room_id: room.value.id,
+        parent_member_id: latest.member.id,
+        parent_member_label: bridge.display_name(latest.member.name),
+        mode: "portable",
+        fork_after_message_id: latest.message_id,
+      }, { key, activate: true });
+      open_side_chat(act, { side_chat_id: draft.id, view: view.value, key });
+      return;
+    }
     try {
       const created = await create_side_chat(bridge, room.value.id, {
         parent_member_id: latest.member.id,
         mode: "portable",
         fork_after_message_id: latest.message_id,
-        title: question ? question.slice(0, 20) : "",
+        title: question.slice(0, 20),
       }, { key, activate: true });
       open_side_chat(act, { side_chat_id: created?.id ?? null, view: view.value, key });
-      if (question && created?.id != null) {
+      if (created?.id != null) {
         await send_side_chat_message(bridge, room.value.id, created.id, question, { key });
       }
     } catch (error) {
@@ -6530,7 +6548,7 @@ function copy_message(message) { act("copy", `${view.value.room_site}/r/${room.v
         <!-- Each card keeps its own render cache and reads only its card object; a room refresh re-renders only the cards whose inputs changed. -->
         <template v-for="card in [cached_card(message)]" :key="message.id">
         <MemoBlock :deps="card.deps">
-        <UChatMessage :id="String(message.id)" :data-message-id="message.id" :data-author="message.relay_room ? 'relay' : message_identity(message)?.style" tabindex="-1" @pointerenter="card.armed || arm_card(message.id, $event)" @pointermove="card.armed || arm_card(message.id, $event)" :role="!message.relay_room && message.author === '用户' ? 'user' : 'assistant'" :parts="[]" side="left" variant="naked" color="neutral" class="channel-message" :class="[card.line.edge, { 'channel-interjection': message.interjection_parent_id, 'channel-relay-message': message.relay_room, 'has-visual': Boolean(card.visuals?.length) }]" :ui="CHAT_MESSAGE_UI">
+        <UChatMessage :id="String(message.id)" :data-message-id="message.id" :data-author="message.relay_room ? 'relay' : message_identity(message)?.style" tabindex="-1" :role="!message.relay_room && message.author === '用户' ? 'user' : 'assistant'" :parts="[]" side="left" variant="naked" color="neutral" class="channel-message" :class="[card.line.edge, { 'channel-interjection': message.interjection_parent_id, 'channel-relay-message': message.relay_room, 'has-visual': Boolean(card.visuals?.length) }]" :ui="CHAT_MESSAGE_UI">
           <template #body>
             <div class="channel-message-byline">
               <UAvatar :src="message_identity(message)?.icon" :icon="message.relay_room && !message_identity(message)?.icon ? 'i-lucide-link' : message_identity(message)?.bot_icon || undefined" :text="message_identity(message)?.initials || '?'" :alt="card.speaker_name" size="md" class="channel-avatar" :class="message_identity(message)?.style" />
@@ -6660,14 +6678,13 @@ function copy_message(message) { act("copy", `${view.value.room_site}/r/${room.v
           </template>
           <template #header><div class="channel-message-actions"><div class="channel-message-stack"><div class="channel-message-toolbar">
             <!-- "…" heads the column on desktop (order: -1) and closes the row on touch/narrow screens; retract closes the desktop column (order: 1). -->
-            <component :is="card.armed ? UTooltip : BareSlot" disable-hoverable-content :ui="KEY_TIP_UI" v-if="message.text && !message.withdrawn" :text="t('复制正文')"><UButton icon="i-lucide-copy" size="xs" color="neutral" variant="ghost" :aria-label="t('复制正文')" @click="act('copy', message.text)" /></component>
-            <component :is="card.armed ? UTooltip : BareSlot" disable-hoverable-content :ui="KEY_TIP_UI" v-if="!is_share" :text="t('回复')"><UButton icon="i-lucide-corner-up-left" size="xs" color="neutral" variant="ghost" :aria-label="t('回复 #{value1}', { value1: message.id })" @click="reply_to(message)" /></component>
-            <component :is="card.armed ? UTooltip : BareSlot" disable-hoverable-content :ui="KEY_TIP_UI" v-if="card.can_branch && message.author !== '用户'" :text="t('从这里分支')"><UButton icon="i-lucide-git-branch" size="xs" color="neutral" variant="ghost" :aria-label="t('从这里分支')" @click="act('fork_room', message.id)" /></component>
-            <component :is="card.armed ? UTooltip : BareSlot" disable-hoverable-content :ui="KEY_TIP_UI" v-if="has_side_chat(message)" :text="t('侧聊：只与 {name} 从此回答起只读追问', { name: bridge.display_name(message.author) })"><UButton icon="i-lucide-message-square-dashed" size="xs" color="neutral" variant="ghost" :aria-label="t('侧聊')" @click="open_message_side_chat(message)" /></component>
-            <component :is="card.armed ? UTooltip : BareSlot" disable-hoverable-content :ui="KEY_TIP_UI" v-if="card.can_take_back && !card.editing" :text="t('从这里回退')"><UButton icon="i-lucide-history" size="xs" color="neutral" variant="ghost" :aria-label="t('从消息 #{value1} 回退', { value1: message.id })" aria-expanded="false" @click="start_edit(message)" /></component>
-            <component :is="card.armed ? UTooltip : BareSlot" disable-hoverable-content :ui="KEY_TIP_UI" v-if="card.can_retract && !card.editing" :text="t('撤回')"><UButton icon="i-lucide-undo-2" class="channel-retract-key" size="xs" color="neutral" variant="ghost" :aria-label="t('撤回 #{value1}', { value1: message.id })" @click="retract(message.id)" :loading="card.retracting" /></component>
-            <UDropdownMenu v-if="card.armed" :open="card.menu_open" :items="card.actions" :content="{ align: 'start', sideOffset: 5, onCloseAutoFocus: menu_close_focus }" :ui="{ content: 'channel-menu' }" @update:open="(open) => menu_open_id = open ? message.id : 0"><UButton icon="i-lucide-ellipsis" size="xs" color="neutral" variant="ghost" :aria-label="t('消息 #{value1} 的更多操作', { value1: message.id })" /></UDropdownMenu>
-            <UButton v-else icon="i-lucide-ellipsis" size="xs" color="neutral" variant="ghost" :aria-label="t('消息 #{value1} 的更多操作', { value1: message.id })" aria-haspopup="menu" @click="open_card_menu(message.id)" />
+            <button v-if="message.text && !message.withdrawn" type="button" class="channel-toolbar-key" :title="t('复制正文')" :aria-label="t('复制正文')" @click="act('copy', message.text)"><UIcon name="i-lucide-copy" aria-hidden="true" /></button>
+            <button v-if="!is_share" type="button" class="channel-toolbar-key" :title="t('回复')" :aria-label="t('回复 #{value1}', { value1: message.id })" @click="reply_to(message)"><UIcon name="i-lucide-corner-up-left" aria-hidden="true" /></button>
+            <button v-if="card.can_branch && message.author !== '用户'" type="button" class="channel-toolbar-key" :title="t('从这里分支')" :aria-label="t('从这里分支')" @click="act('fork_room', message.id)"><UIcon name="i-lucide-git-branch" aria-hidden="true" /></button>
+            <button v-if="card.can_take_back && !card.editing" type="button" class="channel-toolbar-key" :title="t('从这里回退')" :aria-label="t('从消息 #{value1} 回退', { value1: message.id })" aria-expanded="false" @click="start_edit(message)"><UIcon name="i-lucide-history" aria-hidden="true" /></button>
+            <button v-if="card.can_retract && !card.editing" type="button" class="channel-toolbar-key channel-retract-key" :disabled="card.retracting" :title="t('撤回')" :aria-label="t('撤回 #{value1}', { value1: message.id })" @click="retract(message.id)"><UIcon :name="card.retracting ? 'i-lucide-loader-circle' : 'i-lucide-undo-2'" :class="{ 'animate-spin': card.retracting }" aria-hidden="true" /></button>
+            <UDropdownMenu v-if="card.armed" :open="card.menu_open" :items="card.actions" :content="{ align: 'start', sideOffset: 5, onCloseAutoFocus: menu_close_focus }" :ui="{ content: 'channel-menu' }" @update:open="(open) => menu_open_id = open ? message.id : 0"><button type="button" class="channel-toolbar-key" :aria-label="t('消息 #{value1} 的更多操作', { value1: message.id })"><UIcon name="i-lucide-ellipsis" aria-hidden="true" /></button></UDropdownMenu>
+            <button v-else type="button" class="channel-toolbar-key" :aria-label="t('消息 #{value1} 的更多操作', { value1: message.id })" aria-haspopup="menu" @click="open_card_menu(message.id)"><UIcon name="i-lucide-ellipsis" aria-hidden="true" /></button>
           </div></div></div></template>
         </UChatMessage>
         </MemoBlock>

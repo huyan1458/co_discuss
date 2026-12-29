@@ -61,5 +61,10 @@
   "侧聊：只与 {name} 从此回答起只读追问": "Side chat: read-only follow-up with {name} from this reply",
   "在 {name} 下新建侧聊分支": "New side chat branch for {name}",
   "在任意专家的回答卡片上点「侧聊」，仅与该专家从此回答起进行只读多轮追问。": "Click Side chat on any member's reply card to start a read-only multi-turn follow-up with that member from that reply.",
-  "主输入框支持 /btw 或 /side 默认锚定最近一条成员回答。": "Using /btw or /side in the main composer anchors to the latest member reply."
+  "主输入框支持 /btw 或 /side 默认锚定最近一条成员回答。": "Using /btw or /side in the main composer anchors to the latest member reply.",
+  "待发送": "Draft",
+  "侧聊草稿 #{id}": "Side chat draft #{id}",
+  "侧聊悬浮入口": "Side chat floating pill",
+  "回到侧聊：{name}": "Return to side chat: {name}",
+  "收起侧聊悬浮胶囊": "Dismiss side chat pill"
 }

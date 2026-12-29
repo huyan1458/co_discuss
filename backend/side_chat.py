@@ -472,6 +472,10 @@ def handle_side_chat(connection, room_id, rest, params, method, token, payload=N
             only_if_unused = flag in ("1", "true", "yes")
             return delete_side_chat(connection, room_id, side_chat_id, token, only_if_unused=only_if_unused)
         raise LookupError(Text("地址不存在"))
+    if len(rest) == 2 and rest[0].isdigit() and rest[1] == "delete" and method == "POST":
+        raw_flag = (payload or {}).get("only_if_unused", False) if isinstance(payload, dict) else False
+        only_if_unused = raw_flag is True or str(raw_flag).strip().lower() in ("1", "true", "yes")
+        return delete_side_chat(connection, room_id, int(rest[0]), token, only_if_unused=only_if_unused)
     if len(rest) == 2 and rest[0].isdigit() and rest[1] == "messages" and method == "POST":
         return post_side_chat_message(connection, room_id, int(rest[0]), token, payload)
     if (
