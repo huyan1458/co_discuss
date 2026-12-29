@@ -834,7 +834,6 @@ export async function room_skills(home, raw, { read_skills = software_skills } =
     model_generation: Boolean(config.model_generation && model_configured(api_home)),
     video_generation: Boolean(config.video_generation),
     juice_design: Boolean(is_design_member(config, { name: input.name, ...profile }) && design_configured(api_home)),
-    screen_acceptance: true,
     prompt_design: true,
   };
   const platform_skills = build_skill_catalog({ capabilities })

@@ -5363,19 +5363,50 @@ function resend_failed(report) {
   prompt.value?.textareaRef?.focus();
 }
 
-/** Reuse the existing original-record actions in the message overflow menu; private chat and read-aloud live here on every screen size. */
+/** Reuse the existing original-record actions in the message overflow menu; on phones every card action lives here with short (<=4 char) labels. */
 function message_actions(message) {
+  const can_read = speech_ready.value && !view.value.share && message.kind !== "receipt" && editing.value.id !== message.id;
+  const read_item = can_read
+    ? [reader.state.message_id === message.id
+      ? { label: t('停止朗读'), icon: "i-lucide-square", onSelect: () => reader.stop() }
+      : { label: t('朗读'), icon: "i-lucide-volume-2", onSelect: () => reader.start(message.id) }]
+    : [];
+  const rollback_item = can_take_back(message) && editing.value.id !== message.id
+    ? [{ label: t('从此回退'), icon: "i-lucide-history", onSelect: () => { edit_from_menu = true; start_edit(message); } }]
+    : [];
+  const note_item = intervention_note(message) !== undefined
+    ? [{ label: t('补记原因'), icon: "i-lucide-pencil", onSelect: () => open_intervention(message) }]
+    : [];
+  const private_item = has_private_chat(message)
+    ? [{ label: t('私聊'), icon: "i-lucide-message-square", onSelect: () => open_private_chat(act, message.author, answer_execution(message)?.id) }]
+    : [];
+  const side_item = has_side_chat(message)
+    ? [{ label: t('侧聊'), icon: "i-lucide-message-square-dashed", onSelect: () => open_message_side_chat(message) }]
+    : [];
+  // A share page has no address for one message.
+  const link_item = view.value.share ? [] : [{ label: t('复制链接'), icon: "i-lucide-link", onSelect: () => copy_message(message) }];
+  if (narrow.value) {
+    return [[
+      ...(view.value.share ? [] : [{ label: t('回复'), icon: "i-lucide-corner-up-left", onSelect: () => reply_to(message) }]),
+      ...(message.text && !message.withdrawn ? [{ label: t('复制正文'), icon: "i-lucide-copy", onSelect: () => act('copy', message.text) }] : []),
+      ...link_item,
+      ...private_item,
+      ...side_item,
+      ...read_item,
+      ...(can_branch(message) && message.author !== '用户' ? [{ label: t('从此分支'), icon: "i-lucide-git-branch", onSelect: () => act('fork_room', message.id) }] : []),
+      ...rollback_item,
+      ...(can_retract(message) && editing.value.id !== message.id ? [{ label: t('撤回'), icon: retracting_id.value === message.id ? "i-lucide-loader-circle" : "i-lucide-undo-2", disabled: retracting_id.value === message.id, onSelect: () => retract(message.id) }] : []),
+      ...note_item,
+    ]];
+  }
   return [[
     // First, since the open menu covers the toolbar button; same condition and flow as that button.
-    ...(can_take_back(message) && editing.value.id !== message.id ? [{ label: t('从这里回退'), icon: "i-lucide-history", onSelect: () => { edit_from_menu = true; start_edit(message); } }] : []),
-    ...(intervention_note(message) !== undefined ? [{ label: t('补充撤回或改派原因'), icon: "i-lucide-pencil", onSelect: () => open_intervention(message) }] : []),
-    ...(has_private_chat(message) ? [{ label: t('私聊'), icon: "i-lucide-message-square", onSelect: () => open_private_chat(act, message.author, answer_execution(message)?.id) }] : []),
-    ...(has_side_chat(message) ? [{ label: t('侧聊'), icon: "i-lucide-message-square-dashed", onSelect: () => open_message_side_chat(message) }] : []),
-    ...(speech_ready.value && !view.value.share && message.kind !== "receipt" && editing.value.id !== message.id ? [reader.state.message_id === message.id
-      ? { label: t('停止朗读'), icon: "i-lucide-square", onSelect: () => reader.stop() }
-      : { label: t('朗读'), icon: "i-lucide-volume-2", onSelect: () => reader.start(message.id) }] : []),
-    // A share page has no address for one message.
-    ...(view.value.share ? [] : [{ label: t('复制原文链接'), icon: "i-lucide-link", onSelect: () => copy_message(message) }]),
+    ...rollback_item,
+    ...note_item,
+    ...private_item,
+    ...side_item,
+    ...read_item,
+    ...link_item,
   ]];
 }
 
@@ -6234,7 +6265,7 @@ function copy_message(message) { act("copy", `${view.value.room_site}/r/${room.v
       <UIcon name="i-lucide-loader" class="animate-spin" aria-hidden="true" />
       <span>{{ t('正在读取更早的消息…') }}</span>
     </div>
-    <div ref="transcript" v-memo="transcript_memo([question_layout.groups, display_timezone(), fold_area, expanded_rewinds.size, opened_folded, open_notice_groups, notice_runs, mounted_rows, render_window, top_topic_visible, view.has_earlier, view.messages_loading, view.messages_failure, sending_previews, failed_sends, visible_media_jobs, message_round_labels, free, session, can_manage, expanded_answers.size, expanded_basis.size, reader.state.message_id, room.title, room.external_bot?.avatar, room.external_bot?.display_name, view.query, view.source_filter, view.authors, view.card_kinds, topic_anchor, end_anchor, request_badges, execution_reports, recommendations, adopting, mute_open, mute_sending, muted_answers.size, proactive_requests.size, scheduler_decisions, host_arrangements, is_running('rewind_to_composer'), is_running('skip_turn'), is_running('pause_discussion'), is_running('retry_delivery'), open_working_notes, editing, rewound_runs, retracting_id, armed_cards.size, menu_open_id, stopping_member, late_answers, routing_messages, speaking_turn, free_shape, excerpt_marks, room.intervention_notes, owner_experience])" class="channel-transcript" :aria-label="t('聊天记录')" @click.capture="keep_toggle_place" @click="open_message_ref" @copy="on_transcript_copy" @scroll="schedule_track_scroll" @wheel.passive="resume_tracking($event); stop_following($event)" @touchstart.passive="resume_tracking" @touchmove.passive="stop_following" @touchend.passive="end_touch" @touchcancel.passive="end_touch" @pointerdown="stop_following" @keydown="resume_tracking($event); stop_following($event)" @codiscuss-visual-input="on_visual_input">
+    <div ref="transcript" v-memo="transcript_memo([question_layout.groups, display_timezone(), fold_area, narrow, expanded_rewinds.size, opened_folded, open_notice_groups, notice_runs, mounted_rows, render_window, top_topic_visible, view.has_earlier, view.messages_loading, view.messages_failure, sending_previews, failed_sends, visible_media_jobs, message_round_labels, free, session, can_manage, expanded_answers.size, expanded_basis.size, reader.state.message_id, room.title, room.external_bot?.avatar, room.external_bot?.display_name, view.query, view.source_filter, view.authors, view.card_kinds, topic_anchor, end_anchor, request_badges, execution_reports, recommendations, adopting, mute_open, mute_sending, muted_answers.size, proactive_requests.size, scheduler_decisions, host_arrangements, is_running('rewind_to_composer'), is_running('skip_turn'), is_running('pause_discussion'), is_running('retry_delivery'), open_working_notes, editing, rewound_runs, retracting_id, armed_cards.size, menu_open_id, stopping_member, late_answers, routing_messages, speaking_turn, free_shape, excerpt_marks, room.intervention_notes, owner_experience])" class="channel-transcript" :aria-label="t('聊天记录')" @click.capture="keep_toggle_place" @click="open_message_ref" @copy="on_transcript_copy" @scroll="schedule_track_scroll" @wheel.passive="resume_tracking($event); stop_following($event)" @touchstart.passive="resume_tracking" @touchmove.passive="stop_following" @touchend.passive="end_touch" @touchcancel.passive="end_touch" @pointerdown="stop_following" @keydown="resume_tracking($event); stop_following($event)" @codiscuss-visual-input="on_visual_input">
       <div ref="before_window" aria-hidden="true" :style="{ height: render_window.before + 'px', overflowAnchor: 'none' }" />
       <div v-if="top_topic_visible && !is_moss && !is_group_window && !is_bot_window" class="channel-message-group channel-topic-group"><TopicCard :ref="(card) => topic_card = card" @edit="emit('edit')" /></div>
       <div v-for="{ message, divider } in mounted_rows" :key="transcript_key(message)" v-memo="row_memo(message, divider)" v-measure-row v-send-entry="message_send_key(message)" :data-sending-id="message.preview?.id" :data-transcript-row="message.id" class="channel-message-group transcript-row" :class="{ 'transcript-row-windowed': !is_share }">
@@ -6413,7 +6444,10 @@ function copy_message(message) { act("copy", `${view.value.room_site}/r/${room.v
               <div class="channel-message-provenance channel-message-facts"><span v-if="message.replaced && !message.attempt" :title="replaced_title(message.replaced)">{{ t('重试') }}</span><time v-if="message.created_at" :title="format_datetime(message.created_at * 1000)">{{ short_clock_time(message.created_at * 1000) }}</time><LiveClock v-slot="{ now }"><span class="channel-message-elapsed">{{ working_elapsed(message, now) }}</span></LiveClock></div>
             </div>
             <LiveClock v-slot="{ now }"><span class="channel-message-provenance channel-working-time-top" :title="working_elapsed(message, now, { show_replaced: true })">{{ working_elapsed(message, now, { compact: true }) }}</span></LiveClock>
-            <UTooltip v-if="can_manage && shows_progress(message) && message.execution_id" :text="t('私聊：查看它正在做什么')"><UButton icon="i-lucide-message-square" class="channel-private-chat-key channel-corner-key" size="xs" variant="ghost" color="neutral" :aria-label="t('私聊 {value1}：查看本次执行过程', { value1: bridge.display_name(message.author) })" @click="open_private_chat(act, message.author, message.execution_id)" /></UTooltip>
+            <template v-if="can_manage && shows_progress(message) && message.execution_id">
+              <UDropdownMenu v-if="narrow" :items="[[{ label: t('私聊'), icon: 'i-lucide-message-square', onSelect: () => open_private_chat(act, message.author, message.execution_id) }]]" :content="{ align: 'end', sideOffset: 5 }" :ui="{ content: 'channel-menu channel-card-menu' }"><UButton icon="i-lucide-ellipsis" class="channel-corner-key channel-working-more-key" size="xs" variant="ghost" color="neutral" :aria-label="t('{value1} 的更多操作', { value1: bridge.display_name(message.author) })" /></UDropdownMenu>
+              <UTooltip v-else :text="t('私聊：查看它正在做什么')"><UButton icon="i-lucide-message-square" class="channel-private-chat-key channel-corner-key" size="xs" variant="ghost" color="neutral" :aria-label="t('私聊 {value1}：查看本次执行过程', { value1: bridge.display_name(message.author) })" @click="open_private_chat(act, message.author, message.execution_id)" /></UTooltip>
+            </template>
           </div>
           <!-- Private chat, as on the answered card: in the hover column outside the strip with a mouse; on touch screens the
                head-row key above takes the right end. The stop key sits at the status line's right end on every screen. -->
@@ -6707,8 +6741,8 @@ function copy_message(message) { act("copy", `${view.value.room_site}/r/${room.v
             <button v-if="card.can_branch && message.author !== '用户'" type="button" class="channel-toolbar-key" :title="t('从这里分支')" :aria-label="t('从这里分支')" @click="act('fork_room', message.id)"><UIcon name="i-lucide-git-branch" aria-hidden="true" /></button>
             <button v-if="card.can_take_back && !card.editing" type="button" class="channel-toolbar-key" :title="t('从这里回退')" :aria-label="t('从消息 #{value1} 回退', { value1: message.id })" aria-expanded="false" @click="start_edit(message)"><UIcon name="i-lucide-history" aria-hidden="true" /></button>
             <button v-if="card.can_retract && !card.editing" type="button" class="channel-toolbar-key channel-retract-key" :disabled="card.retracting" :title="t('撤回')" :aria-label="t('撤回 #{value1}', { value1: message.id })" @click="retract(message.id)"><UIcon :name="card.retracting ? 'i-lucide-loader-circle' : 'i-lucide-undo-2'" :class="{ 'animate-spin': card.retracting }" aria-hidden="true" /></button>
-            <UDropdownMenu v-if="card.armed" :open="card.menu_open" :items="card.actions" :content="{ align: 'start', sideOffset: 5, onCloseAutoFocus: menu_close_focus }" :ui="{ content: 'channel-menu' }" @update:open="(open) => menu_open_id = open ? message.id : 0"><button type="button" class="channel-toolbar-key" :aria-label="t('消息 #{value1} 的更多操作', { value1: message.id })"><UIcon name="i-lucide-ellipsis" aria-hidden="true" /></button></UDropdownMenu>
-            <button v-else type="button" class="channel-toolbar-key" :aria-label="t('消息 #{value1} 的更多操作', { value1: message.id })" aria-haspopup="menu" @click="open_card_menu(message.id)"><UIcon name="i-lucide-ellipsis" aria-hidden="true" /></button>
+            <UDropdownMenu v-if="card.armed" :open="card.menu_open" :items="card.actions" :content="{ align: narrow ? 'end' : 'start', sideOffset: 5, onCloseAutoFocus: menu_close_focus }" :ui="{ content: 'channel-menu channel-card-menu' }" @update:open="(open) => menu_open_id = open ? message.id : 0"><button type="button" class="channel-toolbar-key channel-more-key" :aria-label="t('消息 #{value1} 的更多操作', { value1: message.id })"><UIcon name="i-lucide-ellipsis" aria-hidden="true" /></button></UDropdownMenu>
+            <button v-else type="button" class="channel-toolbar-key channel-more-key" :aria-label="t('消息 #{value1} 的更多操作', { value1: message.id })" aria-haspopup="menu" @click="open_card_menu(message.id)"><UIcon name="i-lucide-ellipsis" aria-hidden="true" /></button>
           </div></div></div></template>
         </UChatMessage>
         </MemoBlock>

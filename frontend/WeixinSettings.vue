@@ -191,7 +191,7 @@ async function act(action, message) {
                     <div class="weixin-actions">
                       <UButton v-if="!status.bound" :label="t('扫码绑定')" icon="i-lucide-qr-code" size="xs" :loading="busy === 'bind'" :disabled="Boolean(busy)" @click="bind" />
                       <template v-else>
-                        <UButton :label="t('发送测试')" icon="i-lucide-send" size="xs" color="neutral" variant="outline" :loading="busy === 'test'" :disabled="Boolean(busy)" @click="act('test', t('测试通知已发出'))" />
+                        <UButton :label="t('发送测试')" icon="i-lucide-send" size="xs" color="neutral" variant="soft" :loading="busy === 'test'" :disabled="Boolean(busy)" @click="act('test', t('测试通知已发出'))" />
                         <UButton :label="t('刷新状态')" icon="i-lucide-refresh-cw" size="xs" color="neutral" variant="ghost" :loading="busy === 'status'" :disabled="Boolean(busy)" @click="act('status')" />
                         <UButton class="notify-unbind" :label="t('解除绑定')" icon="i-lucide-unlink" size="xs" color="error" variant="ghost" :loading="busy === 'unbind'" :disabled="Boolean(busy)" @click="act('unbind', t('已解除微信绑定'))" />
                       </template>

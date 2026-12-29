@@ -2888,7 +2888,7 @@ test('room skills require owner authentication and hide protocol skills, locally
   const result = await room_skills(f.home, { ...input, cwd: join(f.directory, 'untrusted'), executable: 'untrusted', adapter: 'api' }, { read_skills });
   assert.deepEqual(result.skills, [{ id: 'review' }, { id: 'discuss-custom' }, { id: 'expert-distill' }]);
   const platform_ids = result.platform_skills.map(item => item.id);
-  for (const expected of ['forum-browsing', 'docx', 'pdf', 'pptx', 'xlsx', 'prompt-design', 'screen-acceptance']) {
+  for (const expected of ['forum-browsing', 'docx', 'pdf', 'pptx', 'xlsx', 'prompt-design']) {
     assert.ok(platform_ids.includes(expected), `expected ${expected} in platform_skills: ${platform_ids.join(', ')}`);
   }
   assert.ok(!platform_ids.includes('discuss-host'));

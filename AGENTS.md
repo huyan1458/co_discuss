@@ -115,6 +115,7 @@
 
 - `npm test` 使用临时数据，不接入真实专家。按改动风险选测试范围，默认只跑改动对应的测试文件，全量（`npm test`、`npm run test:js`）要几分钟，只在用户要求时跑；命令见 `.github/CONTRIBUTING.md`。
 - 纯文档修改只核对事实、链接和格式，不默认运行全量测试或构建。
+- **网页实机截图**（通用要求见维护者本机 `.agents/skills/screen-acceptance/SKILL.md`）：隔离预览用 `python server.py --host 127.0.0.1 --port <空闲端口> --database .test-tmp/<名>.sqlite3 --no-demo --local-launch`，等待页面用 `waitUntil: 'load'`（`/api/updates` 是长连接，`networkidle` 会超时）。模拟本机接口时，先将 `/api/admin` 的 `local` 改为 `true`，再拦 `/api/local/<action>`；它直接返回裸 JSON 对象，不是 `{ ok, data }`。
 
 ## 8. 在本仓库参与房间
 

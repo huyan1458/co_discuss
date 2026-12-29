@@ -126,6 +126,8 @@ html[data-theme^="channel"] .channel-new-conversation:active:not(:disabled) { ba
 @media (max-width: 560px) { .shared-room { grid-template-columns: minmax(0, 1fr); } .shared-room-side { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 6px 8px; } }
 .channel-archive-count { color: var(--ui-text-dimmed); font-size: 11px; opacity: .8; font-variant-numeric: tabular-nums; }
 html[data-theme^="channel"] .channel-menu.channel-directory-menu { min-width: 156px; }
+html[data-theme^="channel"] .channel-menu.channel-card-menu { width: max-content; min-width: 108px; max-width: calc(100vw - 24px); }
+html[data-theme^="channel"] .channel-menu.channel-card-menu [data-slot="item"] { padding-right: 14px; }
 html[data-theme^="channel"] .channel-directory-menu [data-slot="itemTrailingIcon"] { width: 14px; height: 14px; color: var(--ui-text-toned); }
 .channel-directory { width: 100%; }
 .channel-count { min-width: 18px; height: 18px; justify-content: center; padding: 0 3px !important; font-size: var(--channel-nav-meta) !important; font-weight: 400 !important; color: #9ca3b1 !important; background: transparent !important; box-shadow: none !important; }
@@ -1803,14 +1805,12 @@ html[data-theme^="channel"] .advanced-fields { border-color: #414957; }
      So a card's header is two lines: the name and tags beside the keys, then model, state, time, number and duration
      from the left under the name, the model cut from its start when the line is short (#6904: facts split to the
      right edge read as detached from the name). The working strip keeps its own one-line head. */
+  /* On phones every card action lives in the "…" overflow menu so each item carries a short label (<=4 chars). */
   .channel-message-actions { inset: 10px 8px auto auto; width: auto; }
   .channel-message-toolbar { position: static; opacity: 1; pointer-events: auto; padding: 3px; }
+  .channel-message-toolbar > button.channel-toolbar-key:not(.channel-more-key) { display: none; }
   .channel-message { --message-keys: 0px; }
-  .channel-message:has(.channel-message-toolbar > :nth-child(1)) { --message-keys: 36px; }
-  .channel-message:has(.channel-message-toolbar > :nth-child(2)) { --message-keys: 63px; }
-  .channel-message:has(.channel-message-toolbar > :nth-child(3)) { --message-keys: 90px; }
-  .channel-message:has(.channel-message-toolbar > :nth-child(4)) { --message-keys: 117px; }
-  .channel-message:has(.channel-message-toolbar > :nth-child(5)) { --message-keys: 144px; }
+  .channel-message:has(.channel-message-toolbar) { --message-keys: 36px; }
   .channel-message .channel-message-byline { justify-content: flex-start; }
   .channel-message .channel-message-meta { display: contents; }
   .channel-message .channel-message-author { flex: 1 0 100%; padding-right: var(--message-keys); }
@@ -2400,7 +2400,8 @@ html[data-motion="off"] *, html[data-motion="off"] *::before, html[data-motion="
   .channel-working-strip .channel-corner-key { width: 28px; height: 28px; padding: 6px; }
 }
 @media (max-width: 700px) {
-  .channel-corner-key [class*="icon"], .channel-message-toolbar .channel-private-chat-key [class*="icon"] { width: 12px; height: 12px; }
+  .channel-corner-key:not(.channel-working-more-key) [class*="icon"], .channel-message-toolbar .channel-private-chat-key [class*="icon"] { width: 12px; height: 12px; }
+  .channel-working-more-key [class*="icon"] { width: 14px; height: 14px; }
   /* Phone: the strip stays two lines on both sides. Line one holds name, tags, model, compact total elapsed time
      (never truncated) and private chat; line two holds the compact stage status and the action buttons. */
   .channel-working-head > .channel-message-byline { flex-wrap: nowrap; }

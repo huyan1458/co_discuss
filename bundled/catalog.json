@@ -35,10 +35,6 @@
       "label": "视频生成", "description": "使用已配置的视频生成能力制作视频片段。"
     },
     {
-      "id": "screen-acceptance", "source": "bundled/skills/screen-acceptance", "kind": "capability", "install": "required", "host_digest": false,
-      "label": "实机验收", "description": "交付界面改动或收到截图、录屏验收请求时使用。"
-    },
-    {
       "id": "juice-design", "source": "bundled/skills/juice-design", "kind": "capability", "install": "required", "host_digest": false,
       "label": "室内设计", "description": "使用已配置的 Juice 能力开展室内设计与方案修改。"
     },

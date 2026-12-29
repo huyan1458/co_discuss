@@ -102,7 +102,7 @@ When you state a lasting requirement in a room or in MOSS, run “/” → “Su
 
 - The card shows whether the change targets Strategy or Memory, the line numbers, and the before/after text (new Memory lines default to expiring in 14 days, which you can adjust before confirming). Select “Confirm” to apply the change as a new version, or “Dismiss” to leave the document unchanged.
 - Each card records its base version and original lines. If those lines changed before you confirmed, CoDiscuss will not overwrite them silently; the card displays the original text, the current lines, and the proposed text so you can check them and suggest again, edit directly on the “Experience” page, or select “Dismiss”.
-- After stopping, withdrawing, or rewinding, select “Add a reason” if it appears on the card, or open “Add a reason for withdrawing or reassigning” from a dispatch card’s actions menu for later review.
+- After stopping, withdrawing, or rewinding, select “Add a reason” if it appears on the card, or open “Add a reason” from a dispatch card’s actions menu for later review.
 
 ### Versions
 

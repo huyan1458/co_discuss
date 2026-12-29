@@ -92,7 +92,7 @@ onBeforeUnmount(() => { clearInterval(timer); status_guard.invalidate_all(); });
     </template>
     <p v-if="channel.last_failure" class="fine-print weixin-warning">{{ t('{value1} 发送失败：{value2}', { value1: format_datetime(channel.last_failure.at), value2: channel.last_failure.message }) }}</p>
     <div v-if="channel.bound" class="weixin-actions">
-      <UButton v-if="channel.ready" :label="t('发送测试')" icon="i-lucide-send" size="xs" color="neutral" variant="outline" :loading="busy === 'test'" :disabled="Boolean(busy)" @click="act('test', t('测试通知已发出'))" />
+      <UButton v-if="channel.ready" :label="t('发送测试')" icon="i-lucide-send" size="xs" color="neutral" variant="soft" :loading="busy === 'test'" :disabled="Boolean(busy)" @click="act('test', t('测试通知已发出'))" />
       <UButton class="notify-unbind" :label="t('解除绑定')" icon="i-lucide-unlink" size="xs" color="error" variant="ghost" :loading="busy === 'unbind'" :disabled="Boolean(busy)" @click="act('unbind', t('已解除绑定'))" />
     </div>
   </div>

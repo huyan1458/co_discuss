@@ -1,4 +1,4 @@
-/** Focused tests for the unified 10-skill `skill_catalog`, frontmatter extraction, `$id`/`/id` promotion, and private isolation. */
+/** Focused tests for the unified 9-skill `skill_catalog`, frontmatter extraction, `$id`/`/id` promotion, and private isolation. */
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -13,9 +13,9 @@ import {
   read_skill_frontmatter_description,
 } from '../runner/free_runner.mjs';
 
-test('build_skill_catalog covers all 10 skills when enabled, excludes protocol/command skills, and respects capabilities', () => {
+test('build_skill_catalog covers all 9 skills when enabled, excludes protocol/command skills, and respects capabilities', () => {
   const full = build_skill_catalog({
-    capabilities: { model_generation: true, video_generation: true, juice_design: true, screen_acceptance: true, prompt_design: true },
+    capabilities: { model_generation: true, video_generation: true, juice_design: true, prompt_design: true },
   });
   const full_ids = full.map(item => item.id).sort();
   assert.deepEqual(full_ids, [
@@ -26,7 +26,6 @@ test('build_skill_catalog covers all 10 skills when enabled, excludes protocol/c
     'pdf',
     'pptx',
     'prompt-design',
-    'screen-acceptance',
     'video-generation',
     'xlsx',
   ]);
@@ -39,7 +38,7 @@ test('build_skill_catalog covers all 10 skills when enabled, excludes protocol/c
   assert.ok(!full_ids.includes('workflow-creator'));
 
   const minimal = build_skill_catalog({
-    capabilities: { model_generation: false, video_generation: false, juice_design: false, screen_acceptance: true },
+    capabilities: { model_generation: false, video_generation: false, juice_design: false },
   });
   assert.deepEqual(minimal.map(item => item.id).sort(), [
     'docx',
@@ -47,7 +46,6 @@ test('build_skill_catalog covers all 10 skills when enabled, excludes protocol/c
     'pdf',
     'pptx',
     'prompt-design',
-    'screen-acceptance',
     'xlsx',
   ]);
 });
@@ -57,12 +55,12 @@ test('build_skill_catalog deduplicates against selected_skills', () => {
   const prompt_path = packaged_skill_path('prompt-design');
   const catalog = build_skill_catalog({
     selected_skills: [docx_path, prompt_path],
-    capabilities: { model_generation: true, video_generation: true, juice_design: true, screen_acceptance: true },
+    capabilities: { model_generation: true, video_generation: true, juice_design: true },
   });
   const ids = catalog.map(item => item.id);
   assert.ok(!ids.includes('docx'));
   assert.ok(!ids.includes('prompt-design'));
-  assert.equal(ids.length, 8);
+  assert.equal(ids.length, 7);
 });
 
 test('read_skill_frontmatter_description parses quoted, plain, and folded descriptions', () => {

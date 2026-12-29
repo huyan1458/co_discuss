@@ -24,7 +24,9 @@ const display_name = ref("");
 const avatar_input = ref(null);
 const crop_open = ref(false);
 const crop_file = ref(null);
-const name_changed = computed(() => display_name.value.trim() !== (profile.value?.username || ""));
+const default_name = computed(() => view.value.entry_account || "User");
+const saved_name = computed(() => profile.value?.username || default_name.value);
+const name_changed = computed(() => display_name.value.trim() !== saved_name.value);
 const register_blocked = computed(() => state_key.value === "register" && !account.value.setup_available);
 // A hosted account's page opened through the account entry signs out there; opened at the instance itself (the computer
 // owner's direct link) there is no entry sign-in to end, so the section is not shown.
@@ -158,8 +160,8 @@ async function manage_storage(action) {
 }
 
 let submitted_name;
-watch([source, state_key, () => profile.value?.username], ([current, state, value], [previous, old_state, old_name]) => {
-  if (current !== previous || state !== old_state || display_name.value === (old_name || "") || display_name.value === submitted_name) display_name.value = value || "";
+watch([source, state_key, saved_name], ([current, state, value], [previous, old_state, old_name]) => {
+  if (current !== previous || state !== old_state || display_name.value === (old_name || "") || display_name.value === submitted_name) display_name.value = value;
 }, { immediate: true, flush: "sync" });
 watch(state_key, () => { Object.assign(auth_form, { password: "", confirm: "", setup_key: "" }); });
 
@@ -354,7 +356,7 @@ async function save_password() {
         <UAvatar :src="bridge.identities['用户'].icon" :alt="t('{value1} 的头像', { value1: bridge.display_name('用户') })" size="lg" class="channel-avatar user account-avatar" />
         <div class="account-identity-fields">
           <form class="dialog-form account-form" :aria-label="t('显示名称')" @submit.prevent="save_name">
-            <UFormField :label="t('显示名称')"><div class="account-name-row"><UInput v-model="display_name" autocomplete="username" :maxlength="30" required class="w-full" :aria-label="t('显示名称')" /><UButton type="submit" class="account-icon-action" icon="i-lucide-check" :label="t('保存名称')" :aria-label="t('保存名称')" :title="t('保存名称')" color="neutral" variant="soft" :loading="busy === 'name'" :disabled="Boolean(busy) || !name_changed || !display_name.trim()" /></div></UFormField>
+            <UFormField :label="t('显示名称')"><div class="account-name-row"><UInput v-model="display_name" autocomplete="username" :maxlength="30" :placeholder="default_name" required class="w-full" :aria-label="t('显示名称')" /><UButton type="submit" class="account-icon-action" icon="i-lucide-check" :label="t('保存名称')" :aria-label="t('保存名称')" :title="t('保存名称')" color="neutral" variant="soft" :loading="busy === 'name'" :disabled="Boolean(busy) || !name_changed || !display_name.trim()" /></div></UFormField>
           </form>
           <div class="account-avatar-actions">
             <input ref="avatar_input" type="file" accept="image/*" class="account-file" tabindex="-1" aria-hidden="true" @change="choose_avatar">

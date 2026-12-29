@@ -1222,7 +1222,6 @@ export function free_task_files(config, member, execution, binding, { session = 
         model_generation: Boolean(config.model_generation && model_configured(config.api_home)),
         video_generation: Boolean(config.video_generation),
         juice_design: Boolean(juice_configured),
-        screen_acceptance: true,
         prompt_design: true,
       },
     })
@@ -1412,7 +1411,6 @@ export function build_skill_catalog({ selected_skills = [], capabilities = {}, k
     if (id === 'model-generation') return Boolean(capabilities.model_generation);
     if (id === 'video-generation') return Boolean(capabilities.video_generation);
     if (id === 'juice-design') return Boolean(capabilities.juice_design);
-    if (id === 'screen-acceptance') return capabilities.screen_acceptance !== false;
     return false;
   };
   for (const skill of BUNDLED_CATALOG.skills) {
