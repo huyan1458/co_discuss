@@ -2,6 +2,11 @@
 
 This changelog records major changes by npm package version. Entries before 0.5.0 cover selected milestones. The Chinese edition is available in `CHANGELOG.zh-CN.md`. The version number at the top left of the website links to the changelog.
 
+## 0.7.38 (2026-12-29 20:05)
+
+- Changed: Improved rendering performance when opening/closing the navigation drawer and scrolling the message transcript to reduce jank.
+- Changed: Refined performance overlay controls (move left/right, hide overlay, and recording state).
+
 ## 0.7.37 (2026-12-29 17:36)
 
 - New: Added the bundled “Job Hunter” workflow with resume-forge and interview-camp sub-workflows.
