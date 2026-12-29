@@ -122,15 +122,15 @@ html[data-theme="channel-light"] .markdown-body {
   .attachment-inline-grid { --inline-image-max-height: 260px; --inline-image-cap: 100%; }
 }
 .attachment-image img[data-relay-src]:not([src]) { display: none; }
-.attachment-image:is([data-img-loading], :has(img[data-relay-src]:not([src]):not([data-relay-failed])))::after { content: ""; width: 24px; height: 24px;
+.attachment-image:is([data-img-loading], [data-relay-loading])::after { content: ""; width: 24px; height: 24px;
   border: 2px solid color-mix(in srgb, currentColor 25%, transparent); border-top-color: color-mix(in srgb, currentColor 70%, transparent);
   border-radius: 50%; animation: attachment-spin .8s linear infinite; }
 .attachment-image:has(img[data-relay-failed])::after { content: "图片加载失败"; font-size: 12px; opacity: .6; }
 .attachment-image:is([data-img-loading], [data-img-failed]) > img { opacity: 0; width: 100%; height: 100%; }
-.attachment-image:is([data-img-loading], [data-img-failed])::after { position: absolute; inset: 0; margin: auto; pointer-events: none; }
+.attachment-image:is([data-img-loading], [data-relay-loading], [data-img-failed])::after { position: absolute; inset: 0; margin: auto; pointer-events: none; }
 .attachment-image[data-img-failed]::after { content: attr(data-img-failed); display: grid; place-items: center; font-size: 12px; opacity: .6; }
-html[data-motion="off"] .attachment-image[data-img-loading]::after { animation: none; }
-html[data-reader-scrolling] .attachment-image:is([data-img-loading], :has(img[data-relay-src]:not([src]):not([data-relay-failed])))::after { animation-play-state: paused; }
+html[data-motion="off"] .attachment-image:is([data-img-loading], [data-relay-loading])::after { animation: none; }
+html[data-reader-scrolling] .attachment-image:is([data-img-loading], [data-relay-loading])::after { animation-play-state: paused; }
 /* Audio and video attachments play in place; the name below links the original for a download. */
 .attachment-media { display: grid; gap: 4px; width: min(400px, 100%); }
 .attachment-media video { display: block; width: 100%; background: #000; }

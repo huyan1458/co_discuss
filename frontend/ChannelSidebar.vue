@@ -4,7 +4,9 @@ import ChangelogDialog from "./ChangelogDialog.vue";
 import { services_title } from "./order-links.js";
 import ChannelDirectory from "./ChannelDirectory.vue";
 import InvitedRooms from "./InvitedRooms.vue";
-import { use_workflow_library, workflow_key, workflow_needs_care, workflow_problem } from "./workflow-library.js";
+import {
+  has_unseen_workflow_care, parse_workflows_care_seen, use_workflow_library, workflow_care_entries,
+} from "./workflow-library.js";
 import { use_analytics_page } from "./analytics-state.js";
 import { is_moss_room, last_moss_window, moss_avatar as moss_picture, moss_window_state } from "./moss.js";
 import { is_unread, mark_read } from "./room-seen.js";
@@ -64,21 +66,22 @@ function open_moss() {
 }
 // 工作流 opens its own page like MOSS and 统计 (#15672); the list, new, import and each workflow's menu live there.
 const library = use_workflow_library();
-const { workflows, page_open } = library;
+const { sidebar_workflows, page_open } = library;
 // A dot on the row only when an enabled workflow has an error or missing software; paused workflows do not light it.
-// Dismissing via context menu remembers the current problem signature locally until the problems change.
+// Uses the room-independent workflow list and remembers each dismissed `key:problem` entry locally.
 const WORKFLOWS_SEEN_KEY = "ai-codiscuss-workflows-care-seen";
-const workflows_care_seen = ref((() => { try { return localStorage.getItem(WORKFLOWS_SEEN_KEY) || ""; } catch { return ""; } })());
-const workflows_problem_signature = computed(() => workflows.value
-  .filter((item) => workflow_needs_care(item))
-  .map((item) => `${workflow_key(item)}:${workflow_problem(item)}`)
-  .sort()
-  .join("\n"));
-const workflows_need_care = computed(() => Boolean(workflows_problem_signature.value) && workflows_problem_signature.value !== workflows_care_seen.value);
+const workflows_care_seen = ref(parse_workflows_care_seen((() => { try { return localStorage.getItem(WORKFLOWS_SEEN_KEY) || ""; } catch { return ""; } })()));
+const workflows_problem_entries = computed(() => workflow_care_entries(sidebar_workflows.value));
+const workflows_need_care = computed(() => has_unseen_workflow_care(workflows_problem_entries.value, workflows_care_seen.value));
 function mark_workflows_read() {
-  if (!workflows_problem_signature.value) return;
-  workflows_care_seen.value = workflows_problem_signature.value;
-  try { localStorage.setItem(WORKFLOWS_SEEN_KEY, workflows_problem_signature.value); } catch { /* storage blocked */ }
+  const current = workflows_problem_entries.value;
+  if (!current.length) return;
+  // Prune resolved entries only when the full library list is loaded; otherwise keep previously dismissed project entries.
+  const next = library.all_list.value
+    ? new Set(current)
+    : new Set([...workflows_care_seen.value, ...current]);
+  workflows_care_seen.value = next;
+  try { localStorage.setItem(WORKFLOWS_SEEN_KEY, JSON.stringify([...next].sort())); } catch { /* storage blocked */ }
 }
 const workflows_menu = computed(() => [[
   { label: t("标为已读"), icon: "i-lucide-check-check", disabled: !workflows_need_care.value, onSelect: mark_workflows_read },

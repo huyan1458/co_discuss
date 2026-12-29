@@ -80,6 +80,44 @@ export function workflow_needs_care(item) {
 }
 
 /**
+ * Room-independent workflow list for the sidebar fault dot: the full saved-projects library once loaded,
+ * otherwise only global workflows so switching rooms never toggles the dot.
+ */
+export function sidebar_workflow_items({ all_list = null, all_project = [], all_global = [], global_workflows = [] } = {}) {
+  const source = all_list ? [...all_project, ...all_global] : global_workflows;
+  const seen = new Map();
+  for (const item of source) {
+    const key = workflow_key(item);
+    if (!seen.has(key)) seen.set(key, item);
+  }
+  return [...seen.values()];
+}
+
+/** Parse persisted dismissed workflow care entries (JSON array, or legacy newline-separated signature). */
+export function parse_workflows_care_seen(raw) {
+  if (!raw) return new Set();
+  try {
+    const parsed = JSON.parse(raw);
+    if (Array.isArray(parsed)) return new Set(parsed.filter((entry) => typeof entry === "string" && entry));
+  } catch { /* legacy newline-separated signature */ }
+  return new Set(String(raw).split("\n").filter(Boolean));
+}
+
+/** Sorted `key:problem` entries for enabled workflows that need attention in the sidebar. */
+export function workflow_care_entries(items) {
+  return (Array.isArray(items) ? items : [])
+    .filter((item) => workflow_needs_care(item))
+    .map((item) => `${workflow_key(item)}:${workflow_problem(item)}`)
+    .sort();
+}
+
+/** Whether any current workflow care entry has not yet been dismissed. */
+export function has_unseen_workflow_care(entries, seen) {
+  const seen_set = seen instanceof Set ? seen : parse_workflows_care_seen(seen);
+  return (Array.isArray(entries) ? entries : []).some((entry) => !seen_set.has(entry));
+}
+
+/**
  * If a workflow card cannot start on this computer right now, return its `unresolved_cards` entry; otherwise null.
  * Checks the runner-reported `unavailable` list first (includes quota/model/disabled/unconfigured), then live local state.
  */
@@ -194,6 +232,10 @@ function create_library({ view, bridge }) {
     }
     return [...seen.values()];
   });
+  // Room-independent subset used by the global sidebar dot so switching rooms does not flicker it.
+  const sidebar_workflows = computed(() => sidebar_workflow_items({
+    all_list: all_list.value, all_project: all_project.value, all_global: all_global.value, global_workflows: global_workflows.value,
+  }));
 
   // Whether the middle shows the workflow page instead of the room.
   const page_open = ref(false);
@@ -939,7 +981,7 @@ function create_library({ view, bridge }) {
 
   return {
     conflict, reload, refresh_list, available,
-    workflows, global_workflows, project_workflows, project_roots, writable_roots,
+    workflows, sidebar_workflows, global_workflows, project_workflows, project_roots, writable_roots,
     target_scope_items, page_open, overview, overview_filter, open_overview, back_to_overview, flow_of, prefetch, all_list, all_global, all_project, all_roots, draft, saved_id, saved_scope, saved_project_id, saved_key,
     active_scope, active_project_id, active_project_name, scope_label, draft_readonly, set_draft_target,
     canvas_key, scope, subs, current, reserved, open_scope, enter_sub, add_sub, remove_sub,

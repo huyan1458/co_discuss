@@ -18,7 +18,10 @@ import { locale, t } from "../frontend/i18n.js";
 import catalog from "../bundled/catalog.json" with { type: "json" };
 import { host_allowed } from "../runner/host_permissions.mjs";
 import { PINYIN_QUERY, pinyin_match } from "../runner/pinyin.mjs";
-import { workflow_problem, workflow_card_unavailable, workflow_key } from "../frontend/workflow-library.js";
+import {
+  has_unseen_workflow_care, parse_workflows_care_seen, sidebar_workflow_items,
+  workflow_card_unavailable, workflow_care_entries, workflow_key, workflow_problem,
+} from "../frontend/workflow-library.js";
 import { active_workflow } from "../frontend/workflow-state.js";
 import { answer_stages, close_deploy, confirm_deploy, deploy_source, direct_stage_preview, generate_site_password, legacy_stage_entry, valid_site_password, load_room_sites, merge_answer_files, open_deploy, resolve_staged_entry, sites_state } from "../frontend/sites.js";
 import { compare_versions, version_mismatch_notice } from "../frontend/version-notice.js";
@@ -9428,4 +9431,43 @@ test("InlineHtmlFrame stays in normal transcript flow and FilePreview pool avoid
   assert.equal(/<Teleport[^>]*>[\s\S]{0,120}project-html-pool/.test(preview_vue), false);
   assert.ok(preview_vue.indexOf("watch([active_html_spec, preview_visible, in_pane]") > preview_vue.indexOf("const in_pane = computed("));
   assert.ok(preview_vue.includes(".project-html-pool { position: fixed; inset: 0; z-index: 3; pointer-events: none; }"));
+});
+
+test("sidebar workflow dot stays room-independent and checks dismissed care entries individually", () => {
+  const global_ok = { scope: "global", id: "g-ok", unavailable: [] };
+  const global_bad = { scope: "global", id: "g-bad", error: "broken" };
+  const proj_a = { scope: "project", project_id: "pa", id: "wf-a", error: "missing" };
+  const proj_b = { scope: "project", project_id: "pb", id: "wf-b", error: "missing-b" };
+  const proj_a_dup = { scope: "project", project_id: "pa", id: "wf-a", error: "stale" };
+
+  // Before all_list is loaded, switching rooms (changing room project_workflows) must not change sidebar items.
+  const before_all = sidebar_workflow_items({ all_list: null, all_project: [proj_a], all_global: [global_bad], global_workflows: [global_ok, global_bad] });
+  assert.deepEqual(before_all.map((item) => workflow_key(item)), ["global:g-ok", "global:g-bad"]);
+
+  // Once all_list is loaded, use the full room-independent list and deduplicate by workflow_key.
+  const after_all = sidebar_workflow_items({ all_list: {}, all_project: [proj_a, proj_a_dup], all_global: [global_bad], global_workflows: [global_ok] });
+  assert.deepEqual(after_all.map((item) => [workflow_key(item), item.error]), [["project:pa:wf-a", "missing"], ["global:g-bad", "broken"]]);
+
+  const g_entries = workflow_care_entries(before_all);
+  const full_entries = workflow_care_entries(after_all);
+  // Legacy newline-separated signature parsed as per-entry set: dismissing both earlier must not re-light global-only view.
+  const legacy_seen = parse_workflows_care_seen(full_entries.join("\n"));
+  assert.equal(has_unseen_workflow_care(g_entries, legacy_seen), false);
+  assert.equal(has_unseen_workflow_care(full_entries, legacy_seen), false);
+
+  // JSON array format: adding a new project problem or changing an existing error lights the dot again.
+  const json_seen = parse_workflows_care_seen(JSON.stringify(full_entries));
+  assert.equal(has_unseen_workflow_care(workflow_care_entries([global_bad, proj_a, proj_b]), json_seen), true);
+  assert.equal(has_unseen_workflow_care(workflow_care_entries([{ ...global_bad, error: "changed" }, proj_a]), json_seen), true);
+
+  // Disabled or software_disabled items never create care entries.
+  assert.deepEqual(workflow_care_entries([
+    { scope: "global", id: "paused", disabled: true, error: "broken" },
+    { scope: "global", id: "off", unavailable: [{ card: "a", label: "A", platform: "Codex", reason: "software_disabled" }] },
+  ]), []);
+
+  const sidebar = readFileSync(new URL("../frontend/ChannelSidebar.vue", import.meta.url), "utf8");
+  assert.ok(sidebar.includes("const { sidebar_workflows, page_open } = library;"));
+  assert.ok(sidebar.includes("has_unseen_workflow_care(workflows_problem_entries.value, workflows_care_seen.value)"));
+  assert.equal(sidebar.includes("workflows_problem_signature"), false);
 });

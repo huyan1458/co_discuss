@@ -682,9 +682,9 @@ html[data-theme^="channel"] .pb-end:hover { border-color: color-mix(in srgb, #f0
    set by ChannelWorkspace: never `body:has(...)` (or `:has` on any other large ancestor) with a descendant subject, which
    makes every DOM change restyle the whole page. */
 /* Dedicated backdrop for the non-modal nav drawer so Reka UI does not toggle inherited `body { pointer-events: none }`
-   (which restyles the entire transcript on open/close), while dropdown/context menus keep modal click blocking. */
-.channel-drawer-backdrop { position: fixed; inset: 0; z-index: 49; background: rgba(0, 0, 0, 0.42); }
-.channel-navigation-drawer { z-index: 50; }
+   (which restyles the entire transcript on open/close), while dropdown/context menus keep modal click blocking.
+   Keep z-index as auto so DOM order inside <body> places later modals (Changelog, Settings, Feedback) and menus above the drawer. */
+.channel-drawer-backdrop { position: fixed; inset: 0; background: rgba(0, 0, 0, 0.42); }
 body.progress-drawer-open .file-float { z-index: 45; pointer-events: auto; }
 @media (max-width: 700px) {
   /* Phones: leave a clear strip of the page to tap closed while keeping names and models legible (#18570). */

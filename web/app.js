@@ -3297,6 +3297,18 @@ async function refresh_room({ room: read_room = true, quiet_history = false, che
     directory = await directory_read;
   }
   if (directory && rooms_read_seq === state.rooms_read_seq) {
+    const dir_sig = (exclude_open) => JSON.stringify([
+      state.attachment_limit_mib, state.object_storage, state.object_retention_days, state.object_threshold_mib,
+      state.destructions, state.quotas, state.order_waiting, state.quota_pins, state.can_set_quota_plan,
+      state.rooms.map(item => {
+        if (exclude_open && item.id === room_id) return { id: item.id, title: item.title, folder_id: item.folder_id, archived: item.archived, owner_read_until: item.owner_read_until };
+        const { _read_seq, ...rest } = item;
+        return rest;
+      }),
+    ]);
+    const prev_room = state.room;
+    const prev_dir_sig = prev_room ? dir_sig(false) : "";
+    const prev_other_sig = prev_room ? dir_sig(true) : "";
     state.attachment_limit_mib = directory.attachment_limit_mib || 20; // Older sites enforce 20 MiB.
     state.object_storage = directory.object_storage_enabled === true;
     // 0 keeps files until someone deletes them; an older site without the field set no threshold below the limit.
@@ -3326,7 +3338,9 @@ async function refresh_room({ room: read_room = true, quiet_history = false, che
     settle_destructions();
     warn_expiring_rooms();
     render_rooms();
-    publish_view(state.room ? { deferrable: true } : undefined);
+    const dir_changed = !prev_room || prev_room !== state.room
+      || (reading ? prev_other_sig !== dir_sig(true) : prev_dir_sig !== dir_sig(false));
+    if (dir_changed) publish_view(state.room ? { deferrable: true } : undefined);
     if (directory.last_room !== undefined && !state.room) state.last_room = directory.last_room;
     // A room being destroyed leaves on its own once it has dissolved; a refresh meanwhile does not switch away under it.
     if (state.room && !state.rooms.some((item) => item.id === state.room.id) && !state.destroying.has(state.room.id)) return select_room(visible_rooms()[0]?.id);
@@ -9918,14 +9932,18 @@ async function load_relay_media(media, { fresh = false, relay_only = false } = {
   };
   // A Markdown file's images all queue when it opens, so time spent waiting behind the others would count against
   // the later ones; they are not timed (#26089).
+  const image = media.tagName === "IMG";
   const deadline = media.closest("[data-markdown-image]") ? 0
     : setTimeout(() => { mark_failed(); release_relay_media(media); }, RELAY_MEDIA_TIMEOUT_MS);
   const release = () => {
     clearTimeout(deadline);
-    if (relay_media_reads.get(media) === release) relay_media_reads.delete(media);
+    if (relay_media_reads.get(media) === release) {
+      relay_media_reads.delete(media);
+      if (image) box.removeAttribute("data-relay-loading");
+    }
   };
   relay_media_reads.set(media, release);
-  const image = media.tagName === "IMG";
+  if (image) box.setAttribute("data-relay-loading", "");
   const control = image ? box : box.querySelector("[data-attachment-more]") || box.querySelector("a[data-attachment-id]");
   const file = control && path.endsWith("/content") && relay_attachment_path(path) ? attachment_link_file(control) : null;
   if (file && !image && !file.content_type) file.content_type = `${media.tagName.toLowerCase()}/unknown`;

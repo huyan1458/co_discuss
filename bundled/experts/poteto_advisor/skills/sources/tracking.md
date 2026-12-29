@@ -33,6 +33,7 @@
 - `pstack` 仓库中其余技能（如 `architect`、`arena`、`blast-radius`、`recall`、`statechart` 等）尚未纳入，后续按需增量补齐。
 
 ## 4. 变更日志
+- `2026-12-29`：按“落在实际使用场景、不堆概念名词”重整 `prompt-sharpening/SKILL.md`（第一屏直接给可复制提示词，最多 1 行歧义提醒，依据放末尾；移除邻近学科类比与术语标题），保留 `agent-harness-audit` 不新增额外 Skill。
 - `2026-12-28`（补）：基于 56 分钟访谈（[huxlab #2132497692970598434](https://x.com/huxlab/status/2132497692970598434) / `en.vtt` 与抽帧 `08_benny_cloud.jpg`、`14_five_layers.jpg` 核对），在 `agent-harness-audit` 步骤 1 补入一行「功能地图」（用户视角入口、快捷键、`data-*`、异步态等待条件）。
 - `2026-12-28`：经聚合接口（Monid）复核 `@poteto` X 回复串（`2117437607940681849`、`2128593148456898836`、`2128595523787431957`、`2130046873268334977`、`2109110547824378140`），据此降权 `agent-harness-audit` 第 4 步 `interrogate`，补入先修循环再自动化、今日 Top 1 收口与 `no-prose` 先出报告防误删提示；同步 `bundled/experts/poteto_advisor/skills/`。
 - `2026-12-24`：按统一 `skills/sources/` 三件套标准重构本文件；新增 `views.md` 与主卡 `## 核心观点`（5 条，与 `soul` 分工去重），补入 `2026-11-03`「对抗式评审浪费 token」原帖归档。

@@ -247,25 +247,34 @@ export function parseLedgerSummary(ledgerText) {
   let section = "";
   for (const raw of lines) {
     const line = raw.trim();
-    if (/^##\s+(?:1\.|一[、.])/.test(line) || /检索词效度|搜索词表/.test(line) && /^#{2,3}\s+/.test(line)) {
+    if (/^(?:##\s+(?:1\.|一[、.])(?!.*(?:防风控|方法论))|#{2,3}\s+.*(?:检索词效度|搜索词效度|搜索词表))/.test(line)) {
       section = "search"; continue;
     }
-    if (/^##\s+(?:2\.|二[、.])/.test(line) || /已核验岗位库|重点关注岗位/.test(line) && /^#{2,3}\s+/.test(line)) {
+    if (/^(?:##\s+(?:2\.|二[、.])(?!.*(?:检索词效度|搜索词效度|搜索词表))|#{2,3}\s+.*(?:已核验岗位|重点关注岗位|高匹配可投靶单))/.test(line)) {
       section = "jobs"; continue;
     }
-    if (/^###?\s+(?:3\.|三[、.]|B[.)、])/.test(line) || /已排雷名单|排雷清单/.test(line) && /^#{2,3}\s+/.test(line)) {
+    if (/^(?:###?\s+(?:3\.|三[、.]|B[.)、])(?!.*(?:已核验岗位|情报库))|#{2,3}\s+.*(?:已排雷|排雷清单|谨慎名单))/.test(line)) {
       section = "blacklist"; continue;
     }
     if (/^##\s+/.test(line)) {
       section = ""; continue;
     }
     if (!line.startsWith("|") || line.includes("---")) continue;
-    if (/^\|\s*(关键词|日期|对象|词)\s*\|/.test(line)) continue;
+    if (/^\|\s*(关键词|等级|排雷日期|入库日期|日期|对象|词|参数\s*\/\s*操作)\s*\|/.test(line)) continue;
     if (section === "search") {
       searchRows += 1;
       if (/(证伪|停用|暂避|弃用)/.test(line)) {
         const cols = line.split("|").map((c) => c.trim()).filter(Boolean);
-        if (cols[0]) bannedTerms.push(cols[0].replace(/^[`'「『"]|[`'」』"]$/g, ""));
+        // 兼容「第 1 列为关键词」或「第 1 列为等级、第 3 列含 query="词"」两种台账表结构
+        const queryMatches = [...line.matchAll(/query\s*=\s*["'“”]([^"'“”]+)["'“”]|\/\s*["'“”]([^"'“”]+)["'“”]/g)];
+        if (queryMatches.length > 0) {
+          for (const m of queryMatches) {
+            const term = (m[1] || m[2] || "").trim();
+            if (term) bannedTerms.push(term);
+          }
+        } else if (cols[0] && !/(证伪|停用|暂避|弃用|\*\*)/.test(cols[0])) {
+          bannedTerms.push(cols[0].replace(/^[`'「『"]|[`'」』"]$/g, ""));
+        }
       }
     } else if (section === "jobs") {
       jobRows += 1;
@@ -294,10 +303,13 @@ export function extractBannedTermsFromProfileAndLedger(profileText, ledgerText =
         const expMatch = t.match(EXPIRY_RE);
         if (expMatch && expMatch[1] < curDate) continue; // 已过期不再拦截
         if (!/(证伪|停用|暂避|弃用)/.test(t)) continue;
-        const quoted = t.match(/[「『"']([^「『"'，,；;]{2,20})[」』"']/g) || [];
+        const quoted = t.match(/[「『"']([^「『"'，,；;]{2,30})[」』"']/g) || [];
         for (const q of quoted) {
-          const clean = q.slice(1, -1).trim();
-          if (clean) terms.add(clean);
+          const inner = q.slice(1, -1).trim();
+          for (const part of inner.split(/\s*[/｜|、]\s*/)) {
+            const clean = part.trim();
+            if (clean.length >= 2) terms.add(clean);
+          }
         }
       }
     }

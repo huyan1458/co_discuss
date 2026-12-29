@@ -165,6 +165,7 @@ export function resolvePaths(opts = {}) {
 }
 
 // ── 账号指纹防串主号锁（绝不存明文 Cookie / 手机号） ───────────────────
+const SELF_SCRIPT_PATH = fileURLToPath(import.meta.url);
 const MAIN_ACCOUNT_SCAN_WARNING = "⚠️ 请务必用【备用侦察小号】扫码！严禁在此窗口扫码登录你的求职主号！";
 const STOKEN_REFRESH_THRESHOLD_MINUTES = 20;
 
@@ -178,7 +179,11 @@ export function computeAccountFingerprint(zpData = {}) {
   if (!stableId) return null;
   const display = String(zpData.showName || zpData.name || "").trim();
   const hash = crypto.createHash("sha256").update(`boss-alt-guard:${stableId}`, "utf8").digest("hex").slice(0, 16);
-  const maskedDisplay = display ? `${display[0]}${"*".repeat(Math.max(1, display.length - 1))}` : "已登录账号";
+  const idTail = stableId.length >= 4 ? `ID尾号:${stableId.slice(-4)}` : "";
+  const baseMask = display
+    ? (display.length >= 3 ? `${display[0]}*${display.slice(-1)}` : `${display[0]}*`)
+    : "已登录账号";
+  const maskedDisplay = idTail ? `${baseMask}（${idTail}）` : baseMask;
   return { fingerprint: hash, masked_display: maskedDisplay, id_kind: encryptId ? "encryptUserId" : "userId" };
 }
 
@@ -227,7 +232,8 @@ export function checkOrRecordAccountGuard(guardPath, zpData) {
       status: "pending_first_confirm",
       detected_fingerprint: info.fingerprint,
       detected_masked_display: info.masked_display,
-      message: `当前 9222 浏览器登录的是【${info.masked_display}】，请人工确认这确实是你的【备用侦察小号】而非求职主号后，运行 boss_recon.mjs confirm-account 完成首次绑定！`,
+      confirm_command: `node "${SELF_SCRIPT_PATH}" confirm-account`,
+      message: `当前 9222 浏览器登录的是【${info.masked_display}】，请目视打开的 9222 窗口确认这确实是你的【备用侦察小号】而非求职主号后，运行 node "${SELF_SCRIPT_PATH}" confirm-account 完成首次绑定！`,
     };
   }
   if (existing.fingerprint !== info.fingerprint) {
@@ -254,7 +260,8 @@ export function checkOrRecordAccountGuard(guardPath, zpData) {
       ok: false,
       code: existing.status === "pending_first_confirm" ? "ACCOUNT_FIRST_CONFIRM_REQUIRED" : "ACCOUNT_CHANGED_GUARD",
       status: existing.status,
-      message: `账号绑定待人工确认（当前检测到【${existing.detected_masked_display || info.masked_display}】），请人工核实确为备用小号后运行 confirm-account。`,
+      confirm_command: `node "${SELF_SCRIPT_PATH}" confirm-account`,
+      message: `账号绑定待人工确认（当前检测到【${existing.detected_masked_display || info.masked_display}】），请目视 9222 窗口确认确为备用小号后运行 node "${SELF_SCRIPT_PATH}" confirm-account。`,
     };
   }
   return { ok: true, status: "matched", fingerprint: info.fingerprint, masked_display: info.masked_display };

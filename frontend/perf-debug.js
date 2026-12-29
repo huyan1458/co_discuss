@@ -331,7 +331,7 @@ export function start_perf_monitor() {
   click_listener = (event) => {
     if (!perf_debug_recording.value) return;
     const target = event.target instanceof Element ? event.target.closest("button, [role='tab'], [role='menuitem']") : null;
-    if (!target || target.closest(".perf-hud")) return;
+    if (!target || target.closest(".perf-hud, .perf-hud-menu")) return;
     const label = (target.getAttribute("aria-label") || target.textContent || target.className || "").trim().replace(/\s+/g, " ").slice(0, 48);
     if (label) push_log("action", undefined, label);
   };
