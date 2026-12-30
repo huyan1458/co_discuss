@@ -2,6 +2,12 @@
 
 This changelog records major changes by npm package version. Entries before 0.5.0 cover selected milestones. The Chinese edition is available in `CHANGELOG.zh-CN.md`. The version number at the top left of the website links to the changelog.
 
+## 0.7.45 (2026-12-30 14:46)
+
+- Changed: The “Scheduling” tab is now shown only in MOSS group windows and hidden in main and direct-message windows.
+- Changed: Cross-room search results now load in batches with a “Show more rooms” button to stay responsive on large result sets.
+- Fixed: Fixed dismissing MOSS proactive report items failing due to a malformed request payload.
+
 ## 0.7.44 (2026-12-30 13:55)
 
 - New: Added the “Work brief and daily reviews” skill for the main MOSS window to track daily priorities and send morning and evening briefs.
