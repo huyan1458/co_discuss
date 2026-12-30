@@ -2,6 +2,12 @@
 
 This changelog records major changes by npm package version. Entries before 0.5.0 cover selected milestones. The Chinese edition is available in `CHANGELOG.zh-CN.md`. The version number at the top left of the website links to the changelog.
 
+## 0.7.43 (2026-12-30 12:15)
+
+- Changed: Question answer cards now show their status and include a collapsible “View context” section for the original explanation.
+- Changed: Forum browsing now downloads Xiaohongshu post images by default with quick read, and adds login-free quick read for Douyin and Jike.
+- Changed: The “Job Hunter” workflow now uses lightweight format quick-checks with high-stakes replies reviewed by another model from a recruiter’s perspective.
+
 ## 0.7.42 (2026-12-30 01:12)
 
 - Changed: On phones, message card actions are grouped into the “…” menu with short text labels.
