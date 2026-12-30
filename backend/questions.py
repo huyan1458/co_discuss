@@ -810,21 +810,45 @@ def request_context(connection, request):
     return {"question": context}
 
 
+def explanation_for_message(connection, room_id, message_id):
+    """Metadata for a non-blocking question's folded explanation message."""
+    row = connection.execute("""SELECT id,execution_id,status,answer_message_id,request_message_id
+        FROM room_questions WHERE room_id=? AND message_id=? AND contract='supplement' AND execution_id>0""",
+        (room_id, message_id)).fetchone()
+    if not row:
+        return None
+    event_row = connection.execute("""SELECT kind FROM question_events WHERE question_id=?
+        AND kind IN ('answered','recommend','delegate','skipped') ORDER BY id DESC LIMIT 1""",
+        (row["id"],)).fetchone()
+    status = "skipped" if (row["status"] == "cancelled" and event_row and event_row["kind"] == "skipped") else row["status"]
+    return {"id": row["id"], "execution_id": row["execution_id"], "status": status,
+            "answer_message_id": row["answer_message_id"] or row["request_message_id"] or None}
+
+
 def answered_by(connection, room_id, message_id):
     """The question an owner message answered, for the page's question-answer card; None for any other message.
 
     Read from the question's own events, so an earlier "recommend" or "delegate" message keeps its question after a
     later answer moves `request_message_id` on.
     """
-    row = connection.execute("""SELECT q.id,q.asker,q.items,e.kind,e.detail FROM question_events e
+    row = connection.execute("""SELECT q.id,q.asker,q.items,q.status,q.contract,q.message_id AS explanation_message_id,
+        e.kind,e.detail,m.text AS explanation_text,
+        EXISTS(SELECT 1 FROM message_withdrawals w WHERE w.message_id=q.message_id) AS explanation_withdrawn
+        FROM question_events e
         JOIN room_questions q ON q.id=e.question_id
+        LEFT JOIN messages m ON m.id=q.message_id AND m.room_id=q.room_id
         WHERE q.room_id=? AND e.kind IN ('answered','recommend','delegate','skipped') AND json_extract(e.detail,'$.message_id')=?
         ORDER BY e.id LIMIT 1""", (room_id, message_id)).fetchone()
     if not row:
         return None
     record = json.loads(row["detail"])
-    return {"id": row["id"], "asker": row["asker"], "questions": stored_items(row), "action": record.get("action", "answer"),
-            "answers": record.get("answers", []), "text": record.get("text", "")}
+    status = "skipped" if (row["status"] == "cancelled" and row["kind"] == "skipped") else row["status"]
+    result = {"id": row["id"], "asker": row["asker"], "questions": stored_items(row), "action": record.get("action", "answer"),
+              "answers": record.get("answers", []), "text": record.get("text", ""), "status": status,
+              "explanation_message_id": row["explanation_message_id"] or None}
+    if row["contract"] == "supplement" and not row["explanation_withdrawn"] and (row["explanation_text"] or "").strip():
+        result["explanation"] = row["explanation_text"]
+    return result
 
 
 def room_questions_view(connection, room_id):

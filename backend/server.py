@@ -4073,11 +4073,8 @@ def message_with_attachments(connection, row, owner=False):
     if media_meta:
         message["media_request"] = json.loads(media_meta)
     if not message["withdrawn"] and not message.get("execution_id") and message["source"] in ("cli", "api"):
-        explanation = connection.execute("""SELECT id,execution_id FROM room_questions
-            WHERE room_id=? AND message_id=? AND contract='supplement' AND execution_id>0""",
-            (message["room_id"], message["id"])).fetchone()
-        if explanation:
-            message["question_explanation"] = dict(explanation)
+        if explanation := questions.explanation_for_message(connection, message["room_id"], message["id"]):
+            message["question_explanation"] = explanation
     if message["source"] == "user" and message["author"] == "用户":
         if answered := questions.answered_by(connection, message["room_id"], message["id"]):
             message["question_answer"] = answered

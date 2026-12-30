@@ -62,9 +62,16 @@ class QuestionTests(base.HostRoomTests):
         for _ in range(2):
             receipt = self.ask("Codex", execution, contract="supplement", blocking=False)[1]
             q = receipt["question_id"]
-            self.assertEqual(self.answer_question(q, 1, action="skip")[0], 201)
+            skipped = self.answer_question(q, 1, action="skip")
+            self.assertEqual(skipped[0], 201)
             msg = self.request(f"{self.path}/messages/{receipt['message_id']}")[1]
-            self.assertEqual(msg["question_explanation"], {"id": q, "execution_id": execution})
+            self.assertEqual(msg["question_explanation"], {
+                "id": q, "execution_id": execution, "status": "skipped", "answer_message_id": skipped[1]["message_id"],
+            })
+            answer_card = self.request(f"{self.path}/messages/{skipped[1]['message_id']}")[1]["question_answer"]
+            self.assertEqual(answer_card["status"], "skipped")
+            self.assertEqual(answer_card["explanation_message_id"], receipt["message_id"])
+            self.assertIn("explanation", answer_card)
             self.assertIn(("Codex", "ask", "delivering"), self.requests())
 
     def test_a_relay_gate_moves_only_on_its_answer_and_counts_one_pass(self):

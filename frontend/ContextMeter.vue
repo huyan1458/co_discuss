@@ -144,8 +144,11 @@ const label = computed(() => fraction.value === null ? t('上下文已用 {used}
         <rect class="context-meter-track" x="0" y="0" :width="BAR.width" :height="BAR.height" :rx="BAR.height / 2" />
         <rect class="context-meter-fill" x="0" y="0" :width="Math.max(BAR.width * fraction, BAR.height)" :height="BAR.height" :rx="BAR.height / 2" />
       </svg>
-      <span v-else-if="mode === 'row'" class="context-meter-bar-spacer" aria-hidden="true" />
-      <span v-if="mode === 'row' ? short_figure : percent" class="context-meter-figure">{{ mode === 'row' ? short_figure : percent }}</span>
+      <template v-if="mode === 'row' && fraction === null">
+        <span class="context-meter-figure is-in-bar-slot">{{ short_figure }}</span>
+        <span class="context-meter-figure is-empty-slot" aria-hidden="true" />
+      </template>
+      <span v-else-if="mode === 'row' ? short_figure : percent" class="context-meter-figure">{{ mode === 'row' ? short_figure : percent }}</span>
       <span v-if="mode === 'full'" class="context-meter-muted">{{ summary }}</span>
       <!-- Last, so its changing width never moves the bar or the figures; keep muted bars when cold so expiry is explicit. -->
       <span v-if="fresh && mode === 'full'" class="cache-fresh" :class="`is-${fresh.state}`" :title="fresh_text"><CacheSignal :state="fresh.state" :bars="fresh_bars" />{{ fresh_short }}</span>
@@ -205,8 +208,8 @@ const label = computed(() => fraction.value === null ? t('上下文已用 {used}
       </div>
     </template>
   </UPopover>
-  <!-- Never read yet: keep the bar slot empty (no empty track that could read as 0%), while showing the cache signal and a faint — figure aligned with the percentage column (#42005, #42213). -->
-  <span v-else-if="mode === 'row'" class="context-meter is-placeholder" :class="{ 'has-cache-slot': Boolean(slot_state), 'has-empty-figure': Boolean(member) }" data-mode="row"><span class="cache-slot" :title="slot_text || undefined" :role="slot_state ? 'img' : undefined" :aria-label="slot_state ? slot_text : undefined" :aria-hidden="!slot_state || undefined"><CacheSignal v-if="slot_state" :state="slot_state" :bars="fresh_bars" /></span><span class="context-meter-bar-spacer" aria-hidden="true" /><span class="context-meter-figure" :title="member ? t('未上报上下文用量') : undefined" :aria-label="member ? t('未上报上下文用量') : undefined" :aria-hidden="!member || undefined">{{ member ? '—' : '' }}</span></span>
+  <!-- Never read yet: show the cache signal and put the faint — left-aligned in the bar slot (never an empty track that could read as 0%), leaving the percentage column blank (#42005, #42213). -->
+  <span v-else-if="mode === 'row'" class="context-meter is-placeholder" :class="{ 'has-cache-slot': Boolean(slot_state), 'has-empty-figure': Boolean(member) }" data-mode="row"><span class="cache-slot" :title="slot_text || undefined" :role="slot_state ? 'img' : undefined" :aria-label="slot_state ? slot_text : undefined" :aria-hidden="!slot_state || undefined"><CacheSignal v-if="slot_state" :state="slot_state" :bars="fresh_bars" /></span><span class="context-meter-figure is-in-bar-slot" :title="member ? t('未上报上下文用量') : undefined" :aria-label="member ? t('未上报上下文用量') : undefined" :aria-hidden="!member || undefined">{{ member ? '—' : '' }}</span><span class="context-meter-figure is-empty-slot" aria-hidden="true" /></span>
 </template>
 
 <style>
@@ -219,7 +222,6 @@ const label = computed(() => fraction.value === null ? t('上下文已用 {used}
 .context-meter[data-mode="row"] { margin: 0 -2px; padding: 0 2px; }
 /* 8px more than the reading's own gap keeps the signal and the context bar from reading as one. */
 .cache-slot { display: inline-flex; flex: none; align-items: center; justify-content: center; width: 14px; height: 14px; margin-right: 8px; }
-.context-meter-bar-spacer { display: inline-block; flex: none; width: 28px; height: 3px; }
 .context-meter[data-mode="row"] .context-meter-figure { margin-left: 2px; }
 /* Three ascending signal bars (#38106): muted teal-green while warm, amber on the last bar when expiring, neutral solid
    for unlit/cold bars, and bars with a small corner × when no freshness estimate is available (#41983). */
@@ -232,11 +234,12 @@ const label = computed(() => fraction.value === null ? t('上下文已用 {used}
 /* The right column stacks one per member: "上下文" and a fixed-width figure, so every row's reading lines up whatever the
    percentage (#16194, #37115). */
 .context-meter[data-mode="row"] { justify-content: flex-start; gap: 2px; }
-/* 32px holds "100%", "999K", "49%", and "—" on the exact same width so all three columns (signal, bar, figure) align vertically (#42213). */
+/* 32px holds "100%" / "49%" in the percentage column; rows without a bar put "—" or "12K" left-aligned in the 28px bar slot right beside the signal icon. */
 .context-meter[data-mode="row"] .context-meter-figure { flex: none; width: 32px; text-align: right; }
+.context-meter[data-mode="row"] .context-meter-figure.is-in-bar-slot { width: 28px; margin-left: 0; text-align: left; }
 .context-meter.is-placeholder { visibility: hidden; cursor: default; }
 .context-meter.is-placeholder.has-cache-slot .cache-slot { visibility: visible; cursor: help; }
-.context-meter.is-placeholder.has-empty-figure .context-meter-figure { visibility: visible; color: color-mix(in oklab, var(--ui-text-dimmed) 68%, var(--ui-border)); cursor: help; }
+.context-meter.is-placeholder.has-empty-figure .context-meter-figure:not(.is-empty-slot) { visibility: visible; color: color-mix(in oklab, var(--ui-text-dimmed) 68%, var(--ui-border)); cursor: help; }
 .context-meter:hover, .context-meter[aria-expanded="true"] { background: var(--ui-bg-elevated); color: var(--ui-text-muted); }
 /* The bar: a faint track filled as far as the context is used; grey, amber from 80%, red from 95% (#16956). */
 .context-meter svg { flex: none; }

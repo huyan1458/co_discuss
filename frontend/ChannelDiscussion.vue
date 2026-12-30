@@ -6482,8 +6482,9 @@ function copy_message(message) { act("copy", `${view.value.room_site}/r/${room.v
                   :loading="is_running('change_member') && stopping_member === message.member_id" @click="stop_member(message)"><span v-if="!(is_running('change_member') && stopping_member === message.member_id)" class="channel-stop-square" /></UButton></UTooltip>
             </span>
           </div>
-          <LiveClock :message="message" v-slot="{ work }"><ul v-if="work.tools?.length || background_running(message)" class="channel-working-tools" :aria-label="t('工具调用次数')">
+          <LiveClock :message="message" v-slot="{ work }"><ul v-if="work.tools?.length || question_layout.groups.get(message.id)?.length || background_running(message)" class="channel-working-tools" :aria-label="t('工具调用次数')">
             <li v-for="item in work.tools" :key="`${item.phase}:${item.tool}`"><span>{{ tool_label(item) }} ×</span><span class="channel-working-tool-count" role="img" :aria-label="String(item.count)"><FlipDigit v-for="(digit, index) in String(item.count)" :key="String(item.count).length - index" :digit="digit" /></span></li>
+            <li v-if="question_layout.groups.get(message.id)?.length"><span>question_ask ×</span><span class="channel-working-tool-count" role="img" :aria-label="String(question_layout.groups.get(message.id).length)"><FlipDigit v-for="(digit, index) in String(question_layout.groups.get(message.id).length)" :key="String(question_layout.groups.get(message.id).length).length - index" :digit="digit" /></span></li>
             <!-- Background work shows here only as a count; the list itself is in the private chat (user 2026-11-26, #13168). -->
             <!-- Its digits turn like the tool counts beside it, so the line reads as one set (user 2026-11-26, #13175). -->
             <li v-if="background_running(message)" :title="t('后台还有 {value1} 项工作在运行，明细见私聊', { value1: background_running(message) })"><span>{{ t('后台') }} ×</span><span class="channel-working-tool-count" role="img" :aria-label="String(background_running(message))"><FlipDigit v-for="(digit, index) in String(background_running(message))" :key="String(background_running(message)).length - index" :digit="digit" /></span></li>
@@ -6498,11 +6499,6 @@ function copy_message(message) { act("copy", `${view.value.room_site}/r/${room.v
               <button v-if="work.notes > 1" type="button" class="channel-working-count" :aria-expanded="open_working_notes.has(message.execution_id)" :aria-label="open_working_notes.has(message.execution_id) ? t('收起过程说明') : t('展开全部 {value1} 段过程说明', { value1: work.notes })" @click.stop="toggle_working_notes(message.execution_id)">{{ t('{value1} 段', { value1: work.notes }) }}<UIcon name="i-lucide-chevron-down" /></button>
             </p>
           </div></LiveClock>
-          <details v-for="note in question_layout.groups.get(message.id)" :key="note.id" :open="!!message.working"
-              :id="String(note.id)" :data-message-id="note.id" class="question-explanation">
-              <summary>{{ t('提问说明 · 问题 #{id}', { id: note.question_explanation.id }) }} · #{{ note.id }}</summary>
-              <div :id="`channel-answer-${note.id}`" class="channel-message-text markdown-body" v-html="note.rendered_text"></div>
-            </details>
           <!-- Tool requests beyond the member's level wait here for the owner (plan 权限模型重构 §4.4). -->
           <ExecutionApprovals v-if="!is_share && (execution_of(message.execution_id)?.approvals?.length || execution_of(message.execution_id)?.waiting_approval)" :execution="execution_of(message.execution_id)" :room-id="current_room_id" :can-decide="can_manage" />
           <component :is="item.assist ? MossAssistCard : ExperienceDocProposal" v-for="item in document_proposals.by_execution.get(message.execution_id) || []" :key="`${view.file_cache_scope}:${current_room_id}:${item.assist ? 'assist' : 'doc'}:${item.id}`" :item="item" />
@@ -6650,11 +6646,6 @@ function copy_message(message) { act("copy", `${view.value.room_site}/r/${room.v
             <div v-if="!message.media_request && card.attachments?.length" v-html="bridge.attachment_markup(card.attachments)"></div>
             <AnswerFiles v-if="!is_share" :staged-only="!card.execution_started_at" :message="message" :room-id="current_room_id" :started-at="card.execution_started_at" :finished-at="card.execution_finished_at" :delivered-files="card.delivered_files" :attachments="card.attachments || []" />
             <AnswerSites :message="message" :room-id="current_room_id" :execution-id="message.execution_id || 0" />
-            <details v-for="note in question_layout.groups.get(message.id)" :key="note.id" :open="!!message.working"
-              :id="String(note.id)" :data-message-id="note.id" class="question-explanation">
-              <summary>{{ t('提问说明 · 问题 #{id}', { id: note.question_explanation.id }) }} · #{{ note.id }}</summary>
-              <div :id="`channel-answer-${note.id}`" class="channel-message-text markdown-body" v-html="note.rendered_text"></div>
-            </details>
             <!-- How long it took sits with the run's other costs at the foot, not in the head (Fable #17111): on a phone the head's
                  second row then has room for the whole model name. -->
             <!-- The dispatch rating's 👍👎 end the process line rather than take a row of their own (#17214). -->
@@ -7108,21 +7099,6 @@ function copy_message(message) { act("copy", `${view.value.room_site}/r/${room.v
 .channel-filter-count:lang(en) { inline-size: max-content; }
 /* Keep any child's trailing margin inside the measured box, independent of card style. */
 .channel-message-group.transcript-row { display: flow-root; contain: style; }
-.question-explanation { margin-block: 6px; padding: 3px 10px; border-left: 2px solid color-mix(in srgb, var(--ui-border-accented) 70%, transparent); min-width: 0; overflow-wrap: anywhere; }
-.question-explanation > summary { cursor: pointer; width: fit-content; font-size: 12px; line-height: 20px; color: var(--ui-text-muted); }
-.question-explanation > summary:hover { color: var(--ui-text); }
-.question-explanation[open] > summary { margin-bottom: 4px; }
-.question-explanation > .channel-message-text,
-:root[data-theme="channel-light"] .question-explanation > .channel-message-text { margin-top: 0; font-size: calc(13px * var(--card-text-scale, 1)); line-height: 1.55; color: var(--ui-text-muted); }
-.question-explanation > .channel-message-text :deep(p),
-.question-explanation > .channel-message-text :deep(li),
-.question-explanation > .channel-message-text :deep(blockquote) { line-height: 1.55; }
-.question-explanation > .channel-message-text :deep(p) { margin-bottom: 6px; }
-.question-explanation > .channel-message-text :deep(:is(h1, h2, h3, h4, h5, h6)) { font-size: 1em; font-weight: 600; margin-block: 8px 4px; }
-@media (max-width: 700px) {
-  .question-explanation > .channel-message-text,
-  :root[data-theme="channel-light"] .question-explanation > .channel-message-text { font-size: calc(12px * var(--card-text-scale, 1)); }
-}
 .channel-message-group.transcript-row-windowed :deep([data-message-id]) { content-visibility: visible; }
 .channel-free-recipients { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; min-width: 0; font-size: 12px; color: var(--ui-text-muted); }
 .channel-free-recipients button { min-height: 24px; padding: 0 8px; border: 1px solid transparent; border-radius: 4px; color: var(--ui-text-muted); transition: background .12s, color .12s; }
