@@ -1,6 +1,6 @@
 # 贡献指南
 
-先读 [README](../README.md) 和 [架构说明](../docs/architecture.md)，按改动范围查阅工作流、CLI 或部署文档。项目以中文说明设计和使用方法，代码标识符使用英文。AI 协作还应遵循 [AGENTS.md](../AGENTS.md)。以下命令均在仓库根目录执行。
+先读 [README](../README.md) 和 [架构说明](../docs/architecture.md)，按改动范围查阅工作流、CLI 或部署文档。项目以中文说明设计和使用方法，代码标识符使用英文。以下命令均在仓库根目录执行。
 
 ## 开发环境
 
