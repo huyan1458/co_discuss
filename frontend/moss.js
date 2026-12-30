@@ -412,10 +412,7 @@ export function load_moss_work(bridge, room_id) {
 export async function dismiss_moss_work(bridge, room_id, payload) {
   const key = JSON.stringify([moss_scope_state.key, room_id]);
   const entry = moss_work.get(key);
-  const result = await bridge.request(`/api/rooms/${encodeURIComponent(room_id)}/steward-work/dismiss`, {
-    method: "POST",
-    body: JSON.stringify(payload),
-  });
+  const result = await bridge.request(`/api/rooms/${encodeURIComponent(room_id)}/steward-work/dismiss`, payload);
   if (entry && Array.isArray(result?.items)) entry.items = result.items;
   return result;
 }

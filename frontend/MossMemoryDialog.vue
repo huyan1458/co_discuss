@@ -11,6 +11,7 @@ import {
   utf8_bytes,
 } from "./moss-room-settings.js";
 
+defineOptions({ name: "MossMemoryDialog" });
 const VIEW_PREF_KEY = "codiscuss.mossMemoryView";
 
 const props = defineProps({
@@ -20,12 +21,17 @@ const props = defineProps({
   loading: Boolean,
   editable: Boolean,
   clearFlow: Boolean,
+  embedded: Boolean,
+  inModal: Boolean,
+  active: { type: Boolean, default: true },
   save: { type: Function, required: true },
   reload: { type: Function, required: true },
 });
 
-const emit = defineEmits(["return-clear"]);
+const emit = defineEmits(["return-clear", "close-modal"]);
 const open = defineModel("open", { type: Boolean, default: false });
+const inner_ref = ref(null);
+const is_live = computed(() => props.embedded && props.active);
 
 const draft = ref("");
 const base_text = ref("");
@@ -42,6 +48,9 @@ const scope_bar_ref = ref(null);
 let opener = null;
 let return_after_discard = false;
 let return_step_after_discard = 1;
+let initialized = false;
+let view_mode_chosen = false;
+let resolved_default_view = false;
 
 function read_is_mobile() {
   return typeof window !== "undefined" && window.matchMedia("(max-width: 640px)").matches;
@@ -58,6 +67,8 @@ function read_saved_view() {
 function set_view_mode(mode) {
   if (is_mobile.value && mode === "split") mode = "preview";
   view_mode.value = mode;
+  view_mode_chosen = true;
+  resolved_default_view = true;
   if (!is_mobile.value) {
     try { localStorage.setItem(VIEW_PREF_KEY, mode); } catch { /* ignore */ }
   }
@@ -175,6 +186,15 @@ const size_summary = computed(() => t("{used} / {limit} KB", {
 }));
 const byte_detail = computed(() => t("（{bytes} 字节）", { bytes: current_bytes.value }));
 
+function apply_default_view_mode() {
+  if (is_mobile.value) {
+    view_mode.value = has_content.value ? "preview" : "edit";
+  } else {
+    view_mode.value = has_content.value ? read_saved_view() : "edit";
+  }
+  if (has_content.value) resolved_default_view = true;
+}
+
 function sync_from_prop(initial = false) {
   const incoming = props.memory?.text || "";
   if (initial) {
@@ -183,41 +203,68 @@ function sync_from_prop(initial = false) {
     external_update_text.value = null;
     return;
   }
-  if (props.memory?.error) return;
   if (incoming === base_text.value) return;
   if (!dirty.value) {
     draft.value = incoming;
     base_text.value = incoming;
     external_update_text.value = null;
-  } else if (incoming !== draft.value) {
+    if (is_live.value && !view_mode_chosen && !resolved_default_view && incoming.trim()) {
+      apply_default_view_mode();
+    }
+  } else if (incoming !== draft.value && !props.memory?.error) {
     external_update_text.value = incoming;
   }
 }
 
-watch(open, (shown) => {
-  editor_focused.value = false;
-  if (!shown) {
-    compare_open.value = false;
-    discarding.value = false;
-    return_after_discard = false;
-    return;
-  }
-  opener = document.activeElement;
+function init_workbench() {
+  initialized = true;
   is_mobile.value = read_is_mobile();
-  sync_from_prop(true);
+  view_mode_chosen = false;
+  resolved_default_view = false;
+  if (!dirty.value) sync_from_prop(true);
+  else sync_from_prop(false);
   compare_open.value = false;
   discarding.value = false;
+  editor_focused.value = false;
   return_after_discard = false;
-  if (is_mobile.value) {
-    view_mode.value = has_content.value ? "preview" : "edit";
-  } else {
-    view_mode.value = has_content.value ? read_saved_view() : "edit";
-  }
-  if (!saving.value) void props.reload();
-}, { immediate: true });
+  apply_default_view_mode();
+}
+
+watch(open, (shown) => {
+  if (props.embedded) return;
+  if (shown) opener = document.activeElement;
+});
+
+if (props.embedded) {
+  watch(() => props.active, (shown, prev) => {
+    if (!shown) {
+      compare_open.value = false;
+      discarding.value = false;
+      editor_focused.value = false;
+      return;
+    }
+    if (!initialized || props.inModal) {
+      init_workbench();
+      if (!saving.value) void props.reload();
+    } else if (prev === false) {
+      is_mobile.value = read_is_mobile();
+      sync_from_prop(false);
+      if (!view_mode_chosen && !resolved_default_view && has_content.value) {
+        apply_default_view_mode();
+      }
+      if (!saving.value) void props.reload();
+    }
+  }, { immediate: true });
+}
 
 watch(() => props.memory?.text, () => {
-  if (!open.value || saving.value) return;
+  if (saving.value) return;
+  if (!is_live.value) {
+    if (!dirty.value && !base_text.value && props.memory?.text) {
+      sync_from_prop(true);
+    }
+    return;
+  }
   sync_from_prop(false);
 });
 
@@ -271,7 +318,15 @@ function dismiss_external_update() {
 }
 
 function request_close(back_to_clear = false, step = 1) {
+  if (!props.embedded) {
+    inner_ref.value?.request_close(back_to_clear, step);
+    return;
+  }
   if (saving.value || discarding.value) return;
+  if (!props.inModal) {
+    if (dirty.value) discarding.value = true;
+    return;
+  }
   const should_return = back_to_clear || props.clearFlow;
   if (dirty.value) {
     return_after_discard = should_return;
@@ -279,23 +334,29 @@ function request_close(back_to_clear = false, step = 1) {
     discarding.value = true;
     return;
   }
-  open.value = false;
+  emit("close-modal");
   if (should_return) emit("return-clear", { step });
 }
 
 function confirm_discard() {
+  if (!props.inModal) {
+    discarding.value = false;
+    draft.value = base_text.value;
+    external_update_text.value = null;
+    return;
+  }
   const go_clear = return_after_discard;
   const step = return_step_after_discard;
   discarding.value = false;
   return_after_discard = false;
   return_step_after_discard = 1;
-  open.value = false;
+  emit("close-modal");
   if (go_clear) emit("return-clear", { step });
 }
 
 function continue_to_clear() {
   if (saving.value || discarding.value || dirty.value || !props.clearFlow) return;
-  open.value = false;
+  emit("close-modal");
   emit("return-clear", { step: 2 });
 }
 
@@ -310,15 +371,19 @@ async function handle_save() {
     }
     base_text.value = draft.value;
     external_update_text.value = null;
-    open.value = false;
-    if (props.clearFlow) emit("return-clear", { step: 2 });
+    if (props.inModal) {
+      emit("close-modal");
+      if (props.clearFlow) emit("return-clear", { step: 2 });
+    }
   } finally {
     saving.value = false;
   }
 }
 
+defineExpose({ request_close });
+
 function handle_keydown(event) {
-  if (!open.value) return;
+  if (!is_live.value) return;
   if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s") {
     event.preventDefault();
     if (can_save.value) void handle_save();
@@ -332,6 +397,7 @@ function handle_keydown(event) {
       compare_open.value = false;
       return;
     }
+    if (!props.inModal) return;
     event.preventDefault();
     event.stopPropagation();
     request_close(props.clearFlow, 1);
@@ -352,7 +418,7 @@ function handle_resize() {
 }
 
 function handle_focus_refresh() {
-  if (!open.value || saving.value || props.loading) return;
+  if (!is_live.value || saving.value || props.loading) return;
   void props.reload();
 }
 
@@ -360,7 +426,7 @@ function handle_visibility_refresh() {
   if (document.visibilityState === "visible") handle_focus_refresh();
 }
 
-watch(open, (shown) => {
+watch(is_live, (shown) => {
   if (shown) {
     document.addEventListener("keydown", handle_keydown, true);
     document.addEventListener("pointerdown", handle_pointer_down, true);
@@ -397,11 +463,8 @@ function restore_focus(event) {
 </script>
 
 <template>
-  <UModal :open="open" :title="t('记忆')" :close="false"
-    :content="{ onInteractOutside: (event) => event.preventDefault(), onEscapeKeyDown: (event) => event.preventDefault(), onOpenAutoFocus: focus_dialog, onCloseAutoFocus: restore_focus }"
-    :ui="{ content: 'studio-modal moss-memory-modal', header: 'moss-memory-modal-header', body: 'moss-memory-modal-body', footer: 'moss-memory-modal-footer' }"
-    @update:open="!$event && request_close(clearFlow, 1)">
-    <template #header>
+  <section v-if="embedded" class="moss-memory-surface" :class="{ 'is-in-modal': inModal }" :role="inModal ? undefined : 'tabpanel'" :aria-label="inModal ? undefined : t('记忆')">
+    <header class="moss-memory-modal-header">
       <div class="mem-head">
         <div class="mem-head-left">
           <span class="mem-window-pill">{{ windowTitle }}</span>
@@ -415,12 +478,12 @@ function restore_focus(event) {
             <button type="button" role="tab" :aria-selected="view_mode === 'preview'" @click="set_view_mode('preview')">{{ t("预览") }}</button>
             <button type="button" role="tab" :aria-selected="view_mode === 'edit'" @click="set_view_mode('edit')">{{ t("编辑") }}</button>
           </div>
-          <UButton icon="i-lucide-x" size="xs" color="neutral" variant="ghost" :aria-label="t('关闭')" :title="t('关闭 (Esc)')" :disabled="saving" @click="request_close(clearFlow, 1)" />
+          <UButton v-if="inModal" icon="i-lucide-x" size="xs" color="neutral" variant="ghost" :aria-label="t('关闭')" :title="t('关闭 (Esc)')" :disabled="saving" @click="request_close(clearFlow, 1)" />
         </div>
       </div>
-    </template>
+    </header>
 
-    <template #body>
+    <div class="moss-memory-modal-body">
       <div class="mem-workbench">
         <div ref="scope_bar_ref" class="mem-scope-bar" :class="[scope_config.bar_class, { 'is-compact': editor_focused }]">
           <div class="mem-scope-main">
@@ -534,9 +597,9 @@ function restore_focus(event) {
           </template>
         </div>
       </div>
-    </template>
+    </div>
 
-    <template #footer>
+    <footer class="moss-memory-modal-footer">
       <div class="mem-foot">
         <div class="mem-meter" :class="`is-${tone}`">
           <span class="mem-meter-bar" aria-hidden="true"><i :style="{ width: `${fill_percent}%` }" /></span>
@@ -561,6 +624,13 @@ function restore_focus(event) {
             <UButton v-else size="sm" class="channel-primary-button" :loading="saving" :disabled="!can_save"
               :title="save_button_title" :label="t('保存并继续清空')" @click="handle_save" />
           </template>
+          <template v-else-if="!inModal">
+            <UButton v-if="dirty" color="neutral" variant="ghost" size="sm" :disabled="saving"
+              :label="t('取消')" @click="request_close(false)" />
+            <UButton v-if="view_mode === 'preview' && !dirty && editable" size="sm" class="channel-primary-button" :label="t('编辑')" @click="set_view_mode(is_mobile ? 'edit' : 'split')" />
+            <UButton v-else size="sm" class="channel-primary-button" :loading="saving" :disabled="!can_save"
+              :title="save_button_title" :label="t('保存')" @click="handle_save" />
+          </template>
           <template v-else-if="view_mode === 'preview' && !dirty">
             <UButton v-if="editable" size="sm" class="channel-primary-button" :label="t('编辑')" @click="set_view_mode(is_mobile ? 'edit' : 'split')" />
           </template>
@@ -572,12 +642,25 @@ function restore_focus(event) {
           </template>
         </div>
       </div>
+    </footer>
+
+    <ConfirmDialog v-model:open="discarding" :title="t('放弃未保存的修改？')"
+      :description="t('当前编辑框里有尚未保存的改动，关闭后这些改动将丢失。')"
+      :confirm-label="t('放弃修改')" :cancel-label="t('继续编辑')" danger @confirm="confirm_discard" />
+  </section>
+
+  <UModal v-else :open="open" :title="t('记忆')" :close="false"
+    :content="{ onInteractOutside: (event) => event.preventDefault(), onEscapeKeyDown: (event) => event.preventDefault(), onOpenAutoFocus: focus_dialog, onCloseAutoFocus: restore_focus }"
+    :ui="{ content: 'studio-modal moss-memory-modal', header: 'hidden', body: 'moss-memory-modal-shell', footer: 'hidden' }"
+    @update:open="!$event && request_close(clearFlow, 1)">
+    <template #body>
+      <MossMemoryDialog ref="inner_ref" embedded in-modal :active="open"
+        :window-kind="windowKind" :window-title="windowTitle"
+        :memory="memory" :loading="loading" :editable="editable"
+        :clear-flow="clearFlow" :save="save" :reload="reload"
+        @close-modal="open = false" @return-clear="$emit('return-clear', $event)" />
     </template>
   </UModal>
-
-  <ConfirmDialog v-model:open="discarding" :title="t('放弃未保存的修改？')"
-    :description="t('当前编辑框里有尚未保存的改动，关闭后这些改动将丢失。')"
-    :confirm-label="t('放弃修改')" :cancel-label="t('继续编辑')" danger @confirm="confirm_discard" />
 </template>
 
 <style>
@@ -587,9 +670,11 @@ html .moss-memory-modal, html[data-theme^="channel"] .studio-modal.moss-memory-m
   padding: 0; overflow: hidden; background: var(--ui-bg-elevated);
   border: 1px solid var(--ui-border); border-radius: 12px; box-shadow: 0 24px 68px #0007;
 }
-.moss-memory-modal .moss-memory-modal-header { padding: 10px 14px; border-bottom: 1px solid var(--ui-border-muted); flex-shrink: 0; min-height: 0; }
-.moss-memory-modal .moss-memory-modal-body { flex: 1; min-height: 0; padding: 0; overflow: hidden; display: flex; flex-direction: column; }
-.moss-memory-modal .moss-memory-modal-footer { padding: 0 14px; height: 52px; flex-shrink: 0; border-top: 1px solid var(--ui-border-muted); display: flex; align-items: center; }
+.moss-memory-modal .moss-memory-modal-shell { flex: 1; min-height: 0; padding: 0; display: flex; flex-direction: column; overflow: hidden; }
+.moss-memory-surface { display: flex; flex-direction: column; flex: 1; min-height: 0; min-width: 0; height: 100%; background: var(--ui-bg-elevated); overflow: hidden; }
+.moss-memory-modal-header { padding: 10px 14px; border-bottom: 1px solid var(--ui-border-muted); flex-shrink: 0; min-height: 0; }
+.moss-memory-modal-body { flex: 1; min-height: 0; padding: 0; overflow: hidden; display: flex; flex-direction: column; }
+.moss-memory-modal-footer { padding: 0 14px; height: 52px; flex-shrink: 0; border-top: 1px solid var(--ui-border-muted); display: flex; align-items: center; }
 
 .mem-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; width: 100%; min-width: 0; }
 .mem-head-left { display: flex; align-items: center; gap: 8px; min-width: 0; }
@@ -717,6 +802,6 @@ html[data-theme="channel"] .mem-scope-bar.is-group .mem-scope-text { color: colo
   .mem-chip { height: 32px; padding: 0 10px; font-size: 12px; }
   .mem-subbar-note, .mem-meter-bytes { display: none; }
   .mem-meter-bar { width: 44px; }
-  .moss-memory-modal .moss-memory-modal-footer { padding-bottom: env(safe-area-inset-bottom); height: auto; min-height: 52px; padding-block: 8px; }
+  .moss-memory-modal-footer { padding-bottom: env(safe-area-inset-bottom); height: auto; min-height: 52px; padding-block: 8px; }
 }
 </style>

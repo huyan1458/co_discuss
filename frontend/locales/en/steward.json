@@ -502,5 +502,7 @@
   "+ 私信偏好备忘": "+ DM preferences",
   "## 偏好与边界\n- 重要结论先给一句话摘要，需要细节时再展开。\n": "## Preferences & boundaries\n- Start important conclusions with a one-line summary; expand only when asked.\n",
   "# 私信长期记忆\n\n## 偏好与口径\n- \n\n## 边界说明\n- \n": "# Direct messages long-term memory\n\n## Preferences & tone\n- \n\n## Boundaries\n- \n",
-  "已核对，继续清空": "Reviewed, continue clearing"
+  "已核对，继续清空": "Reviewed, continue clearing",
+  "外部 Bot 窗口无本地记忆文档": "External bot windows have no local memory document",
+  "在自己的房间里，这里查看和编辑当前 MOSS 窗口的长期记忆文档（MEMORY.md）。分享页不包含记忆内容。": "In your own room, view and edit this MOSS window’s long-term memory document (MEMORY.md) here. Shared pages do not include memory content."
 }

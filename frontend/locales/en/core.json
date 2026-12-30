@@ -618,6 +618,7 @@
   "相关度": "Relevance",
   "排序": "Sort",
   "范围：本房间（点击查全部房间）": "Scope: this room (click to search all rooms)",
+  "显示更多房间（还剩 {count} 个）": "Show more rooms ({count} remaining)",
   "在全部房间中查找": "Find in all rooms",
   "全部房间的查找结果": "Find results in all rooms",
   "全部房间都没有找到": "Not found in any room",

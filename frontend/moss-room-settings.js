@@ -163,7 +163,7 @@ export function use_moss_room_settings(bridge, room_of) {
     auto_synced.clear();
   }, { flush: "sync" });
   watch(key, (target) => {
-    if (!MOSS_LOCAL_KINDS.includes(kind.value)) return;
+    if (view.value.share || !MOSS_LOCAL_KINDS.includes(kind.value)) return;
     if (!windows.has(target)) windows.set(target, { memory: null, history: null, saving_memory: false, loading_memory: false, deleting: new Set() });
     const entry = windows.get(target), params = window_params(), connection = moss_scope_state.generation;
     load_moss_steward(bridge).catch((error) => {

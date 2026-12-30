@@ -3013,7 +3013,7 @@ function load_earlier_messages(options = {}) {
     if (earlier_read !== job || state.room?.id !== room_id || state.query || scope !== earlier_page_scope(room_id)) return false;
     throw error;
   }).finally(() => {
-    if (earlier_read === job) { earlier_read = null; publish_view(); }
+    if (earlier_read === job) { earlier_read = null; publish_view({ deferrable: true }); }
   });
   publish_view();
   return job.promise;

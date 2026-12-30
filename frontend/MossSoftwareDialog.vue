@@ -10,12 +10,19 @@ import { adapter_profile } from "../runner/adapters/profiles.mjs";
 import MossClearDialog from "./MossClearDialog.vue";
 import { can_clear_window } from "./moss-room-settings.js";
 import MossSoftwareCard from "./MossSoftwareCard.vue";
-import { MOSS_LOCAL_KINDS, begin_moss_change, load_moss_steward, moss_scope_state, moss_steward, moss_window_key, patch_moss_window, use_moss_scope } from "./moss.js";
+import { MOSS_LOCAL_KINDS, begin_moss_change, load_moss_steward, moss_group_title, moss_scope_state, moss_steward, moss_window_key, patch_moss_window, use_moss_scope } from "./moss.js";
 import { t } from "./i18n.js";
 
 const open = defineModel("open", { type: Boolean, default: false });
 const emit = defineEmits(["saved"]);
 const { view, bridge } = inject("discussion");
+const moss_rows = inject("moss_room_settings", null);
+const window_title = computed(() => {
+  const room = view.value.room;
+  if (room?.system_kind === "steward_group") return t("MOSS · {name}", { name: moss_group_title(room) || t("群") });
+  if (room?.system_kind === "steward_private") return t("MOSS · 私信");
+  return t("MOSS · 主理人");
+});
 
 const scope = use_moss_scope(view);
 const kind = computed(() => view.value.room?.system_kind);
@@ -94,6 +101,9 @@ const note = computed(() => software_changed.value
 
 const sending = ref(false);
 const clearing = ref(false);
+watch(clearing, (shown) => {
+  if (shown && moss_rows) void moss_rows.reload_memory();
+});
 /** Save software choices for the captured window, optionally starting a new session. */
 async function save_choice(renew) {
   if (sending.value || (!renew && !changed.value)) return;
@@ -145,7 +155,7 @@ async function save_choice(renew) {
       </div>
     </template>
   </UModal>
-  <MossClearDialog v-model:open="clearing" />
+  <MossClearDialog v-model:open="clearing" :memory="moss_rows?.state?.memory || null" :window-title="window_title" />
 </template>
 
 <style scoped>

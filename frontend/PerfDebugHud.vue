@@ -31,6 +31,7 @@ const anchor_style = ref(null);
 
 const canvas_el = ref(null);
 const fps_el = ref(null);
+const low_el = ref(null);
 const p95_el = ref(null);
 const max_el = ref(null);
 const lng_el = ref(null);
@@ -82,12 +83,24 @@ function is_light_theme() {
   return document.documentElement.dataset.theme === "channel-light";
 }
 
-function fps_tone(fps) {
+function fps_tone_level(fps, hz) {
+  if (fps < 30) return 2;
+  const warn_floor = hz >= 90 ? Math.max(55, Math.round(hz * 0.65)) : 55;
+  if (fps < warn_floor) return 1;
+  return 0;
+}
+
+function tone_color(level) {
   const light = is_light_theme();
-  if (!fps) return light ? "#475569" : "#e2e8f0";
-  if (fps >= 55) return light ? "#0f172a" : "#f1f5f9";
-  if (fps >= 30) return light ? "#b45309" : "#fbbf24";
-  return light ? "#be123c" : "#fb7185";
+  if (level >= 2) return light ? "#be123c" : "#fb7185";
+  if (level === 1) return light ? "#b45309" : "#fbbf24";
+  return light ? "#0f172a" : "#f1f5f9";
+}
+
+function fps_tone(fps, has_sample = false, hz = 0) {
+  const light = is_light_theme();
+  if (!has_sample) return light ? "#475569" : "#e2e8f0";
+  return tone_color(fps_tone_level(fps, hz));
 }
 
 function compact_num(n) {
@@ -132,36 +145,66 @@ function draw_graph() {
   const start = spark_cursor_index();
   const step = w / (len - 1);
   const pts = [];
+  const clipped = [];
   for (let i = 0; i < len; i++) {
     const dt = spark_ring[(start + i) % len];
-    if (dt > 0) pts.push([i * step, y_of(dt)]);
+    if (dt > 0) {
+      const x = i * step;
+      const y = y_of(dt);
+      pts.push([x, y]);
+      if (dt >= GRAPH_MAX_MS) clipped.push([x, y]);
+    }
   }
   if (pts.length < 2) return;
 
+  const low_lvl = metrics.samples > 0 ? fps_tone_level(metrics.low_fps, metrics.refresh_hz) : 0;
   ctx.beginPath();
   ctx.moveTo(pts[0][0], pts[0][1]);
   for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i][0], pts[i][1]);
-  ctx.strokeStyle = metrics.p95 > 16.8
+  ctx.strokeStyle = low_lvl >= 2 || metrics.p95 > 16.8
     ? (light ? "#be123c" : "#fb7185")
-    : metrics.p95 > 8.4
+    : low_lvl === 1 || metrics.p95 > 8.4
       ? (light ? "#b45309" : "#fbbf24")
       : (light ? "#c2550a" : "#f08a38");
   ctx.lineWidth = 1.35;
   ctx.lineJoin = "round";
   ctx.lineCap = "round";
   ctx.stroke();
+
+  if (clipped.length) {
+    ctx.fillStyle = light ? "#be123c" : "#fb7185";
+    for (let i = 0; i < clipped.length; i++) {
+      ctx.beginPath();
+      ctx.arc(clipped[i][0], clipped[i][1], 1.6, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
 }
 
 function flush_hud() {
+  const has_sample = metrics.samples > 0;
   const fps = metrics.fps;
+  const low_fps = metrics.low_fps;
+  const hz = metrics.refresh_hz;
   if (fps_el.value) {
-    fps_el.value.textContent = fps ? `${fps}` : "--";
-    fps_el.value.style.color = fps_tone(fps);
+    fps_el.value.textContent = has_sample ? `${fps}` : "--";
+    // In compact pill mode, color by the worse of current FPS and 1% Low so jank never hides behind a 130+ avg.
+    const pill_lvl = perf_debug_mode.value === "compact" && has_sample
+      ? Math.max(fps_tone_level(fps, hz), fps_tone_level(low_fps, hz))
+      : fps_tone_level(fps, hz);
+    fps_el.value.style.color = has_sample ? tone_color(pill_lvl) : fps_tone(fps, false, hz);
   }
   if (perf_debug_mode.value !== "full") return;
 
+  if (low_el.value) {
+    low_el.value.textContent = has_sample ? `${low_fps}` : "--";
+    low_el.value.style.color = fps_tone(low_fps, has_sample, hz);
+  }
   if (p95_el.value) p95_el.value.textContent = metrics.p95 ? `${Math.round(metrics.p95)}ms` : "--";
-  if (max_el.value) max_el.value.textContent = metrics.max ? `${Math.round(metrics.max)}ms` : "--";
+  if (max_el.value) {
+    max_el.value.textContent = metrics.max ? `${Math.round(metrics.max)}ms` : "--";
+    max_el.value.classList.toggle("is-alert", metrics.max >= 50);
+  }
   if (lng_el.value) {
     lng_el.value.textContent = `${metrics.long_count}`;
     lng_el.value.classList.toggle("is-alert", metrics.long_count > 0);
@@ -335,6 +378,8 @@ onBeforeUnmount(() => {
           <span class="perf-osd-grid">
             <span class="perf-lbl"><span v-if="perf_debug_recording" class="perf-dot" />FPS</span>
             <span ref="fps_el" class="perf-val is-fps">--</span>
+            <span class="perf-lbl">LOW</span>
+            <span ref="low_el" class="perf-val is-fps">--</span>
             <span class="perf-lbl">P95</span>
             <span ref="p95_el" class="perf-val">--</span>
             <span class="perf-lbl">MAX</span>

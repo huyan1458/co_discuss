@@ -1,6 +1,6 @@
 <script setup>
 import { format_datetime, calendar_day } from "./timezone.js";
-import { computed, inject, nextTick, onBeforeUnmount, onMounted, provide, ref, watch } from "vue";
+import { computed, inject, nextTick, onBeforeUnmount, onMounted, provide, reactive, ref, watch } from "vue";
 import LoadingOrb from "./loading/LoadingOrb.vue";
 import ChannelDiscussion from "./ChannelDiscussion.vue";
 import WorkflowSaveControls from "./WorkflowSaveControls.vue";
@@ -17,6 +17,8 @@ import RoomEmpty from "./RoomEmpty.vue";
 import ComposerModeSwitch from "./ComposerModeSwitch.vue";
 import DiscussionHistory from "./DiscussionHistory.vue";
 import RoomOverview from "./RoomOverview.vue";
+import MossMemoryDialog from "./MossMemoryDialog.vue";
+import { use_moss_room_settings } from "./moss-room-settings.js";
 import StewardSettings from "./StewardSettings.vue";
 import MossRail from "./MossRail.vue";
 import MossWindowList, { preload_moss_windows } from "./MossWindowList.vue";
@@ -93,6 +95,7 @@ function order_forget() { order_mode.session.forget(); window.discuss_order.open
 const SHARE_LOCKED = {
   private: { icon: "i-lucide-message-square", title: t("私聊"), text: t("在自己的房间里，可以单独和某个 AI 私聊，看它这次执行的每一步，不打扰其他成员。分享页不包含私聊。") },
   side_chat: { icon: "i-lucide-message-square-dashed", title: t("侧聊"), text: t("在自己的房间里，可以开启只读多轮侧聊追问，不打扰主任务。分享页不包含侧聊。") },
+  memory: { icon: "i-lucide-book-open", title: t("记忆"), text: t("在自己的房间里，这里查看和编辑当前 MOSS 窗口的长期记忆文档（MEMORY.md）。分享页不包含记忆内容。") },
   scheduler: { icon: "i-lucide-zap", title: t("智能调度记录"), text: t("在自己的房间里，这里按时间列出智能调度对每条消息的判断：选了什么、各选项的概率、模型看到的输入。分享页不包含这些记录。") },
   overview: { icon: "i-lucide-sliders-horizontal", title: t("房间设置"), text: t("在自己的房间里，这里管理成员、模型、强度、项目权限和主持人权限。分享页只能阅读。") },
   files: { icon: "i-lucide-files", title: t("项目文件"), text: t("在自己的房间里，这里浏览项目目录、预览成员改动过的文件。分享页不包含项目文件。") },
@@ -120,6 +123,11 @@ const steward_setup = ref(false);
 const steward_setup_window = ref("");
 // MOSS's windows (§12.1) are all MOSS pages: 主理人, the private chat, groups and external bots.
 const steward_room = computed(() => is_moss_room(room.value) && !room.value.archived);
+const is_group_window = computed(() => room.value?.system_kind === "steward_group");
+const moss_room_settings = use_moss_room_settings(bridge, () => room.value);
+provide("moss_room_settings", moss_room_settings);
+const moss_memory_editable = computed(() => Boolean(view.value.access?.can_manage) && !room.value?.archived && Boolean(moss_room_settings.state.settings));
+const visited_memory_rooms = reactive(new Set());
 // Always remember the active MOSS window from the mounted workspace, even when the mobile sidebar drawer is closed.
 watch(() => steward_room.value ? room.value.id : "", (id) => { if (id) remember_moss_window(id); }, { immediate: true });
 // Register MOSS's connection scope before preloading so opening MOSS does not wipe its own preloaded snapshots.
@@ -375,9 +383,13 @@ const project_directories = computed((previous) => {
   return previous?.length === next.length && next.every((directory, index) => Object.is(directory, previous[index])) ? previous : next;
 });
 /** Room tools keep their positions; files shows a hint until a project directory is saved. */
-// MOSS windows leave out 执行, other rooms 调度. External bot windows keep the full 5-tab MOSS skeleton with 私聊 / 调度 / 文件 disabled in place (#27825).
+// MOSS main/private: 消息 | 私聊 | 记忆 | 房间 | 文件 (5 tabs).
+// MOSS group: 消息 | 私聊 | 记忆 | 调度 | 房间 | 文件 (6 tabs).
+// External bot: keeps the 6-tab MOSS group skeleton with 私聊 / 记忆 / 调度 / 文件 disabled in place.
+// Regular rooms: unchanged (消息 | 私聊 | 执行 | 房间 | 文件).
 const BOT_DISABLED_TABS = {
   private: () => t("外部 Bot 窗口不支持私聊"),
+  memory: () => t("外部 Bot 窗口无本地记忆文档"),
   scheduler: () => t("外部 Bot 窗口无本地调度记录"),
   files: () => t("外部 Bot 窗口无本机项目目录"),
 };
@@ -385,12 +397,20 @@ const is_bot_window = computed(() => room.value?.system_kind === "steward_bot");
 const tabs = computed(() => [
   { value: "discussion", label: t("消息"), icon: "i-lucide-messages-square" },
   { value: "private", label: t("私聊"), icon: "i-lucide-message-square", ui: { linkLeadingIcon: "is-private-icon" } },
+  { value: "memory", label: t("记忆"), icon: "i-lucide-book-open" },
   { value: "scheduler", label: t("调度"), icon: "i-lucide-zap" },
   { value: "timeline", label: t("执行"), icon: "i-lucide-chart-gantt" },
   { value: "overview", label: t("房间"), icon: "i-lucide-sliders-horizontal" },
   // The file page's transfers still going show as a count on its tab, so they are seen from the other tabs too.
   { value: "files", label: t("文件"), icon: "i-lucide-files", title: project_directory.value || "", ...(active_transfers() ? { badge: active_transfers() } : {}) },
-].filter((item) => item.value !== (steward_room.value ? "timeline" : "scheduler"))
+].filter((item) => {
+  if (steward_room.value) {
+    if (item.value === "timeline") return false;
+    if (item.value === "scheduler") return is_group_window.value || is_bot_window.value;
+    return true;
+  }
+  return item.value !== "memory" && item.value !== "scheduler";
+})
   .map((item) => {
     const bot_reason = is_bot_window.value && BOT_DISABLED_TABS[item.value]?.();
     if (bot_reason) return { ...item, disabled: true, disabled_reason: bot_reason, title: bot_reason };
@@ -575,6 +595,9 @@ watch([() => room.value?.id, () => view.value.tab], ([id, tab], [previous_id, pr
 });
 /** Which pane shows a tab: "main", "side" or "" when it is not on screen. */
 function pane_of(tab) { return tab === view.value.tab ? "main" : tab === split_tab.value ? "side" : ""; }
+watch(() => [steward_room.value && !is_bot_window.value && !share.value, room.value?.id, pane_of("memory")], ([eligible, id, pane]) => {
+  if (eligible && id && pane) visited_memory_rooms.add(id);
+}, { immediate: true });
 function pane_class(tab) { return split_tab.value ? `channel-split-pane is-${pane_of(tab) || "main"}` : ""; }
 /** Open an unused tab on the right without changing the main tab. */
 function open_split(tab) {
@@ -1323,6 +1346,13 @@ function resize_nav_by_key(event) {
           <p v-else-if="view.launch.room_models?.error" class="channel-files-unset" role="status">{{ view.launch.room_models.error }}<UButton :label="t('重试')" color="neutral" variant="link" size="xs" @click="bridge.reload_room_models()" /></p>
           <p v-else class="channel-files-unset" role="status">{{ t("当前未设置项目目录") }}</p>
         </div>
+        <div :class="pane_class('memory')" v-if="steward_room && !is_bot_window && !share && (pane_of('memory') || visited_memory_rooms.has(room.id))" v-show="pane_of('memory')" class="content-page channel-memory-page" role="tabpanel" :aria-label="t('记忆')">
+          <MossMemoryDialog :key="`tab-mem-${room.id}`" embedded :active="Boolean(pane_of('memory')) && !middle_page"
+            :window-kind="room.system_kind" :window-title="moss_page_title"
+            :memory="moss_room_settings.state.memory" :loading="moss_room_settings.state.memory_loading"
+            :editable="moss_memory_editable"
+            :save="moss_room_settings.save_memory" :reload="moss_room_settings.reload_memory" />
+        </div>
         <div :class="pane_class('scheduler')" v-if="pane_of('scheduler') && !share" v-keep-reading class="content-page merged-page">
           <SchedulerLog :key="room.id" @detail="open_detail" />
         </div>
@@ -1425,6 +1455,7 @@ function resize_nav_by_key(event) {
 
 <style scoped>
 .composer-card-anchor { position: relative; z-index: 1; min-width: 0; }
+.channel-memory-page { padding: 0; overflow: hidden; display: flex; flex-direction: column; min-height: 0; height: 100%; }
 .steward-setup-page { display: grid; justify-items: center; gap: 10px; width: min(100%, 720px); margin-inline: auto; padding: clamp(20px, 6vh, 64px) 18px 24px; text-align: center; }
 .steward-setup-page > h2 { margin: 0; color: var(--ui-text-highlighted); font-size: 22px; font-weight: 650; }
 .steward-setup-page > p { max-width: 30em; margin: 0 0 6px; color: var(--ui-text-muted); font-size: 14px; line-height: 1.6; }

@@ -53,7 +53,7 @@ import { GROUP_ALIAS_LIMIT, GROUP_NOTE_LIMIT, MOSS_LOCAL_KINDS, bot_config_state
 import MossClearDialog from "./MossClearDialog.vue";
 import HandoverDialog from "./HandoverDialog.vue";
 import { handover_blocked, handover_offered } from "./handover.js";
-import { MEMORY_LIMIT_FALLBACK, can_clear_window, clear_resume_room, clear_resume_step, format_memory_kb, memory_capacity_tone, memory_clear_flow_room, memory_editor_room, memory_smart_summary, use_moss_room_settings, utf8_bytes } from "./moss-room-settings.js";
+import { can_clear_window, clear_resume_room, clear_resume_step, memory_clear_flow_room, memory_editor_room, use_moss_room_settings } from "./moss-room-settings.js";
 import { is_main_only_skill, is_platform_skill, skill_label } from "./moss-skills.js";
 import { t } from "./i18n.js";
 import { member_protection, use_guest_state } from "./external-guests.js";
@@ -178,7 +178,7 @@ const template_saving = ref(false);
 const can_save_template = computed(() => !moss.value && !is_bot_window.value && Boolean(saved.value?.registered) && Boolean(view.value.access?.can_manage));
 
 // MOSS's own settings as rows of 协作设置 (#16948), each saved on its own as soon as it changes.
-const moss_rows = use_moss_room_settings(bridge, () => room.value);
+const moss_rows = inject("moss_room_settings", null) || use_moss_room_settings(bridge, () => room.value);
 const moss_state = moss_rows.state;
 const moss_settings = computed(() => moss_state.settings || {});
 const moss_editable = computed(() => Boolean(view.value.access?.can_manage) && !room.value.archived && Boolean(moss_state.settings));
@@ -228,7 +228,6 @@ const moss_editor_key = ref("group_rules");
 const moss_editor_open = ref(false);
 const moss_memory_open = ref(false);
 const moss_memory_clear_flow = ref(false);
-const memory_section = ref(null);
 watch(() => room.value.id, () => {
   moss_editor_open.value = false;
   moss_memory_open.value = false;
@@ -238,15 +237,14 @@ watch(() => room.value.id, () => {
   group_members_open.value = false;
   group_member_query.value = "";
 });
-watch(() => [memory_editor_room.value, room.value.id, moss_editable.value, moss_state.memory, memory_section.value], () => {
-  if (memory_editor_room.value !== room.value.id || !moss_editable.value || !moss_state.memory || !memory_section.value) return;
+watch(() => [memory_editor_room.value, room.value.id, moss_editable.value, moss_state.memory], () => {
+  if (memory_editor_room.value !== room.value.id || !moss_editable.value || !moss_state.memory) return;
   const from_clear = memory_clear_flow_room.value === room.value.id;
   memory_editor_room.value = "";
   memory_clear_flow_room.value = "";
-  memory_section.value?.scrollIntoView({ block: "center" });
   moss_memory_clear_flow.value = from_clear;
   moss_memory_open.value = true;
-}, { flush: "post" });
+}, { flush: "post", immediate: true });
 const history_target = ref(null);
 const first_sentence = (text) => String(text || "").trim().split(/\r?\n|(?<=[。！？])|(?<=[.!?])\s/)[0];
 const moss_window_title = computed(() => {
@@ -254,28 +252,6 @@ const moss_window_title = computed(() => {
   if (room.value.system_kind === "steward_private") return t("MOSS · 私信");
   return t("MOSS · 主理人");
 });
-const memory_scope_meta = computed(() => {
-  if (room.value.system_kind === "steward_group") return { label: t("仅本群"), cls: "is-group" };
-  if (room.value.system_kind === "steward_private") return { label: t("仅私信"), cls: "is-private" };
-  return { label: t("仅主理人"), cls: "is-steward" };
-});
-const memory_bytes = computed(() => utf8_bytes(moss_state.memory?.text || ""));
-const memory_limit = computed(() => Number(moss_state.memory?.limit) || MEMORY_LIMIT_FALLBACK);
-const memory_tone = computed(() => memory_capacity_tone(memory_bytes.value, memory_limit.value));
-const memory_ratio = computed(() => Math.min(100, Math.round((memory_bytes.value / memory_limit.value) * 100)));
-const memory_is_empty = computed(() => Boolean(moss_state.memory && !moss_state.memory.error && !moss_state.memory.text?.trim()));
-const memory_size_text = computed(() => t("{used} / {limit} KB", { used: format_memory_kb(memory_bytes.value), limit: format_memory_kb(memory_limit.value) }));
-const memory_row_summary = computed(() => {
-  const memory = moss_state.memory;
-  if (!memory) return "";
-  if (memory.error) return t("读不到记忆：{error}", { error: memory.error });
-  if (!memory.text?.trim()) return t("还没有记忆 · MOSS 会按需记下…");
-  return memory_smart_summary(memory.text);
-});
-function open_memory_workbench(from_clear = false) {
-  moss_memory_clear_flow.value = from_clear;
-  moss_memory_open.value = true;
-}
 watch(clear_confirm, (shown) => {
   if (shown && moss.value) void moss_rows.reload_memory();
 });
@@ -1353,24 +1329,6 @@ watch(() => [room.value.id, is_bot_window.value], () => {
               <span class="overview-muted">{{ t("用完后当天不再回应其他人、改为先问你；你本人的请求不计入。") }}</span>
             </SettingSummaryRow></dd></div>
         </template>
-        <div ref="memory_section" class="memory-setting-row"><dt>{{ t("记忆") }}</dt><dd>
-          <div class="memory-summary-row">
-            <span class="memory-scope-tag" :class="memory_scope_meta.cls">{{ memory_scope_meta.label }}</span>
-            <div v-if="!moss_state.memory" class="memory-summary-skeleton" aria-hidden="true" />
-            <span v-else class="memory-summary-text" :class="{ 'is-error': Boolean(moss_state.memory.error), 'is-empty': memory_is_empty }" :title="memory_row_summary">{{ memory_row_summary }}</span>
-            <div v-if="moss_state.memory && !moss_state.memory.error" class="memory-mini-meter" :class="`is-${memory_tone}`" :title="memory_size_text">
-              <span class="memory-mini-track" aria-hidden="true"><i :style="{ width: `${memory_ratio}%` }" /></span>
-              <span class="memory-mini-size">{{ memory_size_text }}</span>
-            </div>
-            <UButton v-if="moss_state.memory?.error" size="xs" color="neutral" variant="outline" icon="i-lucide-refresh-cw"
-              :loading="moss_state.memory_loading" :label="t('重试')" @click="moss_rows.reload_memory()" />
-            <UButton v-else size="xs" color="neutral" variant="ghost"
-              :icon="memory_is_empty ? 'i-lucide-square-pen' : 'i-lucide-book-open-text'"
-              :disabled="!moss_editable || !moss_state.memory"
-              :label="memory_is_empty ? t('编写') : t('查看 / 编辑')"
-              @click="open_memory_workbench(false)" />
-          </div>
-        </dd></div>
         <div><dt>{{ t("旧对话") }}</dt><dd>
           <SettingSummaryRow :summary="moss_state.history === null ? t('读取中…') : moss_state.history.length ? t('{count} 段，清空对话时留下的', { count: moss_state.history.length }) : t('没有存档的 MOSS 对话')" :disabled="!moss_state.history?.length" :label="t('旧对话')">
             <div v-for="item in moss_state.history" :key="item.room_id" class="flex items-center gap-2" :title="item.room_id">
@@ -1687,26 +1645,6 @@ watch(() => [room.value.id, is_bot_window.value], () => {
 .overview-settings > div + div { border-top: 1px solid var(--ui-border-muted); }
 .overview-settings dt { flex: none; width: 112px; color: var(--ui-text-muted); font-size: 12px; }
 .overview-settings dd { flex: 1; min-width: 0; margin: 0; color: var(--ui-text); overflow-wrap: anywhere; }
-.overview-settings > .memory-setting-row { align-items: center; height: 53px; padding-block: 0; }
-.memory-summary-row { display: flex; align-items: center; gap: 8px; min-width: 0; height: 32px; }
-.memory-scope-tag { flex: none; padding: 1px 6px; border-radius: 4px; font-size: 11px; font-weight: 600; line-height: 1.5; white-space: nowrap; }
-.memory-scope-tag.is-steward { background: color-mix(in srgb, #6366f1 16%, transparent); color: light-dark(#4338ca, #a5b4fc); }
-.memory-scope-tag.is-private { background: color-mix(in srgb, #06b6d4 16%, transparent); color: light-dark(#0e7490, #67e8f9); }
-.memory-scope-tag.is-group { background: color-mix(in srgb, var(--ui-warning, #e0a33a) 20%, transparent); color: light-dark(#9a6700, #f3c46b); }
-:global(html[data-theme="channel"]) .memory-scope-tag.is-group,
-:global(html[data-theme="channel"]) .memory-mini-meter.is-warning .memory-mini-size { color: #f3c46b; }
-.memory-summary-skeleton { flex: 1; max-width: 240px; height: 14px; border-radius: 4px; background: var(--ui-bg-accented); opacity: 0.7; }
-.memory-summary-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; color: var(--ui-text-muted); }
-.memory-summary-text.is-empty { color: var(--ui-text-dimmed); }
-.memory-summary-text.is-error { color: var(--ui-error, #f05252); }
-.memory-mini-meter { flex: none; display: inline-flex; align-items: center; gap: 6px; font-size: 11px; color: var(--ui-text-muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
-.memory-mini-track { width: 44px; height: 4px; border-radius: 99px; background: var(--ui-bg-accented); overflow: hidden; }
-.memory-mini-track > i { display: block; height: 100%; border-radius: 99px; background: var(--ui-text-muted); }
-.memory-mini-meter.is-warning .memory-mini-track > i { background: var(--ui-warning, #e0a33a); }
-.memory-mini-meter.is-warning .memory-mini-size { color: light-dark(#9a6700, #f3c46b); }
-.memory-mini-meter.is-error .memory-mini-track > i { background: var(--ui-error, #f05252); }
-.memory-mini-meter.is-error .memory-mini-size { color: var(--ui-error, #f05252); }
-.memory-summary-row > button { flex-shrink: 0; }
 .overview-relay-limit { display: flex; flex-direction: column; gap: 4px; }
 .overview-field-help { color: var(--ui-text-muted); font-size: 12px; line-height: 19px; }
 /* Duties: the note, then one row each (kind icon, text with its schedule under it, delete). */
@@ -1763,8 +1701,6 @@ watch(() => [room.value.id, is_bot_window.value], () => {
   /* A phone gives each setting the full width: its name sits above the value instead of a 112px column beside it. */
   .overview-settings > div { flex-direction: column; align-items: stretch; gap: 2px; padding: 7px 10px; }
   .overview-settings dt { width: auto; }
-  .overview-settings > .memory-setting-row { height: 67px; justify-content: center; padding-block: 7px; }
-  .memory-mini-size { display: none; }
   .overview-group-head { gap: 4px 8px; }
   .overview-group-sync { gap: 4px; }
   .group-member-row { padding: 5px 8px; }

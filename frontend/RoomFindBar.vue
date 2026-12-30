@@ -1,6 +1,6 @@
 <script setup>
 import { format_datetime } from "./timezone.js";
-import { computed, inject, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
+import { computed, inject, markRaw, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
 import { clear_matches, match_elements, paint_matches, search_params, search_pattern, snippet_parts } from "./search.js";
 import { t } from "./i18n.js";
 import { create_latest_guard } from "./latest-guard.js";
@@ -16,6 +16,7 @@ const props = defineProps({ roomId: { type: String, default: "" }, disabled: Boo
 const emit = defineEmits(["locate", "open-room"]);
 const { view, bridge, act } = inject("discussion");
 const SEARCH_DELAY_MS = 250;
+const ROOM_RENDER_BATCH = 5;
 const KIND_LABELS = { message: t("消息"), execution: t("执行"), attachment: t("附件") };
 
 const query = ref("");
@@ -27,6 +28,8 @@ const ORDERS = [{ value: "relevance", label: t("相关度") }, { value: "recent"
 // Every room's results come as groups; `matches` is them in one row for stepping, each entry knowing its room.
 const result = reactive({ matches: [], rooms: [], total: 0, truncated: false, loading: false, error: "", searched: "" });
 const index = ref(-1);
+// Window the all-rooms dropdown so huge searches across hundreds of rooms never mount thousands of buttons at once.
+const room_limit = ref(ROOM_RENDER_BATCH);
 // The all-rooms panel shows while there is a search; Esc hides it until the words or switches change.
 const panel_hidden = ref(false);
 // The bar folds behind one search button at every width (#17205) and floats while open; on phones over the title row.
@@ -57,6 +60,17 @@ const displayed_matches = computed(() => (
     ? displayed_rooms.value.flatMap((room) => (room.matches || []).map((match) => ({ ...match, room_id: room.room_id })))
     : result.matches
 ));
+const visible_rooms = computed(() => displayed_rooms.value.slice(0, room_limit.value));
+const hidden_room_count = computed(() => Math.max(0, displayed_rooms.value.length - visible_rooms.value.length));
+const room_offsets = computed(() => {
+  const map = new Map();
+  let offset = 0;
+  for (const item of displayed_rooms.value) {
+    map.set(item.room_id, offset);
+    offset += item.matches?.length || 0;
+  }
+  return map;
+});
 const current = computed(() => result.searched === key() ? displayed_matches.value[index.value] || null : null);
 const show_panel = computed(() => all_rooms.value && has_query.value && !panel_hidden.value && !props.disabled);
 const count_text = computed(() => {
@@ -99,16 +113,19 @@ async function run_search() {
     if (all_rooms.value) {
       const data = await bridge.request(`/api/search?${search_params(query.value, options, { archived: "1" })}`);
       if (!wanted()) return;
-      const rooms = data.rooms || [];
+      const rooms = markRaw(data.rooms || []);
+      room_limit.value = ROOM_RENDER_BATCH;
       Object.assign(result, { matches: [], rooms, total: data.total || 0, truncated: Boolean(data.truncated), loading: false, error: "", searched: asked });
       // Start on the first result in the room on screen, so turning the switch on does not leave it.
       const here = displayed_matches.value.findIndex((match) => match.room_id === props.roomId);
       index.value = here;
-      if (here >= 0) emit("locate", displayed_matches.value[here].anchor_message_id);
+      if (here >= 0) {
+        emit("locate", displayed_matches.value[here].anchor_message_id);
+      }
     } else {
       const data = await bridge.request(`/api/rooms/${props.roomId}/search?${search_params(query.value, options)}`);
       if (!wanted()) return;
-      const matches = (data.matches || []).map((match) => ({ ...match, room_id: props.roomId }));
+      const matches = markRaw((data.matches || []).map((match) => ({ ...match, room_id: props.roomId })));
       Object.assign(result, { matches, rooms: [], total: data.total || matches.length, truncated: Boolean(data.truncated), loading: false, error: "", searched: asked });
       // The newest match, nearest where reading usually is.
       go(matches.length - 1);
@@ -135,6 +152,10 @@ function go(at) {
   index.value = displayed_matches.value.length ? at : -1;
   const match = current.value;
   if (!match) return;
+  if (all_rooms.value) {
+    const room_idx = displayed_rooms.value.findIndex((room) => room.room_id === match.room_id);
+    if (room_idx >= room_limit.value) room_limit.value = room_idx + ROOM_RENDER_BATCH;
+  }
   if (match.room_id === props.roomId) emit("locate", match.anchor_message_id);
   else {
     // Opening the other room takes focus from the box; it comes back there so Enter goes on stepping.
@@ -216,6 +237,7 @@ function set_order(next_order) {
   const matches = displayed_matches.value;
   const kept = previous ? matches.findIndex((match) => match_key(match) === previous) : -1;
   index.value = kept >= 0 ? kept : matches.findIndex((match) => match.room_id === props.roomId);
+  room_limit.value = ROOM_RENDER_BATCH;
   if (panel.value) panel.value.scrollTop = 0;
 }
 
@@ -255,14 +277,14 @@ watch(() => props.roomId, (room_id) => {
   run_search();
 });
 
+function show_more_rooms() {
+  room_limit.value += ROOM_RENDER_BATCH;
+}
+
 /** Where a result's row starts within the flat list, for the panel's current mark and clicks. */
 function flat_index(room, at) {
-  let offset = 0;
-  for (const item of displayed_rooms.value) {
-    if (item.room_id === room.room_id) return offset + at;
-    offset += item.matches?.length || 0;
-  }
-  return -1;
+  const base = room_offsets.value.get(room.room_id);
+  return base === undefined ? -1 : base + at;
 }
 
 function when(value) {
@@ -350,7 +372,7 @@ onBeforeUnmount(() => {
       <p v-if="result.loading && result.searched !== key()" class="channel-find-results-note">{{ t("正在搜索…") }}</p>
       <p v-else-if="result.error" class="channel-find-results-note is-error">{{ result.error }}</p>
       <p v-else-if="!displayed_rooms.length" class="channel-find-results-note">{{ t("全部房间都没有找到") }}</p>
-      <section v-for="room in displayed_rooms" :key="room.room_id" class="channel-find-room">
+      <section v-for="room in visible_rooms" :key="room.room_id" class="channel-find-room">
         <header class="channel-find-room-head"><bdi dir="auto">{{ room.title || t("未命名房间") }}</bdi><UBadge v-if="room.archived" color="neutral" variant="subtle" size="sm">{{ t("已存档") }}</UBadge><span class="channel-find-room-count">{{ room.total }}</span></header>
         <button v-for="(match, at) in room.matches" :key="`${match.kind}-${match.message_id}-${match.execution_id || ''}-${match.attachment_id || ''}-${match.note_seq ?? ''}-${at}`" type="button" role="option"
           class="channel-find-result" :class="{ 'is-current': flat_index(room, at) === index }" :aria-selected="flat_index(room, at) === index" @mousedown.prevent @click="pick(flat_index(room, at))">
@@ -359,6 +381,7 @@ onBeforeUnmount(() => {
         </button>
         <button v-if="room.total > (room.matches?.length || 0)" type="button" class="channel-find-results-note channel-find-results-more" @mousedown.prevent @click="open_cut_room(room.room_id)">{{ t("这个房间还有 {count} 条，点此在该房间里逐条查看", { count: room.total - (room.matches?.length || 0) }) }}</button>
       </section>
+      <button v-if="hidden_room_count" type="button" class="channel-find-results-note channel-find-results-more" @mousedown.prevent @click="show_more_rooms">{{ t("显示更多房间（还剩 {count} 个）", { count: hidden_room_count }) }}</button>
     </div>
   </div>
 </template>

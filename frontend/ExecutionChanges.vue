@@ -176,7 +176,7 @@ const name = (path) => path.slice(path.lastIndexOf("/") + 1);
       <UIcon name="i-lucide-chevron-down" class="execution-changes-chevron" />
     </button>
     <ul v-if="group.expanded && list_loading && !group.files.length" class="execution-changes-list" :aria-label="t('正在读取改动…')" aria-busy="true">
-      <li v-for="row in group.count" :key="row" class="execution-changes-row" aria-hidden="true"><USkeleton class="h-3 w-1/2" /></li>
+      <li v-for="row in Math.min(group.count, 5)" :key="row" class="execution-changes-row" aria-hidden="true"><USkeleton class="h-3 w-1/2" /></li>
     </ul>
     <p v-else-if="group.expanded && !group.files.length && (boundary || list_error === 'reading_boundary')" class="execution-changes-note">{{ t('暂不可见') }}</p>
     <p v-else-if="group.expanded && !group.files.length && list_error" class="execution-changes-note">

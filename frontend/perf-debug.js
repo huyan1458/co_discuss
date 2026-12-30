@@ -1,11 +1,13 @@
 import { ref } from "vue";
 
 const STORAGE_KEY = "codiscuss.perf-debug";
-const MAX_FRAME_SAMPLES = 120;
+const MAX_FRAME_SAMPLES = 600;
+const FRAME_WINDOW_MS = 3000;
 const SPARK_SAMPLES = 60;
 const MAX_LOG_ENTRIES = 2000;
 const FRAME_SPIKE_MS = 25;
 const DOM_POLL_MS = 2000;
+const STD_REFRESH_RATES = [60, 75, 90, 120, 144, 165, 240];
 
 function read_saved() {
   try {
@@ -62,6 +64,7 @@ export function set_perf_debug_mode(mode) {
 
 // High-frequency raw state stays outside Vue reactivity so sampling never triggers component renders.
 const frame_ring = new Float64Array(MAX_FRAME_SAMPLES);
+const frame_ts_ring = new Float64Array(MAX_FRAME_SAMPLES);
 let frame_cursor = 0;
 let frame_filled = 0;
 export const spark_ring = new Float64Array(SPARK_SAMPLES);
@@ -73,8 +76,12 @@ let record_started_at = 0;
 
 export const metrics = {
   fps: 0,
+  low_fps: 0,
+  refresh_hz: 0,
+  samples: 0,
   p50: 0,
   p95: 0,
+  p99: 0,
   max: 0,
   drop8: 0,
   drop16: 0,
@@ -98,10 +105,12 @@ let fps_window_frames = 0;
 let raf_id = 0;
 let last_frame_ts = 0;
 let last_dom_poll = 0;
+let was_hidden = false;
 let observers = [];
 let running = false;
 let view_listener = null;
 let click_listener = null;
+let visibility_listener = null;
 const view_source_counts = new Map();
 
 function collect_dom_snapshot() {
@@ -182,28 +191,88 @@ function poll_dom_stats(now) {
   metrics.effects = document.documentElement.dataset.effects || "full";
 }
 
-function compute_frame_percentiles() {
+function snap_refresh_hz(hz) {
+  for (let i = 0; i < STD_REFRESH_RATES.length; i++) {
+    const rate = STD_REFRESH_RATES[i];
+    if (Math.abs(hz - rate) <= rate * 0.1) return rate;
+  }
+  return Math.max(60, Math.min(240, Math.round(hz)));
+}
+
+function compute_frame_percentiles(now) {
   if (frame_filled === 0) {
+    metrics.samples = 0;
     metrics.p50 = 0;
     metrics.p95 = 0;
+    metrics.p99 = 0;
     metrics.max = 0;
+    metrics.low_fps = 0;
     return;
   }
-  const copy = new Float64Array(frame_filled);
-  for (let i = 0; i < frame_filled; i++) copy[i] = frame_ring[i];
-  copy.sort();
-  metrics.p50 = +copy[Math.min(frame_filled - 1, Math.floor(frame_filled * 0.5))].toFixed(1);
-  metrics.p95 = +copy[Math.min(frame_filled - 1, Math.floor(frame_filled * 0.95))].toFixed(1);
-  metrics.max = +copy[frame_filled - 1].toFixed(1);
+  const cutoff = now - FRAME_WINDOW_MS;
+  const active = [];
+  for (let i = 0; i < frame_filled; i++) {
+    const dt = frame_ring[i];
+    const ts = frame_ts_ring[i];
+    // Always retain the most recent spike if a stall exceeded FRAME_WINDOW_MS.
+    if (dt > 0 && (ts >= cutoff || dt >= FRAME_WINDOW_MS)) active.push(dt);
+  }
+  if (!active.length) {
+    for (let i = 0; i < frame_filled; i++) {
+      if (frame_ring[i] > 0) active.push(frame_ring[i]);
+    }
+  }
+  const count = active.length;
+  metrics.samples = count;
+  if (!count) return;
+  active.sort((a, b) => a - b);
+  metrics.p50 = +active[Math.min(count - 1, Math.floor(count * 0.5))].toFixed(1);
+  metrics.p95 = +active[Math.min(count - 1, Math.floor(count * 0.95))].toFixed(1);
+  metrics.p99 = +active[Math.min(count - 1, Math.floor(count * 0.99))].toFixed(1);
+  metrics.max = +active[count - 1].toFixed(1);
+
+  // Industry-standard 1% Low FPS: 1000 / mean(slowest 1% of frames, at least 1 frame).
+  // Unlike raw P99, this captures a single severe hitch inside a high-refresh window.
+  const worst_count = Math.max(1, Math.ceil(count * 0.01));
+  let worst_sum = 0;
+  for (let i = count - worst_count; i < count; i++) worst_sum += active[i];
+  const worst_avg = worst_sum / worst_count;
+  metrics.low_fps = worst_avg > 0 ? Math.min(999, Math.round(1000 / worst_avg)) : 0;
+
+  // Estimate monitor refresh rate from the 20th-percentile frame interval so jank never lowers the baseline.
+  if (count >= 20) {
+    const fast_dt = active[Math.floor(count * 0.2)];
+    if (fast_dt > 0 && fast_dt <= 19) {
+      const candidate = snap_refresh_hz(1000 / fast_dt);
+      if (candidate > metrics.refresh_hz) metrics.refresh_hz = candidate;
+    }
+  }
 }
 
 function on_frame(now) {
   if (!running) return;
+  if (document.hidden) {
+    was_hidden = true;
+    last_frame_ts = 0;
+    fps_window_start = 0;
+    fps_window_frames = 0;
+    raf_id = requestAnimationFrame(on_frame);
+    return;
+  }
+  if (was_hidden) {
+    was_hidden = false;
+    last_frame_ts = now;
+    fps_window_start = now;
+    fps_window_frames = 0;
+    raf_id = requestAnimationFrame(on_frame);
+    return;
+  }
   if (last_frame_ts > 0) {
     const dt = now - last_frame_ts;
-    // Ignore huge pauses caused by background tabs so averages stay readable.
-    if (dt > 0 && dt < 1000) {
+    // Only background tabs are skipped above via visibilitychange; visible stalls >= 1s must be recorded honestly.
+    if (dt > 0) {
       frame_ring[frame_cursor] = dt;
+      frame_ts_ring[frame_cursor] = now;
       frame_cursor = (frame_cursor + 1) % MAX_FRAME_SAMPLES;
       if (frame_filled < MAX_FRAME_SAMPLES) frame_filled++;
 
@@ -222,7 +291,7 @@ function on_frame(now) {
         metrics.fps = Math.round((fps_window_frames * 1000) / span);
         fps_window_start = now;
         fps_window_frames = 0;
-        compute_frame_percentiles();
+        compute_frame_percentiles(now);
       }
     }
   } else {
@@ -315,9 +384,22 @@ export function start_perf_monitor() {
   session_started_at = Date.now();
   last_frame_ts = 0;
   last_dom_poll = 0;
+  was_hidden = Boolean(document.hidden);
   fps_window_start = 0;
   fps_window_frames = 0;
   attach_observers();
+
+  visibility_listener = () => {
+    if (document.hidden) {
+      was_hidden = true;
+      last_frame_ts = 0;
+      fps_window_start = 0;
+      fps_window_frames = 0;
+    } else {
+      was_hidden = true;
+    }
+  };
+  document.addEventListener("visibilitychange", visibility_listener);
 
   view_listener = (event) => {
     metrics.view_publishes++;
@@ -357,6 +439,7 @@ export function stop_perf_monitor() {
   observers = [];
   if (view_listener) { document.removeEventListener("discuss:view", view_listener); view_listener = null; }
   if (click_listener) { document.removeEventListener("click", click_listener, { capture: true }); click_listener = null; }
+  if (visibility_listener) { document.removeEventListener("visibilitychange", visibility_listener); visibility_listener = null; }
   delete window.__codiscuss_perf;
 }
 
@@ -387,13 +470,18 @@ export function toggle_perf_recording() {
 
 export function clear_perf_stats() {
   frame_ring.fill(0);
+  frame_ts_ring.fill(0);
   spark_ring.fill(0);
   frame_cursor = 0;
   frame_filled = 0;
   spark_cursor = 0;
   metrics.fps = 0;
+  metrics.low_fps = 0;
+  metrics.refresh_hz = 0;
+  metrics.samples = 0;
   metrics.p50 = 0;
   metrics.p95 = 0;
+  metrics.p99 = 0;
   metrics.max = 0;
   metrics.drop8 = 0;
   metrics.drop16 = 0;
@@ -451,8 +539,8 @@ export function format_perf_summary() {
     .slice(0, 8);
   const sources = top_view_sources(5);
   const lines = [
-    `CoDiscuss Perf (${window.innerWidth}x${window.innerHeight} @ ${window.devicePixelRatio || 1}x, effects=${metrics.effects})`,
-    `FPS: ${metrics.fps} | P50/P95/Max: ${metrics.p50}/${metrics.p95}/${metrics.max} ms`,
+    `CoDiscuss Perf (${window.innerWidth}x${window.innerHeight} @ ${window.devicePixelRatio || 1}x, effects=${metrics.effects}${metrics.refresh_hz ? `, ~${metrics.refresh_hz}Hz` : ""})`,
+    `FPS: ${metrics.fps} | 1% Low: ${metrics.low_fps} | P50/P95/P99/Max: ${metrics.p50}/${metrics.p95}/${metrics.p99}/${metrics.max} ms (3s window)`,
     `Drops: >8.3ms ${metrics.drop8}, >16.7ms ${metrics.drop16} | LongTasks: ${metrics.long_count} (max ${metrics.long_max} ms) | LoAF: ${metrics.loaf_count} (max ${metrics.loaf_max} ms)`,
     `DOM: ${metrics.dom_nodes} | Anims: ${metrics.running_anims} | CLS: ${metrics.cls} | Heap: ${metrics.heap_mb ? `${metrics.heap_mb} MB` : "n/a"} | view-publish: ${metrics.view_publishes}`,
   ];
