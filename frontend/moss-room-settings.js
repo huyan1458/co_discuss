@@ -5,6 +5,60 @@ import { create_latest_guard } from "./latest-guard.js";
 
 /** The room whose memory editor should open after switching tabs. */
 export const memory_editor_room = ref("");
+/** The room whose memory editor was opened from the Clear Conversation dialog. */
+export const memory_clear_flow_room = ref("");
+/** When set to a room ID, MossClearDialog re-opens at `clear_resume_step`. */
+export const clear_resume_room = ref("");
+export const clear_resume_step = ref(2);
+
+export const MEMORY_LIMIT_FALLBACK = 20 * 1024;
+export const MEMORY_WARN_RATIO = 0.8;
+const memory_encoder = new TextEncoder();
+
+export function utf8_bytes(text) {
+  return memory_encoder.encode(String(text || "")).length;
+}
+
+export function format_memory_kb(bytes) {
+  const num = Number(bytes) || 0;
+  return (num / 1024).toFixed(num < 10240 ? 1 : 0);
+}
+
+export function memory_capacity_tone(bytes, limit = MEMORY_LIMIT_FALLBACK) {
+  const max = Number(limit) || MEMORY_LIMIT_FALLBACK;
+  if (bytes > max) return "error";
+  if (bytes >= max * MEMORY_WARN_RATIO) return "warning";
+  return "normal";
+}
+
+/** First meaningful non-heading line for summaries; falls back to the first heading text. */
+export function memory_smart_summary(text) {
+  const lines = String(text || "").split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+  if (!lines.length) return "";
+  const body = lines.find((line) => !/^#{1,6}\s+/.test(line) && !/^---+$/.test(line));
+  const picked = body || lines[0];
+  return picked
+    .replace(/^#{1,6}\s+/, "")
+    .replace(/^>\s*/, "")
+    .replace(/^[-*+]\s+/, "")
+    .replace(/^\d+\.\s+/, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+/** Headings extracted for preview sub-toolbar quick-jump pills. */
+export function extract_memory_headings(text) {
+  const items = [];
+  const lines = String(text || "").split(/\r?\n/);
+  for (let i = 0; i < lines.length; i++) {
+    const match = lines[i].match(/^(#{1,3})\s+(.+?)\s*#*\s*$/);
+    if (!match) continue;
+    const title = match[2].trim();
+    if (!title) continue;
+    items.push({ index: items.length, level: match[1].length, text: title });
+  }
+  return items;
+}
 
 export function can_clear_window(view) {
   return MOSS_LOCAL_KINDS.includes(view.room?.system_kind) && !view.room.archived && view.access?.can_manage && view.launch?.available;
@@ -60,6 +114,7 @@ export function use_moss_room_settings(bridge, room_of) {
       return enabled === undefined ? entry : { ...entry, enabled };
     },
     get memory() { return details.value?.memory ?? null; },
+    get memory_loading() { return Boolean(details.value?.loading_memory); },
     get history() {
       const entry = details.value;
       return entry?.history?.filter((item) => !entry.deleting.has(item.room_id)) ?? null;
@@ -70,16 +125,31 @@ export function use_moss_room_settings(bridge, room_of) {
 
   async function load_detail(name, entry, params, target) {
     if (name === "memory" ? entry.saving_memory : entry.deleting.size) return;
+    if (name === "memory") entry.loading_memory = true;
     const read_key = `${name}:${target}`, token = guard.next(read_key);
     try {
       const result = await bridge.local_request(`steward-${name}`, params);
       if (!guard.is_current(token, read_key)) return;
-      entry[name] = name === "memory" ? { text: result.text || "", limit: result.limit || 20 * 1024, error: "" } : result.rooms || [];
+      entry[name] = name === "memory" ? { text: result.text || "", limit: result.limit || MEMORY_LIMIT_FALLBACK, oversized: Boolean(result.oversized), error: "" } : result.rooms || [];
       if (name === "memory") entry.saved_memory = entry.memory;
     } catch (error) {
-      if (!guard.is_current(token, read_key) || entry[name] !== null) return;
-      entry[name] = name === "memory" ? { text: "", limit: 20 * 1024, error: error.message } : [];
+      if (!guard.is_current(token, read_key)) return;
+      if (name === "memory") {
+        entry.memory = entry.memory
+          ? { ...entry.memory, error: error.message }
+          : { text: "", limit: MEMORY_LIMIT_FALLBACK, error: error.message };
+      } else if (entry[name] === null) {
+        entry[name] = [];
+      }
+    } finally {
+      if (name === "memory" && guard.is_current(token, read_key)) entry.loading_memory = false;
     }
+  }
+
+  function reload_memory() {
+    const entry = details.value;
+    if (!entry) return Promise.resolve();
+    return load_detail("memory", entry, { action: "view", ...window_params() }, key.value);
   }
 
   watch(scope, () => {
@@ -94,7 +164,7 @@ export function use_moss_room_settings(bridge, room_of) {
   }, { flush: "sync" });
   watch(key, (target) => {
     if (!MOSS_LOCAL_KINDS.includes(kind.value)) return;
-    if (!windows.has(target)) windows.set(target, { memory: null, history: null, saving_memory: false, deleting: new Set() });
+    if (!windows.has(target)) windows.set(target, { memory: null, history: null, saving_memory: false, loading_memory: false, deleting: new Set() });
     const entry = windows.get(target), params = window_params(), connection = moss_scope_state.generation;
     load_moss_steward(bridge).catch((error) => {
       if (moss_scope_state.generation === connection && key.value === target && !state.settings) bridge.notify("error", error.message);
@@ -223,21 +293,35 @@ export function use_moss_room_settings(bridge, room_of) {
   }
   const group_value = computed(() => ({ ...WINDOW_DEFAULTS, ...(state.settings?.windows?.[group_key.value] || {}), read_directories: read_directories_of(state.settings?.windows?.[group_key.value]) }));
 
-  async function save_memory(text) {
+  async function save_memory(text, expected_text) {
     const entry = details.value;
     if (!entry) return false;
+    if (expected_text !== undefined && entry.memory && (entry.memory.text || "") !== expected_text) {
+      bridge.notify("warning", t("文档已被外部更新，请先选择载入新版或保留草稿"));
+      return false;
+    }
     const target = key.value, read_key = `memory:${target}`, token = guard.next(read_key);
     const params = window_params(), before = entry.memory, connection = moss_scope_state.generation;
     entry.saving_memory = true;
-    entry.memory = { ...before, text };
+    entry.memory = { ...before, text, error: "", oversized: utf8_bytes(text) > (before?.limit || MEMORY_LIMIT_FALLBACK) };
     try {
-      await bridge.local_request("steward-memory", { action: "replace", text, ...params });
+      const payload = { action: "replace", text, ...params };
+      if (expected_text !== undefined) payload.expected_text = expected_text;
+      await bridge.local_request("steward-memory", payload);
       if (!guard.is_current(token, read_key)) return false;
       entry.saved_memory = entry.memory;
       bridge.notify("info", t("已保存"));
       return true;
     } catch (error) {
-      if (guard.is_current(token, read_key)) { entry.memory = entry.saved_memory ?? before; bridge.notify("error", error.message); }
+      if (guard.is_current(token, read_key)) {
+        entry.memory = entry.saved_memory ?? before;
+        const message = String(error?.message || "");
+        if (/已被外部更新|updated externally|conflict/i.test(message)) {
+          bridge.notify("warning", t("文档已被外部更新，请先选择载入新版或保留草稿"));
+        } else {
+          bridge.notify("error", error.message);
+        }
+      }
       return false;
     } finally {
       if (guard.is_current(token, read_key)) entry.saving_memory = false;
@@ -286,5 +370,5 @@ export function use_moss_room_settings(bridge, room_of) {
     finally { entry.deleting.delete(room_id); }
   }
 
-  return { state, kind, group_key, group_value, group_window, group_syncing, alias_saving, sync_group_meta, save_group_alias, save_steward, save_platform_formats, save_group, save_memory, set_group_enabled, remove_listed, save_roster, delete_history };
+  return { state, kind, group_key, group_value, group_window, group_syncing, alias_saving, sync_group_meta, save_group_alias, save_steward, save_platform_formats, save_group, save_memory, reload_memory, set_group_enabled, remove_listed, save_roster, delete_history };
 }

@@ -755,9 +755,11 @@ let debug_log = null;
 
 /** Follow growing status cards until scrolling farther would hide the sent message's heading. */
 function follow_destination(element) {
-  const bottom = element.scrollHeight - element.clientHeight;
   // An empty room reads from the top (#25166): the topic card first, then the welcome and its workflow choice.
   if (!sent_position && element.querySelector(".channel-empty")) return 0;
+  const bottom = !sent_position && transcript_end.value
+    ? Math.max(0, snap_device_pixel(element.scrollTop + visual_tail_room(element)))
+    : element.scrollHeight - element.clientHeight;
   if (!sent_position) return bottom;
   const latest = view.value.messages.at(-1);
   const sending = view.value.sending_previews?.some(card => card.id === sent_position.id) ?? view.value.sending_preview?.id === sent_position.id;
@@ -1205,6 +1207,7 @@ const LiveClock = { props: { message: { type: Object, default: null } },
     // Process notes, by execution: each arriving note or opened fold redraws only the cards that read them.
     get note_map() { return execution_notes.value; } }) };
 const free_working = computed(() => view.value.query ? [] : free_busy.value);
+const free_working_slots = stable_computed(() => free_working.value.map(without_progress));
 /** Late text is owner-only and fetched only when its fold opens; never cache it across rooms or loss of access. */
 const late_answers = ref(new Map());
 // Separate sources, compared one by one: a getter returning a new array fired on every view update, and the new Map
@@ -3332,7 +3335,9 @@ const free_layout = computed(() => {
 });
 const window_focus = ref(null); // null follows the newest rows
 const window_height = ref(0);
-const row_heights = new Map();
+const room_row_heights = new Map();
+let row_heights = new Map();
+let cached_heights_room = "";
 const row_measurements = new Map();
 let row_width = "";
 let row_heights_stale = false;
@@ -3419,6 +3424,13 @@ function grow_rows() {
   if (keep_tail) {
     nextTick(() => {
       if (element !== transcript.value || !marker.isConnected || !follow_tail.value || prepend_anchor || toggle_hold || reader_busy() || glide.isAnimating()) return;
+      if (!sent_position && !element.querySelector(".channel-empty")) {
+        const room = visual_tail_room(element);
+        if (!(element.scrollTop <= 0 && room <= 0) && Math.abs(room) > device_pixel() * 0.5) {
+          write_scroll(element, Math.max(0, snap_device_pixel(element.scrollTop + room)));
+        }
+        return;
+      }
       const drift = marker.getBoundingClientRect().top - before_top;
       if (Math.abs(drift) > device_pixel() * 0.5) write_scroll(element, element.scrollTop + drift);
     });
@@ -3427,12 +3439,21 @@ function grow_rows() {
 }
 function start_open_rows() {
   cancel_open_rows();
+  const count = transcript_messages.value.length;
+  if (count && count <= WINDOW_MIN_ROWS) {
+    open_min_rows.value = WINDOW_MIN_ROWS;
+    return;
+  }
   open_min_rows.value = WINDOW_OPEN_MIN_ROWS;
-  if (transcript_messages.value.length) grow_frame = requestAnimationFrame(() => { grow_frame = requestAnimationFrame(grow_rows); });
+  if (count) grow_frame = requestAnimationFrame(() => { grow_frame = requestAnimationFrame(grow_rows); });
 }
 watch(current_room_id, start_open_rows, { flush: "sync", immediate: true });
 watch(() => transcript_messages.value.length, (count, before) => {
   if (!before && count && open_min_rows.value < WINDOW_MIN_ROWS && !grow_frame) {
+    if (count <= WINDOW_MIN_ROWS) {
+      open_min_rows.value = WINDOW_MIN_ROWS;
+      return;
+    }
     grow_frame = requestAnimationFrame(() => { grow_frame = requestAnimationFrame(grow_rows); });
   }
 });
@@ -4215,6 +4236,15 @@ function stop_glide() {
   glide.stop();
   set_send_gliding(false);
 }
+/** Guard tiny tail-follow writes against integer scrollHeight/clientHeight rounding jitter. */
+function follow_needs_scroll(element, target) {
+  if (!sent_position && transcript_end.value && !element.querySelector(".channel-empty")) {
+    const room = visual_tail_room(element);
+    if (element.scrollTop <= 0 && room <= 0) return false;
+    return Math.abs(room) > device_pixel() * 0.5;
+  }
+  return Math.abs(element.scrollTop - target) > device_pixel();
+}
 /** Refreshes, row resize and the spring can all land in the same frame. */
 function queue_follow_scroll(value = null) {
   if (value !== null) glide_top = value;
@@ -4230,7 +4260,7 @@ function queue_follow_scroll(value = null) {
     if (animating && spring_top === null) return;
     // A resized transcript can clamp the browser to its new end before the spring gets there.
     const target = animating ? Math.max(0, Math.min(spring_top, element.scrollHeight - element.clientHeight)) : follow_destination(element);
-    if (Math.abs(element.scrollTop - target) > device_pixel()) write_scroll(element, target);
+    if (follow_needs_scroll(element, target)) write_scroll(element, target);
     else if (send_gliding && Math.abs(element.scrollTop - follow_destination(element)) <= device_pixel()) set_send_gliding(false);
     track_scroll();
   });
@@ -4245,7 +4275,7 @@ function follow_resized_transcript(element) {
   const destination = follow_destination(element);
   if (glide.isAnimating()) { glide_goal = destination; glide.set(destination); return; }
   // ResizeObserver runs before paint: adjust scrollTop synchronously instead of deferring a frame and jittering.
-  if (!prepend_anchor && Math.abs(element.scrollTop - destination) > device_pixel()) write_scroll(element, destination);
+  if (!prepend_anchor && follow_needs_scroll(element, destination)) write_scroll(element, destination);
 }
 // The end can move while the glide runs (the scheduler's "analysing" card giving way to its decision, an image taking its
 // size); a glide that stopped short of it left the page above the end and turned following off (2026-11-20 recording).
@@ -4291,7 +4321,7 @@ async function follow_messages(smooth = false) {
   }
   track_scroll();
 }
-watch([() => view.value.messages, free_working, free_failures], () => {
+watch([() => view.value.messages, free_working_slots, free_failures], () => {
   // The scroll handler already measures the reading line once per frame.
   // Do not force another layout just after patching an incoming snapshot.
   if (SCROLL_ANCHORING && !is_share.value && reader_scrolling.value) {
@@ -4433,7 +4463,15 @@ watch([() => view.value.room?.id, () => view.value.query, () => view.value.sourc
   follow_tail.value = true;
   sent_position = null;
   window_focus.value = null;
-  row_heights.clear();
+  const next_room_id = view.value.room?.id || "";
+  if (next_room_id !== cached_heights_room) {
+    if (cached_heights_room && row_heights.size && row_width) {
+      room_row_heights.set(cached_heights_room, { width: row_width, heights: row_heights });
+    }
+    const saved = next_room_id ? room_row_heights.get(next_room_id) : null;
+    row_heights = saved && saved.width === row_width ? saved.heights : new Map();
+    cached_heights_room = next_room_id;
+  }
   row_measurements.clear();
   row_heights_stale = false;
   height_revision.value += 1;
@@ -4460,7 +4498,7 @@ function align_tail_now() {
   if (!element || !follow_tail.value || prepend_anchor || toggle_hold || pending_reading.value || reader_busy() || glide.isAnimating()) return;
   set_visual_tail_space(0);
   const bottom = follow_destination(element);
-  if (Math.abs(element.scrollTop - bottom) > device_pixel()) write_scroll(element, bottom);
+  if (follow_needs_scroll(element, bottom)) write_scroll(element, bottom);
   track_scroll();
 }
 watch([() => view.value.tab, messages_shown], ([, shown], [, was_shown]) => {
@@ -5175,7 +5213,7 @@ function follow_visual_resize() {
   const element = transcript.value;
   if (!element || !follow_tail.value || prepend_anchor || toggle_hold || reader_busy() || glide.isAnimating()) return;
   const target = follow_destination(element);
-  if (Math.abs(element.scrollTop - target) > device_pixel()) write_scroll(element, target);
+  if (follow_needs_scroll(element, target)) write_scroll(element, target);
   track_scroll();
 }
 onMounted(() => {
@@ -6268,6 +6306,7 @@ function copy_message(message) { act("copy", `${view.value.room_site}/r/${room.v
     <div ref="transcript" v-memo="transcript_memo([question_layout.groups, display_timezone(), fold_area, narrow, expanded_rewinds.size, opened_folded, open_notice_groups, notice_runs, mounted_rows, render_window, top_topic_visible, view.has_earlier, view.messages_loading, view.messages_failure, sending_previews, failed_sends, visible_media_jobs, message_round_labels, free, session, can_manage, expanded_answers.size, expanded_basis.size, reader.state.message_id, room.title, room.external_bot?.avatar, room.external_bot?.display_name, view.query, view.source_filter, view.authors, view.card_kinds, topic_anchor, end_anchor, request_badges, execution_reports, recommendations, adopting, mute_open, mute_sending, muted_answers.size, proactive_requests.size, scheduler_decisions, host_arrangements, is_running('rewind_to_composer'), is_running('skip_turn'), is_running('pause_discussion'), is_running('retry_delivery'), open_working_notes, editing, rewound_runs, retracting_id, armed_cards.size, menu_open_id, stopping_member, late_answers, routing_messages, speaking_turn, free_shape, excerpt_marks, room.intervention_notes, owner_experience])" class="channel-transcript" :aria-label="t('聊天记录')" @click.capture="keep_toggle_place" @click="open_message_ref" @copy="on_transcript_copy" @scroll="schedule_track_scroll" @wheel.passive="resume_tracking($event); stop_following($event)" @touchstart.passive="resume_tracking" @touchmove.passive="stop_following" @touchend.passive="end_touch" @touchcancel.passive="end_touch" @pointerdown="stop_following" @keydown="resume_tracking($event); stop_following($event)" @codiscuss-visual-input="on_visual_input">
       <div ref="before_window" aria-hidden="true" :style="{ height: render_window.before + 'px', overflowAnchor: 'none' }" />
       <div v-if="top_topic_visible && !is_moss && !is_group_window && !is_bot_window" class="channel-message-group channel-topic-group"><TopicCard :ref="(card) => topic_card = card" @edit="emit('edit')" /></div>
+      <template v-if="!(view.messages_loading && !view.messages.length)">
       <div v-for="{ message, divider } in mounted_rows" :key="transcript_key(message)" v-memo="row_memo(message, divider)" v-measure-row v-send-entry="message_send_key(message)" :data-sending-id="message.preview?.id" :data-transcript-row="message.id" class="channel-message-group transcript-row" :class="{ 'transcript-row-windowed': !is_share }">
         <USeparator v-if="divider" :label="divider" class="channel-date-divider" />
         <DiscussionEndCard v-if="message.id === end_anchor && !view_query && !view_source_filter" />
@@ -6745,6 +6784,7 @@ function copy_message(message) { act("copy", `${view.value.room_site}/r/${room.v
         </template>
         </template>
       </div>
+      </template>
       <div ref="after_window" aria-hidden="true" :style="{ height: render_window.after + 'px', overflowAnchor: 'none' }" />
       <!-- Sends that failed stay as cards in their place, any number of them: each sends its message again or drops it.
            They are this page's own (no one else sees them), so a failed card works as a ready-to-send draft. -->
@@ -6797,7 +6837,7 @@ function copy_message(message) { act("copy", `${view.value.room_site}/r/${room.v
         <TopicCard v-if="topic_anchor === 'end'" :ref="(card) => topic_card = card" @edit="emit('edit')" />
         <DiscussionEndCard v-if="end_anchor === 'end'" />
       </div>
-      <div v-if="view.messages_loading && !transcript_messages.length" class="channel-message-group channel-loading-skeleton grid gap-6 py-6" role="status" :aria-label="t('正在读取消息')"><div v-for="row in 3" :key="row" class="grid gap-3"><USkeleton class="h-5 w-28" /><USkeleton class="h-4 w-full" /><USkeleton class="h-4 w-2/3" /></div></div>
+      <div v-if="view.messages_loading && !view.messages.length" class="channel-message-group channel-loading-skeleton grid gap-6 py-6" role="status" :aria-label="t('正在读取消息')"><div v-for="row in 3" :key="row" class="grid gap-3"><USkeleton class="h-5 w-28" /><USkeleton class="h-4 w-full" /><USkeleton class="h-4 w-2/3" /></div></div>
       <div v-else-if="view.messages_failure && !transcript_messages.length" class="channel-empty" role="status"><p>{{ view.messages_failure }}</p><UButton :label="t('重新读取消息')" icon="i-lucide-refresh-cw" color="neutral" variant="soft" @click="act('refresh')" /></div>
       <div v-else-if="is_moss && !view_query && !view_source_filter && !view.messages_loading && !transcript_messages.length && !free_working.length && !view.sending_preview && !view.failed_sends.length" class="channel-empty is-moss"><img class="moss-avatar" :class="`is-${moss_picture.state}`" :src="moss_picture.src" :title="moss_picture.title" alt="" /><template v-if="is_private_window"><h2>{{ t("这是你给 MOSS 的私信") }}</h2><p>{{ t("你在各聊天渠道里发给 MOSS 的私信都汇到这里，它和主理人的对话、记忆互不相通；之前渠道里的私信记录留在主理人里。安装、部署和配置请到主理人。") }}</p></template><template v-else><h2>{{ t("我是 MOSS，有什么可以帮你？") }}</h2><p>{{ t("问我各房间现在怎么样、有什么等你处理；平台的安装、部署和配置也可以交给我。") }}</p></template></div>
       <RoomEmpty v-else-if="!transcript_messages.length && !free_working.length && !view.sending_preview && !view.failed_sends.length && !visible_media_jobs.length" :searching="Boolean(view_query || view_source_filter)"

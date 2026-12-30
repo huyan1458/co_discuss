@@ -1194,7 +1194,7 @@ html[data-theme^="channel"] .channel-round-button:active:not(:disabled) { transf
 .channel-launch-copy-label { display: grid; }
 .channel-launch-copy-label > span { grid-area: 1 / 1; justify-self: start; }
 .channel-launch-copy-label > .is-hidden { visibility: hidden; }
-.channel-composer-note { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 7px 4px 0; font-size: 11px; line-height: 16px; color: #929cad; }
+.channel-composer-note { display: flex; align-items: center; justify-content: space-between; gap: 10px; box-sizing: border-box; min-height: 24px; padding: 8px 4px 0; font-size: 11px; line-height: 16px; color: #929cad; }
 .channel-note-divider { margin-inline: 6px; color: #677181; }
 .channel-draft-length { white-space: nowrap; font-variant-numeric: tabular-nums; color: #858f9f; }
 .channel-composer-note > span:first-child { flex: 1 1 0; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }

@@ -8290,12 +8290,12 @@ function window_memory_directory(home, window) {
   return directory;
 }
 
-function edit_window_memory(home, window, action, text) {
-  return edit_steward_memory(window_memory_directory(home, window), action, text);
+function edit_window_memory(home, window, action, text, options) {
+  return edit_steward_memory(window_memory_directory(home, window), action, text, options);
 }
 
 /** Resolve task memory using the originally bound credential and the live room execution. */
-export async function steward_task_memory(home, access_file, action, { text, body_file } = {}) {
+export async function steward_task_memory(home, access_file, action, { text, body_file, expected_text } = {}) {
   const bound = process.env.DISCUSS_ACCESS_FILE || access_file;
   const refuse = () => { throw new Error(t('只能访问当前 MOSS 窗口的记忆。')); };
   if (!bound || (access_file && realpathSync(access_file) !== realpathSync(bound))) refuse();
@@ -8314,7 +8314,7 @@ export async function steward_task_memory(home, access_file, action, { text, bod
   try {
     const active = steward_window(home, window);
     if (active.room_id !== config.room || (config.moss_window && !active.enabled) || !config.cwd) refuse();
-    return edit_window_memory(home, active, action, text);
+    return edit_window_memory(home, active, action, text, { expected_text });
   } finally { release?.(); }
 }
 
@@ -8877,7 +8877,7 @@ export async function steward_command(home, action, input = {}, options = {}) {
   if (action === 'steward-window-clear') return clear_steward_window(home, input, options);
   if (action === 'steward-memory') {
     const release = [undefined, 'main', 'steward'].includes(input.window) ? acquire_lock(join(home, 'steward-command')) : null;
-    try { return edit_window_memory(home, steward_window(home, input.window), input.action, input.text); }
+    try { return edit_window_memory(home, steward_window(home, input.window), input.action, input.text, { expected_text: input.expected_text }); }
     finally { release?.(); }
   }
   if (private_window && ['steward', 'steward-settings', 'steward-request', 'steward-renew'].includes(action))

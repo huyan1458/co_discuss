@@ -1723,13 +1723,14 @@ function schedule_reconnect() {
 
 /** Show connection state without claiming that any AI is online; a lost connection is retried automatically. */
 function set_connection(connected) {
+  const unchanged = state.connected === connected && !state.reconnecting;
   state.connected = connected;
   state.reconnecting = false;
   if (connected) { clearTimeout(reconnect_timer); reconnect_timer = null; reconnect_attempt = 0; }
   else { state.observed_until ??= Date.now(); schedule_reconnect(); }
   element("connection-dot").className = `status-dot ${connected ? "connected" : "failed"}`;
   element("connection-status").textContent = connected ? t('讨论网站已连接') : t('网站连接中断，可手动刷新');
-  publish_view();
+  if (!unchanged) publish_view({ deferrable: true });
 }
 
 /** Copy text, including on plain HTTP deployments without Clipboard API access. */
@@ -3145,7 +3146,7 @@ async function refresh_room_content(room_id, version, versions, quiet_history = 
     if (rebuild) render_messages(history);
     if (details.status === "rejected") throw details.reason;
     if (transcript.status === "rejected") throw transcript.reason;
-    if (room_changed || rebuild) publish_view((clock_only && !rebuild) || (quiet_history && state.messages.length) ? { deferrable: true } : undefined);
+    if (room_changed || rebuild) publish_view((clock_only && !rebuild) || (state.messages.length > 0 && !early_room_applied) ? { deferrable: true } : undefined);
     if (history) schedule_earlier_prefetch(room_id);
     finish_traces("published");
   } catch (error) {
@@ -11354,8 +11355,8 @@ async function load_room_models(force = false) {
   try {
     const result = await local_launch_request("room-models", { room_id: room.id });
     if (live() && result.room_id === room.id) {
+      defaults_updated = JSON.stringify(current.participants) !== JSON.stringify(result.participants);
       current.participants = result.participants;
-      defaults_updated = true;
     } else if (same_room_open() && !state.launch.room_models.loading && result.room_id === room.id) {
       defaults_updated = merge_room_model_defaults(state.launch.room_models, pending, result.participants, false);
     }

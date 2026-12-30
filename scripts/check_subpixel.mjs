@@ -47,6 +47,17 @@ if (fs.existsSync(disc_path)) {
   if (grow && /follow_destination\s*\(/.test(grow[0])) {
     findings.push("frontend/ChannelDiscussion.vue [grow-rows-integer-follow] grow_rows() uses follow_destination() instead of anchor drift compensation");
   }
+  const dest = disc.match(/function follow_destination\([^)]*\) \{[\s\S]*?\n\}/);
+  if (dest && !/visual_tail_room\s*\(/.test(dest[0])) {
+    findings.push("frontend/ChannelDiscussion.vue [follow-destination-integer-tail] follow_destination() must derive tail target from visual_tail_room()");
+  }
+  if (/watch\(\[[^\]]*\bfree_working\b/.test(disc)) {
+    findings.push("frontend/ChannelDiscussion.vue [watch-free-working-raw] watch() listens to raw free_working instead of stable free_working_slots");
+  }
+  const skeleton = disc.match(/<div[^>]*channel-loading-skeleton[^>]*>/);
+  if (skeleton && /transcript_messages\.length/.test(skeleton[0])) {
+    findings.push("frontend/ChannelDiscussion.vue [skeleton-transcript-length] loading skeleton must gate on view.messages.length, not transcript_messages.length");
+  }
   const style_match = disc.match(/<style[^>]*>([\s\S]*?)<\/style>/);
   if (style_match) {
     const offset = disc.slice(0, style_match.index).split(/\r?\n/).length - 1;

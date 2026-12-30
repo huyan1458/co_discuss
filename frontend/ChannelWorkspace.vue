@@ -240,10 +240,12 @@ const STATUS_AVATARS = 4;
 /** Who is working right now, or why the idle room wants the user; lamp colour always matches the label. */
 const work_status = computed(() => {
   // A room shown from its directory entry until its full view arrives: the entry says only whether anyone is working.
-  // A room reopened from cache likewise: its members' work states are from the last visit.
-  const listed_only = !room.value?.free || room.value.cached_view;
+  // A room reopened from cache keeps its last known running members until the silent refresh finishes.
+  const cached_working = room.value?.cached_view && room.value.running
+    ? (room.value.free?.members || []).filter(busy) : [];
+  const listed_only = !room.value?.free || (room.value.cached_view && !cached_working.length);
   if (room.value && listed_only && room.value.running) return { tone: "primary", text: t("执行中"), members: [], title: t("执行中") };
-  const working = listed_only ? [] : (room.value.free.members || []).filter(busy);
+  const working = listed_only ? [] : cached_working.length ? cached_working : (room.value.free.members || []).filter(busy);
   const state = (member) => member.execution?.stale ? t("等待接入程序续租")
     : member.pending && member.adopt_error && !LIVE_EXECUTION.includes(member.execution?.status) ? t("无法投递")
     : LIVE_EXECUTION.includes(member.execution?.status) ? t("执行中") : t("待投递");

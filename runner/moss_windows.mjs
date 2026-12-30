@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, readFileSync, realpathSync, statSync } from 'nod
 import { isAbsolute, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { adapter_profile } from './adapters/profiles.mjs';
+import { BUNDLED_CATALOG } from './bundled_catalog.mjs';
 import { atomic_json } from './files.mjs';
 import { launch_settings } from './launch_settings.mjs';
 import { api, MAX_EXTRA_DIRECTORIES } from './discussion_runner.mjs';
@@ -110,6 +111,9 @@ export function legacy_group_note(value = {}) {
 }
 
 export const RETIRED_STEWARD_SKILL = 'discuss-report';
+const GROUP_EXCLUDED_SKILLS = new Set(BUNDLED_CATALOG.steward_skills
+  .filter(skill => skill.requires_confirmation || skill.main_only)
+  .map(skill => skill.id.toLowerCase()));
 
 /** Validate the owner's editable preferences without accepting room identity or usage from the caller. */
 export function moss_window_preferences(value = {}) {
@@ -121,7 +125,7 @@ export function moss_window_preferences(value = {}) {
       !Number.isSafeInteger(daily_tasks) || daily_tasks < 0 || typeof adapter !== 'string' || typeof preset !== 'string' || typeof read_directory !== 'string' ||
       !Array.isArray(read_directories) || read_directories.length > MAX_EXTRA_DIRECTORIES || read_directories.some(path => typeof path !== 'string' || !isAbsolute(path)) ||
       !Array.isArray(skills) || skills.some(id => typeof id !== 'string' || !/^[a-z0-9][a-z0-9_-]*$/i.test(id) ||
-        ['local-stt-setup', 'local-tts-setup', 'notify-setup', 'cloudflare-deploy'].includes(id.toLowerCase())) ||
+        GROUP_EXCLUDED_SKILLS.has(id.toLowerCase())) ||
       typeof model !== 'string' || typeof effort !== 'string' || typeof service_tier !== 'string') throw new Error(t('MOSS 群窗口设置无效。'));
   return { note: value.note ?? legacy_group_note(value), work_policy, daily_limit, daily_tasks,
     adapter, preset, model, effort, service_tier, project_access, read_directories, read_directory: read_directories[0] || '', skills: [...new Set(skills.filter(id => id.toLowerCase() !== RETIRED_STEWARD_SKILL))] };

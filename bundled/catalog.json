@@ -64,6 +64,7 @@
     { "id": "codiscuss-help", "source": "bundled/steward-skills/codiscuss-help", "requires_confirmation": false },
     { "id": "dispatch-analysis", "source": "bundled/steward-skills/dispatch-analysis", "requires_confirmation": false },
     { "id": "reading-digest", "source": "bundled/steward-skills/reading-digest", "requires_confirmation": false },
+    { "id": "work-brief", "source": "bundled/steward-skills/work-brief", "requires_confirmation": false, "main_only": true },
     { "id": "strategy-merge", "source": "bundled/steward-skills/strategy-merge", "requires_confirmation": false },
     { "id": "share-card", "source": "bundled/steward-skills/share-card", "requires_confirmation": false },
     { "id": "codiscuss-draft-cleanup", "source": "bundled/steward-skills/codiscuss-draft-cleanup", "requires_confirmation": false },

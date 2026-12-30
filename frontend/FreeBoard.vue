@@ -940,10 +940,9 @@ watch(() => room.value.id, () => { starting.value = false; });
     </section>
     <section v-if="!room.archived && !discussion && !goal" class="pb-actions pb-start-actions" :aria-label="t('操作')">
       <div class="pb-start-pair">
-        <UButton icon="i-lucide-messages-square" :label="t('开启讨论')" size="sm" color="neutral" variant="outline" class="pb-action pb-restart" :title="t('由主持人推进成员轮流发言，到上限或结束时停止')" :disabled="!can_start" @click="starting = true" />
-        <UButton icon="i-lucide-target" :label="t('开启 Goal')" size="sm" color="neutral" variant="outline" class="pb-action pb-restart" :title="t('主持人持续推进一个目标：房间空闲时自动接着做，直到完成、卡住或你结束')" :disabled="!can_start" @click="goal_dialog = true" />
+        <UButton icon="i-lucide-messages-square" :label="t('开启讨论')" size="sm" color="neutral" variant="outline" class="pb-action pb-restart" :title="can_start ? t('由主持人推进成员轮流发言，到上限或结束时停止') : t('开启讨论或 Goal 需要一位由本机唤醒的 AI 主持人。')" :disabled="!can_start" @click="starting = true" />
+        <UButton icon="i-lucide-target" :label="t('开启 Goal')" size="sm" color="neutral" variant="outline" class="pb-action pb-restart" :title="can_start ? t('主持人持续推进一个目标：房间空闲时自动接着做，直到完成、卡住或你结束') : t('开启讨论或 Goal 需要一位由本机唤醒的 AI 主持人。')" :disabled="!can_start" @click="goal_dialog = true" />
       </div>
-      <p v-if="read && !can_start" class="pb-free-note">{{ t('开启讨论或 Goal 需要一位由本机唤醒的 AI 主持人。') }}</p>
     </section>
     <section v-if="has_history" class="pb-actions pb-history-actions" :aria-label="t('共识与讨论记录')"><UButton icon="i-lucide-history" :label="t('共识与讨论记录')" size="sm" color="neutral" variant="outline" class="pb-action pb-action-block" @click="emit('history')" /></section>
     <RoomDaemons />

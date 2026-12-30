@@ -18,7 +18,8 @@ import { free_task_files, FreeRoomRunner, user_request_texts } from '../runner/f
 import { relayed_command, run_launch_command } from '../runner/remote_launch.mjs';
 import { configuration_snapshot, DiscussionService, read_registry } from '../runner/discussion_service.mjs';
 import { proactive_settings, revise_proactive_list, steward_proactive_tick } from '../runner/steward_proactive.mjs';
-import { require_steward_skill, steward_cli, steward_defaults, steward_message, steward_settings_patch, steward_skill, steward_status, steward_task_catalog, sync_steward_platform_skills } from '../runner/steward.mjs';
+import { moss_window_preferences } from '../runner/moss_windows.mjs';
+import { edit_steward_memory, require_steward_skill, steward_cli, steward_defaults, steward_message, steward_private_defaults, steward_private_patch, steward_settings_patch, steward_skill, steward_status, steward_task_catalog, sync_steward_platform_skills } from '../runner/steward.mjs';
 import { load_room_workflow } from '../runner/workflows.mjs';
 import { CHANNELS } from '../runner/channels.mjs';
 
@@ -286,7 +287,13 @@ test('MOSS session rules respect window scope and refresh only when the session 
   const direct = make(private_window);
   const group = make({ moss_window: { channel: 'weixin', chat_id: 'test' } });
   assert.match(main.system_text, /MOSS 的房间职责[\s\S]*分流与验收/);
+  assert.doesNotMatch(main.system_text, /转交主理人处理|room-post --room <(?:编号|ID)>|work directions|仅处理房主本人发来|Only for messages sent by the owner/);
+  assert.doesNotMatch(main.prompt, /转交主理人处理|room-post --room <(?:编号|ID)>|work directions|仅处理房主本人发来|Only for messages sent by the owner/);
   assert.match(direct.system_text, /主理人和私信的分流与验收/);
+  assert.match(direct.system_text, /launch host-control windows/);
+  assert.match(direct.system_text, /launch host-control room-post --room <(?:编号|ID)> --expect reply/);
+  assert.match(direct.system_text, /仅处理房主本人发来|Only for messages sent by the owner/);
+  assert.match(direct.system_text, /不在私信自行记账或新建待办文件|For work directions|about work directions[\s\S]*Do not track them or create to-do files in direct messages/);
   assert.doesNotMatch(direct.system_text, /MOSS 的房间职责|职责与主动汇报/);
   assert.equal(group.system_text, undefined);
   assert.doesNotMatch(group.prompt, /主理人和私信的分流与验收|MOSS 的房间职责/);
@@ -306,6 +313,62 @@ test('MOSS session rules respect window scope and refresh only when the session 
   const binding = { session_id: 'fallback-session' };
   const resumed = make(fallback_window, binding, { ...binding, hash: fallback.expert_prompt_hash });
   assert.doesNotMatch(resumed.prompt, /MOSS 的房间职责/);
+});
+
+test('steward memory replace enforces expected_text CAS and view allows oversized read-only files', t => {
+  const cwd = join(temp(t), 'memory');
+  mkdirSync(cwd, { recursive: true });
+  const path = join(cwd, 'MEMORY.md');
+  writeFileSync(path, 'v1', 'utf8');
+  assert.deepEqual(edit_steward_memory(cwd, 'replace', 'v2', { expected_text: 'v1' }),
+    { path, text: 'v2', bytes: 2, limit: 20 * 1024 });
+  assert.throws(() => edit_steward_memory(cwd, 'replace', 'v3', { expected_text: 'v1' }),
+    /已被外部更新|updated externally/);
+  assert.equal(readFileSync(path, 'utf8'), 'v2');
+  assert.equal(edit_steward_memory(cwd, 'replace', 'v4').text, 'v4');
+
+  const big = 'x'.repeat(20 * 1024 + 10);
+  writeFileSync(path, big, 'utf8');
+  const viewed = edit_steward_memory(cwd, 'view');
+  assert.equal(viewed.oversized, true);
+  assert.equal(viewed.bytes, big.length);
+  assert.equal(viewed.text, big);
+  assert.throws(() => edit_steward_memory(cwd, 'append', 'y'), /20 KiB/);
+  assert.throws(() => edit_steward_memory(cwd, 'replace', big, { expected_text: big }), /20 KiB/);
+  const shrunk = edit_steward_memory(cwd, 'replace', 'trimmed', { expected_text: big });
+  assert.equal(shrunk.oversized, undefined);
+  assert.equal(shrunk.text, 'trimmed');
+
+  const huge = 'z'.repeat(1024 * 1024 + 1);
+  writeFileSync(path, huge, 'utf8');
+  assert.throws(() => edit_steward_memory(cwd, 'view'), /1 MiB/);
+});
+
+test('main_only steward skills like work-brief are excluded and rejected outside the main steward window', async t => {
+  const home = temp(t);
+  const defaults = steward_private_defaults(home, {});
+  assert.ok(!defaults.skills.includes('work-brief'));
+  assert.throws(() => steward_private_patch({ skills: ['work-brief'] }), /MOSS 设置无效|Invalid MOSS settings/);
+  assert.throws(() => require_steward_skill({ steward: { private: {} } }, 'work-brief', undefined, 'private'),
+    /未获准|not allowed/);
+  assert.throws(() => require_steward_skill({ steward: { private: {} } }, 'Work-Brief', undefined, 'group'),
+    /未获准|not allowed/);
+  assert.throws(() => moss_window_preferences({ skills: ['work-brief'] }), /群窗口设置无效|Invalid MOSS group/);
+  assert.throws(() => moss_window_preferences({ skills: ['Work-Brief'] }), /群窗口设置无效|Invalid MOSS group/);
+  const status = steward_status(home, {});
+  assert.ok(!status.group_skills.some(item => item.id === 'work-brief'));
+  writeFileSync(join(home, 'launch-settings.json'), JSON.stringify({
+    steward: { skills: ['work-brief', 'rooms-overview'], private: { skills: ['work-brief', 'rooms-overview'] } },
+  }));
+  const main_catalog = steward_task_catalog({ api_home: home, project: process.cwd() }, 'main');
+  const private_catalog = steward_task_catalog({ api_home: home, project: process.cwd() }, 'private');
+  assert.ok(main_catalog.some(item => item.id === 'work-brief'));
+  assert.ok(!private_catalog.some(item => item.id === 'work-brief'));
+  assert.ok(private_catalog.some(item => item.id === 'rooms-overview'));
+  await assert.rejects(
+    steward_command(home, 'steward-request', { window: 'private', skill: 'work-brief' }),
+    /未获准|not allowed/,
+  );
 });
 
 test('request text localizes full sentences and CLI and remote actions use the same command names', async () => {
