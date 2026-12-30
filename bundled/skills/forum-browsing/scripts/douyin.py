@@ -4,7 +4,7 @@
 # ///
 """抖音客户端：独立 Chrome 会话，截获页面自己发出的数据请求，输出与 linuxdo.py 相同结构的精简摘要。
 
-命令：search（视频搜索，需登录）、topic（读视频文案与热门评论，匿名可用）、status、login。
+命令：search（视频搜索，需登录）、topic（读视频文案与热门评论，匿名可用；加 --meta-only 时优先走免登录 iesdouyin H5 快读元信息，不启动浏览器）、status、login。
 抖音的 /aweme/ 接口要求页面 JS 计算的签名与设备标识，脚本自己在页面里发请求会被拦
 （实测 403 "Blocked by ArgusSecurityPlugin Uifid Not Found"）。所以只打开正常网页，
 读取网页自己请求回来的 JSON，不伪造签名。接口与字段参考 OpenCLI clis/douyin（Apache-2.0）。
@@ -12,13 +12,25 @@
 """
 
 import argparse
+import json
 import logging
 import re
 import sys
-from urllib.parse import parse_qs, quote, urlparse
+from urllib.error import HTTPError, URLError
+from urllib.parse import parse_qs, quote, urljoin, urlparse, urlsplit, urlunsplit
+from urllib.request import ProxyHandler, Request, build_opener
 
 from browser_common import BadInputError, describe_error, Capture, ChallengeError, NotFoundError, NotLoggedInError, SessionError, Site
-from common import STATE_ROOT, emit, find_chrome, require_writable
+from common import (
+    STATE_ROOT,
+    _NoRedirectHandler,
+    _assert_public_host,
+    _host_allowed,
+    emit,
+    find_chrome,
+    require_writable,
+    resolve_short_url,
+)
 from video_common import ALL_COMMENTS, DEFAULT_COMMENTS, MAX_TARGETS, build_topic, comment_post, search_item
 
 
@@ -46,6 +58,15 @@ CAPTCHA_FRAME = re.compile(r"verify\.zijieapi|verify\.snssdk|verifycenter/captch
 COMMENT_LOGIN_WALL = "登录后可查看更多评论"
 LOGIN_WALL = re.compile(r"登录后即可搜索|登录后查看")
 CHALLENGE_TEXT = re.compile(r"安全验证|请完成下列验证|拖动滑块|按住左边按钮拖动")
+H5_USER_AGENT = (
+    "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) "
+    "AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1"
+)
+H5_SHORT_HOSTS = {"v.douyin.com"}
+H5_ALLOWED_HOSTS = {"v.douyin.com", ".douyin.com", ".iesdouyin.com"}
+H5_MAX_HTML_BYTES = 5 * 1024 * 1024
+H5_TIMEOUT = 15
+H5_MAX_REDIRECTS = 5
 LOGGER = logging.getLogger("forum_browsing")
 
 
@@ -147,6 +168,175 @@ def load_more_comments(page, capture, limit):
             page.wait_for_timeout(SCROLL_PAUSE_MS)
 
 
+def _extract_router_data(html):
+    """用括号配对从 iesdouyin 分享页 HTML 提取 window._ROUTER_DATA JSON 对象文本。"""
+    marker = "window._ROUTER_DATA"
+    idx = html.find(marker)
+    if idx < 0:
+        return None
+    eq_idx = html.find("=", idx + len(marker))
+    start = html.find("{", eq_idx + 1) if eq_idx >= 0 else -1
+    if start < 0:
+        return None
+    depth, in_str, escaped = 0, False, False
+    for i in range(start, len(html)):
+        ch = html[i]
+        if in_str:
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_str = False
+            continue
+        if ch == '"':
+            in_str = True
+        elif ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return html[start:i + 1]
+    return None
+
+
+def _resolve_video_id_http(target, proxy=""):
+    """免浏览器从 ID、链接或 v.douyin.com 短链提取视频 ID。"""
+    text = target.strip()
+    if VIDEO_ID.match(text):
+        return text
+    parsed = urlparse(text if "://" in text else "https://" + text)
+    host = (parsed.hostname or "").rstrip(".").lower()
+    if not _host_allowed(host, H5_ALLOWED_HOSTS):
+        raise BadInputError(f"不是抖音链接或视频 ID：{target}")
+    modal = parse_qs(parsed.query).get("modal_id", [""])[0]
+    match = VIDEO_PATH.search(parsed.path)
+    if match or VIDEO_ID.match(modal):
+        return match.group(1) if match else modal
+    if host in H5_SHORT_HOSTS:
+        try:
+            final_url = resolve_short_url(
+                parsed.geturl(),
+                H5_SHORT_HOSTS,
+                H5_ALLOWED_HOSTS,
+                headers={"User-Agent": H5_USER_AGENT},
+                method="GET",
+                timeout=H5_TIMEOUT,
+                proxy=proxy,
+            )
+        except (ValueError, URLError, OSError) as error:
+            raise SessionError(f"展开抖音短链失败：{error}") from None
+        final = urlparse(final_url)
+        match = VIDEO_PATH.search(final.path)
+        modal = parse_qs(final.query).get("modal_id", [""])[0]
+        if match or VIDEO_ID.match(modal):
+            return match.group(1) if match else modal
+    raise BadInputError(f"链接里找不到视频 ID：{target}")
+
+
+def _fetch_h5_html(url, proxy="", timeout=H5_TIMEOUT):
+    """用 iPhone Safari UA 拉取 iesdouyin 分享页 HTML（禁自动重定向、逐跳域名与公网 IP 校验）。"""
+    current = url
+    handlers = ([ProxyHandler({"http": proxy, "https": proxy})] if proxy else []) + [_NoRedirectHandler()]
+    opener = build_opener(*handlers)
+    for hop in range(H5_MAX_REDIRECTS + 1):
+        parsed = urlsplit(current)
+        scheme = parsed.scheme.lower()
+        if scheme not in ("http", "https"):
+            raise SessionError(f"拒绝非 http/https 链接：{scheme or '空'}")
+        if parsed.username is not None or parsed.password is not None:
+            raise SessionError("拒绝包含 userinfo 的链接")
+        try:
+            explicit_port = parsed.port
+        except ValueError:
+            raise SessionError("拒绝包含无效端口的链接") from None
+        default_port = 443 if scheme == "https" else 80
+        if explicit_port is not None and explicit_port != default_port:
+            raise SessionError(f"拒绝非默认端口：{explicit_port}")
+        host = (parsed.hostname or "").rstrip(".").lower()
+        if not _host_allowed(host, H5_ALLOWED_HOSTS):
+            raise SessionError(f"跳转到了不允许的主机：{host or '空'}")
+        _assert_public_host(host, default_port, allow_fake_ip=True)
+        netloc = f"[{host}]" if ":" in host else host
+        normalized = urlunsplit((scheme, netloc, parsed.path or "/", parsed.query, ""))
+        req = Request(normalized, headers={
+            "User-Agent": H5_USER_AGENT,
+            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+            "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.7",
+        })
+        try:
+            with opener.open(req, timeout=timeout) as response:
+                declared = response.headers.get("Content-Length") or "0"
+                if declared.isdigit() and int(declared) > H5_MAX_HTML_BYTES:
+                    raise SessionError("抖音分享页超过大小限制")
+                data = response.read(H5_MAX_HTML_BYTES + 1)
+                if len(data) > H5_MAX_HTML_BYTES:
+                    raise SessionError("抖音分享页超过大小限制")
+                return data.decode("utf-8", "replace")
+        except HTTPError as error:
+            location = error.headers.get("Location") if error.headers else None
+            code = error.code
+            error.close()
+            if code in (301, 302, 303, 307, 308) and location:
+                if hop >= H5_MAX_REDIRECTS:
+                    raise SessionError("抖音分享页跳转次数过多") from None
+                current = urljoin(normalized, location)
+                continue
+            raise SessionError(f"抖音 H5 页面请求失败：HTTP {code}") from None
+    raise SessionError("抖音分享页跳转次数过多")
+
+
+def _build_douyin_topic(video_id, detail, comments, source, note=""):
+    """把浏览器接口或 iesdouyin H5 拿到的视频详情统一转为输出结构。"""
+    stats = detail.get("statistics") or {}
+    author = detail.get("author") or {}
+    video = {
+        "id": video_id, "title": (detail.get("desc") or "").split("\n")[0][:80] or video_id,
+        "url": f"{BASE_URL}/video/{video_id}", "author": author.get("nickname"),
+        "timestamp": detail.get("create_time"), "description": detail.get("desc") or "",
+        "duration": round(((detail.get("video") or {}).get("duration") or 0) / 1000) or None,
+        "views": stats.get("play_count") or None, "likes": stats.get("digg_count"),
+        "comment_count": stats.get("comment_count"),
+        "tags": [item.get("hashtag_name") for item in detail.get("text_extra") or [] if item.get("hashtag_name")],
+    }
+    result = build_topic(video, comments, "抖音不提供字幕", "")
+    result.update({"author_sec_uid": author.get("sec_uid"), "collects": stats.get("collect_count"),
+                   "shares": stats.get("share_count"), "images": len(detail.get("images") or []),
+                   "source": source})
+    if note:
+        result["note"] = note
+    return result
+
+
+def read_topic_h5(target, proxy=""):
+    """免登录 H5 快读单条抖音视频元信息与文案（不含评论，不启动 Chrome）。"""
+    video_id = _resolve_video_id_http(target, proxy=proxy)
+    html = _fetch_h5_html(f"https://www.iesdouyin.com/share/video/{video_id}/", proxy=proxy)
+    raw = _extract_router_data(html)
+    if not raw:
+        raise NotFoundError("抖音 H5 分享页未包含 _ROUTER_DATA")
+    data = json.loads(raw)
+    loader_data = data.get("loaderData") or {}
+    detail = None
+    for value in loader_data.values():
+        if not isinstance(value, dict):
+            continue
+        items = (value.get("videoInfoRes") or {}).get("item_list") or []
+        match = next((item for item in items if isinstance(item, dict)
+                      and str(item.get("aweme_id") or "") == video_id), None)
+        if match:
+            detail = match
+            break
+        if not detail and items and isinstance(items[0], dict):
+            detail = items[0]
+    if not detail:
+        raise NotFoundError(f"抖音 H5 分享页没有返回视频 {video_id} 的详情：可能已删除、受限或非公开。")
+    return _build_douyin_topic(
+        video_id, detail, [], "iesdouyin_h5",
+        note="免登录 H5 快读：仅返回文案与元信息，不含评论；需要评论时去掉 --meta-only",
+    )
+
+
 def read_topic(session, target, read_all):
     """读一个视频：打开视频页，截获详情和评论接口的响应。"""
     video_id = resolve_video_id(session, target)
@@ -165,25 +355,12 @@ def read_topic(session, target, read_all):
         comments = [item for body in capture.json(COMMENT_API) for item in body.get("comments") or []]
     finally:
         capture.close()
-    stats = detail.get("statistics") or {}
-    author = detail.get("author") or {}
-    video = {
-        "id": video_id, "title": (detail.get("desc") or "").split("\n")[0][:80] or video_id,
-        "url": f"{BASE_URL}/video/{video_id}", "author": author.get("nickname"),
-        "timestamp": detail.get("create_time"), "description": detail.get("desc") or "",
-        "duration": round(((detail.get("video") or {}).get("duration") or 0) / 1000) or None,
-        "views": stats.get("play_count") or None, "likes": stats.get("digg_count"),
-        "comment_count": stats.get("comment_count"),
-        "tags": [item.get("hashtag_name") for item in detail.get("text_extra") or [] if item.get("hashtag_name")],
-    }
-    result = build_topic(video, [digest_comment(item) for item in comments[:limit]], "抖音不提供字幕", "")
-    result.update({"author_sec_uid": author.get("sec_uid"), "collects": stats.get("collect_count"),
-                   "shares": stats.get("share_count"), "images": len(detail.get("images") or [])})
+    note = ""
     if not logged_in(session):
-        result["note"] = "未登录：抖音匿名最多显示约 15 条评论；需要更多时由用户运行 login"
-    elif not comments and stats.get("comment_count"):
-        result["note"] = "页面未返回评论：可能被折叠或加载超时"
-    return result
+        note = "未登录：抖音匿名最多显示约 15 条评论；需要更多时由用户运行 login"
+    elif not comments and ((detail.get("statistics") or {}).get("comment_count")):
+        note = "页面未返回评论：可能被折叠或加载超时"
+    return _build_douyin_topic(video_id, detail, [digest_comment(item) for item in comments[:limit]], "browser", note)
 
 
 def search_from_dom(page):
@@ -281,8 +458,38 @@ def login(session):
 
 
 def execute(args, proxy):
-    """按命令打开会话并执行。"""
+    """按命令打开会话并执行；topic --meta-only 先走免登录 H5 快读，失败再回退浏览器。"""
     SITE.check_cooldown(manual=args.command == "login")
+    if args.command == "topic" and args.meta_only:
+        results = []
+        pending_fallback = []
+        for index, target in enumerate(args.targets):
+            try:
+                results.append(read_topic_h5(target, proxy=proxy))
+            except BadInputError as error:
+                results.append({"id": target, "error": error.kind, "message": str(error)})
+            except (SessionError, ValueError, URLError, OSError, json.JSONDecodeError) as error:
+                LOGGER.info("抖音 H5 快读未成功（%s），准备回退浏览器：%s", error, target)
+                results.append(None)
+                pending_fallback.append((index, target))
+        if not pending_fallback:
+            return {"topics": results}
+        if not find_chrome():
+            for index, target in pending_fallback:
+                results[index] = {"id": target, "error": "session_error",
+                                  "message": "抖音 H5 快读未成功，且本机未安装 Google Chrome 无法回退浏览器。"}
+            return {"topics": results}
+        with SITE.browser_session(PROFILE_DIR, proxy, visible=False) as session:
+            for index, target in pending_fallback:
+                try:
+                    results[index] = read_topic(session, target, False)
+                except SessionError as error:
+                    if error.kind == "challenge":
+                        raise
+                    results[index] = {"id": target, "error": error.kind, "message": str(error)}
+        return {"topics": results}
+    if not find_chrome():
+        raise SessionError("未找到 Google Chrome：抖音脚本需要本机安装 Chrome。")
     with SITE.browser_session(PROFILE_DIR, proxy, visible=args.command == "login") as session:
         if args.command == "login":
             return login(session)
@@ -313,6 +520,8 @@ def parse_args():
     topic_parser = commands.add_parser("topic")
     topic_parser.add_argument("targets", nargs="+", help="视频 ID、视频链接或 v.douyin.com 分享短链")
     topic_parser.add_argument("--all", action="store_true", help=f"滚动评论区，最多读 {ALL_COMMENTS} 条")
+    topic_parser.add_argument("--meta-only", action="store_true",
+                              help="只读文案与元信息（不拉评论）：优先走免登录 iesdouyin H5 快读，无需启动 Chrome，失败回退浏览器")
     args = parser.parse_args()
     if args.command == "topic" and len(args.targets) > MAX_TARGETS:
         parser.error(f"一次最多 {MAX_TARGETS} 个视频")
@@ -330,8 +539,6 @@ def main():
     if not require_writable(SITE.state_dir, args.output):
         return 2
     try:
-        if not find_chrome():
-            raise SessionError("未找到 Google Chrome：抖音脚本需要本机安装 Chrome。")
         with SITE.session_lock():
             result = execute(args, args.proxy)
         emit(result, args.output)

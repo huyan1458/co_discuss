@@ -53,6 +53,8 @@ _ensure_browser_stubs()
 import bilibili  # noqa: E402
 from browser_common import ChallengeError, NotFoundError, RateLimitError, ReadResponse  # noqa: E402
 import common  # noqa: E402
+import douyin  # noqa: E402
+import jike  # noqa: E402
 import xhs  # noqa: E402
 import zhihu  # noqa: E402
 
@@ -399,6 +401,389 @@ class ProtectStateDirTests(unittest.TestCase):
                     patch.object(common.subprocess, "run", return_value=SimpleNamespace(returncode=0)) as mock_run:
                 self.assertTrue(common.protect_state_dir(target))
             self.assertEqual(mock_run.call_args.args[0][0], "icacls")
+
+
+class _FakeImageResponse:
+    def __init__(self, body, content_type="image/webp"):
+        self._body = body
+        self.headers = {"Content-Type": content_type}
+
+    def read(self, size=-1):
+        return self._body if size < 0 else self._body[:size]
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        return False
+
+
+class XhsImageTests(unittest.TestCase):
+    """验证小红书图片 URL 提取、下载安全校验与 read_note 集成。"""
+
+    def test_extract_image_urls_upgrades_cdn_http_and_deduplicates(self):
+        items = [
+            {"urlDefault": "http://sns-webpic-qc.xhscdn.com/a.webp", "urlPre": "http://sns-webpic-qc.xhscdn.com/pre.webp"},
+            {"urlDefault": "https://sns-webpic-qc.xhscdn.com/a.webp"},
+            {"urlPre": "http://sns-webpic-qc.xhscdn.com/b.webp"},
+            "http://sns-webpic-qc.xhscdn.com/c.png",
+            {"urlDefault": ""},
+        ]
+        self.assertEqual(
+            xhs.extract_image_urls(items),
+            [
+                "https://sns-webpic-qc.xhscdn.com/a.webp",
+                "https://sns-webpic-qc.xhscdn.com/b.webp",
+                "https://sns-webpic-qc.xhscdn.com/c.png",
+            ],
+        )
+
+    def test_validate_image_url_rejects_bad_host_scheme_and_private_ip(self):
+        for bad_url in (
+            "file://sns-webpic-qc.xhscdn.com/a.webp",
+            "https://evil.example/a.webp",
+            "https://user:pass@sns-webpic-qc.xhscdn.com/a.webp",
+            "https://sns-webpic-qc.xhscdn.com:8443/a.webp",
+        ):
+            with self.subTest(url=bad_url):
+                with self.assertRaises(ValueError):
+                    xhs._validate_image_url(bad_url)
+        with patch.object(common.socket, "getaddrinfo", return_value=_fake_addrinfo("127.0.0.1")):
+            with self.assertRaisesRegex(ValueError, "内网或保留地址"):
+                xhs._validate_image_url("https://sns-webpic-qc.xhscdn.com/a.webp")
+
+    def test_fetch_image_checks_type_size_and_redirect(self):
+        opener = MagicMock()
+        opener.open.side_effect = [
+            _redirect_error("https://sns-webpic-qc.xhscdn.com/1", 302, "https://evil.example/2"),
+        ]
+        with patch.object(common.socket, "getaddrinfo", return_value=_fake_addrinfo("93.184.216.34")), \
+                patch.object(xhs, "resolve_proxy", return_value=""), \
+                patch.object(xhs, "build_opener", return_value=opener):
+            with self.assertRaisesRegex(ValueError, "图片主机"):
+                xhs.fetch_image("https://sns-webpic-qc.xhscdn.com/1")
+
+        opener = MagicMock()
+        opener.open.return_value = _FakeImageResponse(b"<html>err</html>", content_type="text/html")
+        with patch.object(common.socket, "getaddrinfo", return_value=_fake_addrinfo("93.184.216.34")), \
+                patch.object(xhs, "resolve_proxy", return_value=""), \
+                patch.object(xhs, "build_opener", return_value=opener):
+            with self.assertRaisesRegex(xhs.ForumError, "不是图片"):
+                xhs.fetch_image("https://sns-webpic-qc.xhscdn.com/a.webp")
+
+        opener = MagicMock()
+        opener.open.return_value = _FakeImageResponse(b"x" * (xhs.MAX_IMAGE_BYTES + 1), content_type="image/webp")
+        with patch.object(common.socket, "getaddrinfo", return_value=_fake_addrinfo("93.184.216.34")), \
+                patch.object(xhs, "resolve_proxy", return_value=""), \
+                patch.object(xhs, "build_opener", return_value=opener):
+            with self.assertRaisesRegex(xhs.ForumError, "上限"):
+                xhs.fetch_image("https://sns-webpic-qc.xhscdn.com/big.webp")
+
+    def test_read_note_returns_image_urls_and_saves_images(self):
+        payload = {
+            "data": {
+                "note": {
+                    "title": "标题",
+                    "desc": "正文",
+                    "time": 1700000000000,
+                    "type": "normal",
+                    "user": {"nickname": "作者", "userId": "u1"},
+                    "interactInfo": {"likedCount": "10", "collectedCount": "5", "commentCount": "1"},
+                    "imageList": [
+                        {"urlDefault": "http://sns-webpic-qc.xhscdn.com/1.webp"},
+                        {"urlDefault": "http://sns-webpic-qc.xhscdn.com/2.png"},
+                    ],
+                },
+                "comments": {
+                    "hasMore": False,
+                    "list": [
+                        {
+                            "content": "评论附图",
+                            "createTime": 1700000001000,
+                            "likeCount": "2",
+                            "userInfo": {"nickname": "路人"},
+                            "pictures": [{"urlDefault": "http://sns-webpic-qc.xhscdn.com/c1.webp"}],
+                        }
+                    ],
+                },
+            }
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            default_dir = Path(tmp) / "default-images"
+            with patch.object(xhs, "check_cooldown"), \
+                    patch.object(xhs, "DEFAULT_IMAGES_DIR", default_dir), \
+                    patch.object(xhs, "ensure_service"), \
+                    patch.object(xhs, "call_tool", return_value=payload), \
+                    patch.object(xhs, "fetch_image", side_effect=[(b"img1", ".webp"), xhs.ForumError("boom")]):
+                result = xhs.read_note(
+                    "https://www.xiaohongshu.com/explore/note_1?xsec_token=tok",
+                    read_all=True,
+                    raw=False,
+                )
+            body, comment = result["posts"]
+            self.assertEqual(body["images"], 2)
+            self.assertEqual(body["image_urls"], [
+                "https://sns-webpic-qc.xhscdn.com/1.webp",
+                "https://sns-webpic-qc.xhscdn.com/2.png",
+            ])
+            self.assertEqual(len(body["image_files"]), 1)
+            saved_path = Path(body["image_files"][0])
+            self.assertEqual(saved_path.parent, default_dir / "note_1")
+            self.assertTrue(saved_path.exists())
+            self.assertEqual(saved_path.read_bytes(), b"img1")
+            self.assertEqual(body["image_errors"][0]["index"], 2)
+            self.assertEqual(comment["images"], 1)
+            self.assertEqual(comment["image_urls"], ["https://sns-webpic-qc.xhscdn.com/c1.webp"])
+            self.assertNotIn("image_files", comment)
+
+            custom_dir = Path(tmp) / "custom-images"
+            with patch.object(xhs, "check_cooldown"), \
+                    patch.object(xhs, "ensure_service"), \
+                    patch.object(xhs, "call_tool", return_value=payload), \
+                    patch.object(xhs, "fetch_image", side_effect=[(b"a", ".webp"), (b"b", ".png")]):
+                custom_result = xhs.read_note(
+                    "https://www.xiaohongshu.com/explore/note_1?xsec_token=tok",
+                    read_all=True,
+                    raw=False,
+                    save_images=custom_dir,
+                )
+            custom_files = custom_result["posts"][0]["image_files"]
+            self.assertEqual(len(custom_files), 2)
+            self.assertEqual(Path(custom_files[0]).parent, custom_dir)
+
+            with patch.object(xhs, "check_cooldown"), \
+                    patch.object(xhs, "ensure_service"), \
+                    patch.object(xhs, "call_tool", return_value=payload), \
+                    patch.object(xhs, "fetch_image") as mock_fetch:
+                skipped = xhs.read_note(
+                    "https://www.xiaohongshu.com/explore/note_1?xsec_token=tok",
+                    read_all=True,
+                    raw=False,
+                    skip_images=True,
+                )
+            mock_fetch.assert_not_called()
+            self.assertNotIn("image_files", skipped["posts"][0])
+            self.assertEqual(len(skipped["posts"][0]["image_urls"]), 2)
+
+    def test_extract_image_urls_supports_h5_origin_and_infolist(self):
+        items = [
+            {"originUrl": "http://sns-webpic-qc.xhscdn.com/orig.webp", "urlDefault": "http://sns-webpic-qc.xhscdn.com/dft.webp"},
+            {"infoList": [{"imageScene": "WB_PRV", "url": "http://sns-webpic-qc.xhscdn.com/prv.webp"},
+                          {"imageScene": "H5_DTL", "url": "http://sns-web-i10.rednotecdn.com/dtl.webp"}]},
+        ]
+        self.assertEqual(
+            xhs.extract_image_urls(items),
+            [
+                "https://sns-webpic-qc.xhscdn.com/orig.webp",
+                "https://sns-web-i10.rednotecdn.com/dtl.webp",
+            ],
+        )
+
+    def test_parse_note_url_unwraps_login_redirect_safely(self):
+        wrapped = (
+            "https://www.xiaohongshu.com/login?redirectPath="
+            "http%3A%2F%2Fwww.xiaohongshu.com%2Fdiscovery%2Fitem%2F6b3133b2000000002903d307"
+            "%3Fxsec_token%3DCBN1dH46Dm8o%3D%26xsec_source%3Dapp_share"
+        )
+        self.assertEqual(xhs.parse_note_url(wrapped), ("6b3133b2000000002903d307", "CBN1dH46Dm8o="))
+        spoofed = (
+            "https://www.xiaohongshu.com/login?redirectPath="
+            "https%3A%2F%2Fevil.example%2Fdiscovery%2Fitem%2F6b3133b2000000002903d307"
+            "%3Fxsec_token%3Dbad"
+        )
+        with self.assertRaises(xhs.ForumError):
+            xhs.parse_note_url(spoofed)
+
+    def test_initial_state_parser_and_undefined_guard(self):
+        html = '<script>window.__INITIAL_STATE__={"a":"undefined","b":undefined,"my_undefined":1,"nested":{"x":"}"}}</script>'
+        raw = xhs._extract_initial_state(html)
+        parsed = json.loads(xhs._replace_undefined_outside_strings(raw))
+        self.assertEqual(parsed, {"a": "undefined", "b": None, "my_undefined": 1, "nested": {"x": "}"}})
+
+    def test_read_note_h5_fast_path_coverage_and_fallback(self):
+        h5_data = {
+            "note": {
+                "noteId": "n1",
+                "xsecToken": "tok1",
+                "type": "normal",
+                "title": "标题",
+                "desc": "正文",
+                "time": 1700000000000,
+                "user": {"userId": "author_id", "nickName": "作者"},
+                "interactInfo": {"likedCount": "12", "collectedCount": "3", "commentCount": "4"},
+                "imageList": [{"infoList": [{"imageScene": "H5_DTL", "url": "http://sns-webpic-qc.xhscdn.com/1.webp"}]}],
+            },
+            "comments": {
+                "comments": [
+                    {
+                        "id": "c1",
+                        "content": "主评",
+                        "time": 1700000001000,
+                        "likeViewCount": "5",
+                        "user": {"userId": "u2", "nickName": "作者"},
+                        "subCommentCount": 2,
+                        "subComments": [
+                            {"id": "r1", "content": "博主回", "time": 1700000002000,
+                             "user": {"userId": "author_id", "nickName": "作者"}},
+                            {"id": "r1", "content": "重复ID", "time": 1700000002000,
+                             "user": {"userId": "author_id", "nickName": "作者"}},
+                        ],
+                    }
+                ],
+                "commentCount": 4,
+                "commentCountL1": 2,
+            },
+        }
+        with patch.object(xhs, "check_cooldown"), \
+                patch.object(xhs, "load_h5_note_data", return_value=(h5_data, "https://www.xiaohongshu.com/discovery/item/n1")), \
+                patch.object(xhs, "ensure_service") as mock_ensure, \
+                patch.object(xhs, "call_tool") as mock_mcp:
+            result = xhs.read_note("https://xhslink.com/o/test", read_all=False, raw=False, skip_images=True)
+        mock_ensure.assert_not_called()
+        mock_mcp.assert_not_called()
+        self.assertEqual(result["source"], "h5_public")
+        self.assertFalse(result["complete"])
+        self.assertEqual(result["coverage"], {
+            "read": 2, "total": 4, "threads": 1, "rootTotal": 2,
+            "replies": 1, "partialThreads": 1, "partial": True,
+        })
+        self.assertNotIn("is_author", result["posts"][1])  # 同名不同 ID，不标博主
+        self.assertTrue(result["posts"][2]["is_author"])  # 相同 userId，标博主
+
+        # H5 失败时自动回退 MCP
+        mcp_payload = {"data": {"note": h5_data["note"], "comments": {"list": [], "hasMore": False}}}
+        with patch.object(xhs, "check_cooldown"), \
+                patch.object(xhs, "load_h5_note_data", side_effect=xhs.ForumError("login page")), \
+                patch.object(xhs, "ensure_service") as mock_ensure, \
+                patch.object(xhs, "call_tool", return_value=mcp_payload) as mock_mcp, \
+                patch.object(xhs, "parse_note_url", return_value=("n1", "tok1")):
+            fallback = xhs.read_note("https://xhslink.com/o/test", read_all=False, raw=False, skip_images=True)
+        mock_ensure.assert_called_once()
+        mock_mcp.assert_called_once()
+        self.assertEqual(fallback["source"], "mcp")
+
+
+class DouyinH5MetaTests(unittest.TestCase):
+    """验证抖音 --meta-only 免登录 H5 快读解析、ID 提取与浏览器回退。"""
+
+    def test_extract_router_data_and_read_topic_h5(self):
+        payload = {
+            "loaderData": {
+                "video_(id)/page": {
+                    "videoInfoRes": {
+                        "item_list": [
+                            {
+                                "aweme_id": "7706992343294987539",
+                                "create_time": 1700000000,
+                                "desc": "测试视频标题\n第二行 #标签1",
+                                "author": {"nickname": "作者A", "sec_uid": "sec1"},
+                                "statistics": {"digg_count": 100, "comment_count": 20, "collect_count": 30, "share_count": 5, "play_count": 0},
+                                "text_extra": [{"hashtag_name": "标签1"}],
+                                "video": {"duration": 12400},
+                                "images": [],
+                            }
+                        ]
+                    }
+                }
+            }
+        }
+        html = f"<script>window._ROUTER_DATA = {json.dumps(payload, ensure_ascii=False)}</script>"
+        with patch.object(douyin, "_fetch_h5_html", return_value=html):
+            result = douyin.read_topic_h5("https://www.douyin.com/video/7706992343294987539")
+        self.assertEqual(result["source"], "iesdouyin_h5")
+        self.assertEqual(result["title"], "测试视频标题")
+        self.assertEqual(result["duration"], "00:12")
+        self.assertEqual(result["collects"], 30)
+        self.assertEqual(result["shares"], 5)
+        self.assertEqual(result["posts_count"], 21)
+        self.assertEqual(result["read_count"], 1)
+        self.assertFalse(result["complete"])
+        self.assertIn("--meta-only", result["note"])
+
+    def test_meta_only_skips_chrome_when_h5_succeeds_and_rejects_bad_host(self):
+        with self.assertRaises(douyin.BadInputError):
+            douyin._resolve_video_id_http("https://evil.example/video/7706992343294987539")
+        args = SimpleNamespace(command="topic", targets=["7706992343294987539"], all=False, meta_only=True)
+        fake_topic = {"id": "7706992343294987539", "source": "iesdouyin_h5"}
+        with patch.object(douyin.SITE, "check_cooldown"), \
+                patch.object(douyin, "read_topic_h5", return_value=fake_topic), \
+                patch.object(douyin, "find_chrome") as mock_chrome:
+            result = douyin.execute(args, "")
+        mock_chrome.assert_not_called()
+        self.assertEqual(result["topics"], [fake_topic])
+
+
+class JikeSsrTests(unittest.TestCase):
+    """验证即刻 m.okjike.com __NEXT_DATA__ 免登录快读解析、楼中楼去重与跳过 Chrome。"""
+
+    def test_parse_post_id_and_read_topic_ssr(self):
+        pid = "6b05b42638389f5993b48a36"
+        self.assertEqual(jike.parse_post_id(pid), pid)
+        self.assertEqual(jike.parse_post_id(f"https://m.okjike.com/originalPosts/{pid}?share=1"), pid)
+        with self.assertRaises(ValueError):
+            jike.parse_post_id("https://evil.example/originalPosts/" + pid)
+        with self.assertRaises(ValueError):
+            jike.parse_post_id("not-an-id")
+
+        next_data = {
+            "props": {
+                "pageProps": {
+                    "post": {
+                        "id": pid,
+                        "content": "首行标题\n第二行",
+                        "createdAt": "2026-12-20T10:00:00.000Z",
+                        "likeCount": 19,
+                        "commentCount": 3,
+                        "user": {"screenName": "志达"},
+                        "pictures": [{"picUrl": "https://cdnv2.ruguoapp.com/a.jpg"}],
+                    },
+                    "comments": [
+                        {
+                            "id": "c1",
+                            "content": "主评一",
+                            "createdAt": "2026-12-20T10:01:00.000Z",
+                            "likeCount": 2,
+                            "replyCount": 1,
+                            "user": {"screenName": "路人"},
+                            "hotReplies": [
+                                {"id": "r1", "content": "回复一", "createdAt": "2026-12-20T10:02:00.000Z",
+                                 "likeCount": 1, "user": {"screenName": "作者"}},
+                                {"id": "r1", "content": "重复回复", "createdAt": "2026-12-20T10:02:00.000Z",
+                                 "likeCount": 1, "user": {"screenName": "作者"}},
+                            ],
+                        },
+                        {
+                            "id": "c2",
+                            "content": "主评二",
+                            "createdAt": "2026-12-20T10:03:00.000Z",
+                            "likeCount": 0,
+                            "replyCount": 0,
+                            "user": {"screenName": "观众"},
+                            "hotReplies": [],
+                        },
+                    ],
+                }
+            }
+        }
+        html = f'<html><body><script id="__NEXT_DATA__" type="application/json">{json.dumps(next_data, ensure_ascii=False)}</script></body></html>'
+        with patch.object(jike, "_fetch_mobile_html", return_value=html):
+            result = jike.read_topic_ssr(pid)
+        self.assertEqual(result["source"], "m_okjike_ssr")
+        self.assertEqual(result["read_count"], 4)
+        self.assertEqual(result["posts_count"], 4)
+        self.assertTrue(result["complete"])
+        self.assertEqual(result["posts"][0]["image_urls"], ["https://cdnv2.ruguoapp.com/a.jpg"])
+        self.assertEqual(result["posts"][2]["reply_to"], 2)  # hotReply 指向主评一 (n=2)
+
+    def test_execute_skips_browser_when_ssr_succeeds(self):
+        pid = "6b05b42638389f5993b48a36"
+        args = SimpleNamespace(command="topic", ids=[pid])
+        fake = {"id": pid, "source": "m_okjike_ssr"}
+        with patch.object(jike, "read_topic_ssr", return_value=fake), \
+                patch.object(jike.SITE, "browser_session") as mock_browser:
+            result = jike.execute(args)
+        mock_browser.assert_not_called()
+        self.assertEqual(result["topics"], [fake])
 
 
 if __name__ == "__main__":

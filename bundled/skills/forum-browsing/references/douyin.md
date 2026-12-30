@@ -13,12 +13,12 @@ uv run scripts/douyin.py login      # 由用户在本机运行，会弹出 Chrom
 
 | 命令 | 说明 |
 |---|---|
-| `topic <ID/视频链接/v.douyin.com短链>...` | 一次最多 3 个，匿名可用。默认读 20 条评论，`--all` 滚动评论区读到 100 条；`complete` 恒为假。未登录时最多约 15 条（`note` 提示） |
+| `topic <ID/视频链接/v.douyin.com短链>... [--all] [--meta-only]` | 一次最多 3 个，匿名可用。默认启动 Chrome 读 20 条评论，`--all` 滚动评论区读到 100 条；`complete` 恒为假。未登录时最多约 15 条（`note` 提示）。**只需要文案与元信息、不读评论时加 `--meta-only`**：优先免登录请求 `iesdouyin.com/share/video/<id>/` 解析 `window._ROUTER_DATA`（约 1 秒、无需启动 Chrome，`source: "iesdouyin_h5"`），失败自动回退浏览器（前提是本机装有 Chrome） |
 | `search` | **需要登录**。打开视频搜索页，截获网页的搜索请求；截不到时退回读页面卡片（只有链接、文案、作者）。只有一页，约 10–30 条，`has_more` 恒为假 |
 | `status` | 只看本工具 Chrome 配置里有没有登录 Cookie，不代表服务器认可；以 `search` 能否出结果为准 |
 | `login` | 弹出可见 Chrome 窗口。未登录时：用户自己扫码或验证码登录，检测到登录 Cookie 后自动关闭。**已登录时：打开视频搜索页，用户在窗口里亲自完成验证码**；看到视频结果，或连续两轮（约 6 秒）没有验证码，就解除验证冷却并关闭。最长等 10 分钟 |
 
-`topic` 输出里抖音特有的字段：`duration`、`collects`（收藏）、`shares`、`images`（图文帖的图片数，大于 0 时内容在图里，注明「附图未看」）、`author_sec_uid`；评论楼层带 `replies_count`，作者后括号里是 IP 属地。`views` 网页不给，为空。不提供 `feed`。
+`topic` 输出里抖音特有的字段：`duration`、`collects`（收藏）、`shares`、`images`（图文帖的图片数，大于 0 时内容在图里，注明「附图未看」）、`author_sec_uid`、`source`（`iesdouyin_h5` 或 `browser`）；评论楼层带 `replies_count`，作者后括号里是 IP 属地。`views` 网页不给，为空。不提供 `feed`。
 
 ## 为什么截获网页请求
 

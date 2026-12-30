@@ -4,7 +4,7 @@
 # ///
 """小红书客户端：经本机 xiaohongshu-mcp 服务读取，输出与 linuxdo.py 相同结构的精简摘要。
 
-命令：search（关键词搜索，一页约 20 条）、topic（读笔记及评论，可多个）、feed（home 或 user:<用户ID>:<令牌>）。
+命令：search（关键词搜索，一页约 20 条）、topic（读笔记及评论，可多个；单篇公开链接优先免登录 H5 快读，失败/视频/--all 自动回退 xiaohongshu-mcp；默认返回 image_urls 并下载正文图片到 ~/.forum-browsing/xhs/images/<笔记ID>/）、feed（home 或 user:<用户ID>:<令牌>）。
 笔记必须带 xsec_token，所以 topic 接收笔记链接（search/feed 输出的 url，或用户分享的链接）。
 """
 
@@ -13,15 +13,27 @@ import json
 import logging
 import os
 from pathlib import Path
+import re
 import socket
 import subprocess
 import sys
 import time
-from urllib.error import URLError
-from urllib.parse import parse_qs, urlsplit
+from urllib.error import HTTPError, URLError
+from urllib.parse import parse_qs, urljoin, urlsplit, urlunsplit
 from urllib.request import ProxyHandler, Request, build_opener, urlopen
 
-from common import STATE_ROOT, emit, require_writable, resolve_proxy, resolve_short_url, html_digest, local_time
+from common import (
+    STATE_ROOT,
+    _NoRedirectHandler,
+    _assert_public_host,
+    _host_allowed,
+    emit,
+    html_digest,
+    local_time,
+    require_writable,
+    resolve_proxy,
+    resolve_short_url,
+)
 from video_common import clock, transcript_lines
 
 
@@ -35,6 +47,7 @@ RELEASES_URL = "https://github.com/xpzouying/xiaohongshu-mcp/releases"
 SERVICE_HOST, SERVICE_PORT = "127.0.0.1", 18060
 MCP_URL = f"http://{SERVICE_HOST}:{SERVICE_PORT}/mcp"
 STATE_DIR = STATE_ROOT / "xhs"
+DEFAULT_IMAGES_DIR = STATE_DIR / "images"
 # 首次启动时服务要下载自带的浏览器，所以等待时间放宽
 START_TIMEOUT = 180
 DOWNLOAD_TIMEOUT = 180
@@ -47,6 +60,26 @@ NOTE_PATH_PREFIXES = ("/explore/", "/discovery/item/", "/search_result/")
 # 字幕按此顺序挑选：source 是视频原语言，其后是中文、英文
 SUBTITLE_KEYS = ("source", "zh-CN", "en-US")
 SUBTITLE_TIMEOUT = 30
+ALLOWED_IMAGE_HOSTS = {".xhscdn.com", ".xiaohongshu.com", "sns-web-i10.rednotecdn.com"}
+H5_USER_AGENT = (
+    "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) "
+    "AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1"
+)
+H5_ALLOWED_HOSTS = {"xhslink.com", "xhslink.cn", ".xiaohongshu.com", ".rednote.com"}
+H5_MAX_HTML_BYTES = 5 * 1024 * 1024
+H5_TIMEOUT = 25
+H5_MAX_REDIRECTS = 6
+IMAGE_TIMEOUT = 30
+MAX_IMAGE_BYTES = 20 * 1024 * 1024
+MAX_IMAGE_REDIRECTS = 3
+IMAGE_CONTENT_TYPES = {
+    "image/webp": ".webp",
+    "image/jpeg": ".jpg",
+    "image/jpg": ".jpg",
+    "image/png": ".png",
+    "image/gif": ".gif",
+}
+VALID_IMAGE_SUFFIXES = set(IMAGE_CONTENT_TYPES.values()) | {".jpeg"}
 LOGGER = logging.getLogger("forum_browsing")
 
 
@@ -106,15 +139,25 @@ def ensure_service():
         time.sleep(1)
 
 
-def wait_for_request():
-    """跨调用限速；风控冷却期内直接停止。"""
-    STATE_DIR.mkdir(parents=True, exist_ok=True)
+def check_cooldown():
+    """若本机处于小红书风控冷却期，立即停止（H5 快读与 MCP 共用）。"""
     target = STATE_DIR / "rate.json"
-    data = json.loads(target.read_text(encoding="utf-8")) if target.exists() else {}
+    if not target.exists():
+        return
+    data = json.loads(target.read_text(encoding="utf-8"))
     now = time.time()
     if data.get("blocked_until", 0) > now:
         raise ForumError(f"小红书风控冷却中，约 {int(data['blocked_until'] - now) // 60 + 1} 分钟后再用；"
                          "或请用户先在小红书官方页面完成验证。")
+
+
+def wait_for_request():
+    """跨调用限速；风控冷却期内直接停止。"""
+    STATE_DIR.mkdir(parents=True, exist_ok=True)
+    check_cooldown()
+    target = STATE_DIR / "rate.json"
+    data = json.loads(target.read_text(encoding="utf-8")) if target.exists() else {}
+    now = time.time()
     time.sleep(max(0, MIN_INTERVAL - (now - data.get("last_request", 0))))
     target.write_text(json.dumps({"last_request": time.time()}), encoding="utf-8")
 
@@ -189,17 +232,33 @@ def note_url(note_id, token, source="pc_search"):
     return f"https://www.xiaohongshu.com/explore/{note_id}?xsec_token={token}&xsec_source={source}"
 
 
-SHORT_HOSTS = {"xhslink.com"}
-ALLOWED_REDIRECT_HOSTS = {"xhslink.com", ".xiaohongshu.com"}
+SHORT_HOSTS = {"xhslink.com", "www.xhslink.com", "xhslink.cn", "www.xhslink.cn"}
+ALLOWED_REDIRECT_HOSTS = {"xhslink.com", "xhslink.cn", ".xiaohongshu.com", ".rednote.com"}
+
+
+def _unwrap_login_redirect(url):
+    """若链接落在了 /login?redirectPath=...，安全解出内层小红书笔记链接。"""
+    parts = urlsplit(url)
+    if parts.path.rstrip("/") != "/login":
+        return url
+    redirect_path = parse_qs(parts.query).get("redirectPath", [""])[0].strip()
+    if not redirect_path:
+        return url
+    inner = urljoin(url, redirect_path)
+    inner_parts = urlsplit(inner)
+    inner_host = (inner_parts.hostname or "").rstrip(".").lower()
+    if inner_parts.scheme.lower() in ("http", "https") and _host_allowed(inner_host, ALLOWED_REDIRECT_HOSTS):
+        return inner
+    return url
 
 
 def parse_note_url(url):
-    """从笔记链接取 (笔记 ID, xsec_token)；xhslink 短链先安全展开。"""
+    """从笔记链接取 (笔记 ID, xsec_token)；xhslink 短链先安全展开，并解包 login?redirectPath= 跳转。"""
     text = (url or "").strip()
     candidate = text if "://" in text else f"https://{text}"
     parsed = urlsplit(candidate)
     host = (parsed.hostname or "").rstrip(".").lower()
-    if host == "xhslink.com":
+    if host in SHORT_HOSTS:
         if parsed.scheme.lower() not in ("http", "https"):
             raise ForumError(f"拒绝非 http/https 短链：{url}")
         try:
@@ -214,6 +273,7 @@ def parse_note_url(url):
             )
         except ValueError as error:
             raise ForumError(str(error)) from None
+    url = _unwrap_login_redirect(url)
     parts = urlsplit(url)
     note_id = next((parts.path[len(prefix):].strip("/").split("/")[0]
                     for prefix in NOTE_PATH_PREFIXES if parts.path.startswith(prefix)), "")
@@ -246,13 +306,393 @@ def digest_card(feed):
     }
 
 
-def digest_comment(comment, number, reply_to):
+def _extract_pic_url(item):
+    """从图片对象里按优先级取 URL（兼容 H5 infoList/originUrl 与 PC urlDefault/urlPre）。"""
+    if isinstance(item, str):
+        return item.strip()
+    if not isinstance(item, dict):
+        return ""
+    infos = item.get("infoList") if isinstance(item.get("infoList"), list) else []
+    h5_detail = next((p.get("url") for p in infos if isinstance(p, dict) and p.get("imageScene") == "H5_DTL"), None)
+    first_info = next((p.get("url") for p in infos if isinstance(p, dict) and p.get("url")), None)
+    for value in (item.get("originUrl"), h5_detail, item.get("url"), item.get("urlDefault"), first_info, item.get("urlPre")):
+        if isinstance(value, str) and value.strip() and len(value.strip()) <= 4096:
+            return value.strip()
+    return ""
+
+
+def extract_image_urls(items):
+    """从 note.imageList 或 comment.pictures 提取去重后的图片地址，小红书 CDN 链接升级为 HTTPS。"""
+    urls = []
+    for item in items or []:
+        raw_url = _extract_pic_url(item)
+        if not raw_url:
+            continue
+        parsed = urlsplit(raw_url)
+        host = (parsed.hostname or "").rstrip(".").lower()
+        if parsed.scheme.lower() == "http" and _host_allowed(host, ALLOWED_IMAGE_HOSTS):
+            raw_url = urlunsplit(("https", parsed.netloc, parsed.path, parsed.query, parsed.fragment))
+        if raw_url not in urls:
+            urls.append(raw_url)
+    return urls
+
+
+def _validate_image_url(url):
+    """校验图片下载地址：仅放行允许的小红书 CDN 主机、默认端口与公网 IP。"""
+    parsed = urlsplit((url or "").strip())
+    scheme = parsed.scheme.lower()
+    if scheme not in ("http", "https"):
+        raise ValueError(f"拒绝非 http/https 图片协议：{scheme or '空'}")
+    if parsed.username is not None or parsed.password is not None:
+        raise ValueError("拒绝包含 userinfo 的图片 URL")
+    try:
+        explicit_port = parsed.port
+    except ValueError:
+        raise ValueError("拒绝包含无效端口的图片 URL") from None
+    default_port = 443 if scheme == "https" else 80
+    if explicit_port is not None and explicit_port != default_port:
+        raise ValueError(f"拒绝非默认图片端口：{explicit_port}")
+    host = (parsed.hostname or "").rstrip(".").lower()
+    if not _host_allowed(host, ALLOWED_IMAGE_HOSTS):
+        raise ValueError(f"拒绝不允许的图片主机：{host or '空'}")
+    _assert_public_host(host, default_port, allow_fake_ip=True)
+    netloc = f"[{host}]" if ":" in host else host
+    return urlunsplit((scheme, netloc, parsed.path or "/", parsed.query, ""))
+
+
+def fetch_image(url, timeout=IMAGE_TIMEOUT):
+    """安全下载单张笔记图片（禁自动重定向、逐跳校验域名与公网 IP、限制体积与类型）。"""
+    current = _validate_image_url(url)
+    proxy = resolve_proxy("")
+    handlers = ([ProxyHandler({"http": proxy, "https": proxy})] if proxy else []) + [_NoRedirectHandler()]
+    opener = build_opener(*handlers)
+    for hop in range(MAX_IMAGE_REDIRECTS + 1):
+        req = Request(current, headers={"User-Agent": "Mozilla/5.0"})
+        try:
+            with opener.open(req, timeout=timeout) as response:
+                content_type = (response.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
+                if not content_type.startswith("image/"):
+                    raise ForumError(f"响应不是图片（Content-Type: {content_type or '空'}）")
+                data = response.read(MAX_IMAGE_BYTES + 1)
+                if len(data) > MAX_IMAGE_BYTES:
+                    raise ForumError(f"图片超过 {MAX_IMAGE_BYTES // (1024 * 1024)} MiB 上限")
+                if not data:
+                    raise ForumError("图片响应为空")
+                suffix = IMAGE_CONTENT_TYPES.get(content_type)
+                if not suffix:
+                    path_suffix = Path(urlsplit(current).path).suffix.lower()
+                    suffix = ".jpg" if path_suffix == ".jpeg" else (path_suffix if path_suffix in VALID_IMAGE_SUFFIXES else ".webp")
+                return data, suffix
+        except HTTPError as error:
+            location = error.headers.get("Location") if error.headers else None
+            code = error.code
+            error.close()
+            if code in (301, 302, 303, 307, 308) and location:
+                if hop >= MAX_IMAGE_REDIRECTS:
+                    raise ForumError(f"图片重定向超过 {MAX_IMAGE_REDIRECTS} 次上限") from None
+                current = _validate_image_url(urljoin(current, location))
+                continue
+            raise ForumError(f"下载图片失败（HTTP {code}）") from None
+    raise ForumError(f"图片重定向超过 {MAX_IMAGE_REDIRECTS} 次上限")
+
+
+def safe_note_id(note_id):
+    """把笔记 ID 规整为可用于目录名和文件名的安全标识。"""
+    return re.sub(r"[^A-Za-z0-9_-]+", "_", str(note_id or "note")).strip("_") or "note"
+
+
+def save_note_images(note_id, urls, save_dir):
+    """把笔记正文图片保存到目标目录，返回 (成功文件路径列表, 失败记录列表)。"""
+    target_dir = Path(save_dir)
+    try:
+        target_dir.mkdir(parents=True, exist_ok=True)
+    except OSError as error:
+        return [], [{"index": 0, "url": "", "error": f"创建图片目录失败：{error}"}]
+    safe_id = safe_note_id(note_id)
+    files, errors = [], []
+    for index, url in enumerate(urls, 1):
+        try:
+            data, suffix = fetch_image(url)
+            path = target_dir / f"{safe_id}-{index:02d}{suffix}"
+            path.write_bytes(data)
+            files.append(str(path))
+        except (ForumError, ValueError, URLError, OSError) as error:
+            errors.append({"index": index, "url": url, "error": str(error)})
+    return files, errors
+
+
+def _extract_initial_state(html):
+    """用括号配对从公开 HTML 中提取 window.__INITIAL_STATE__ JSON 对象文本。"""
+    marker = "window.__INITIAL_STATE__"
+    idx = html.find(marker)
+    if idx < 0:
+        return None
+    eq_idx = html.find("=", idx + len(marker))
+    start = html.find("{", eq_idx + 1) if eq_idx >= 0 else -1
+    if start < 0:
+        return None
+    depth, in_str, escaped = 0, False, False
+    for i in range(start, len(html)):
+        ch = html[i]
+        if in_str:
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_str = False
+            continue
+        if ch == '"':
+            in_str = True
+        elif ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return html[start:i + 1]
+    return None
+
+
+def _replace_undefined_outside_strings(text):
+    """把 JSON 对象字符串之外的 JS undefined 词元替换为 null。"""
+    out = []
+    in_str, escaped, i, n = False, False, 0, len(text)
+    ident_chars = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_$"
+    while i < n:
+        ch = text[i]
+        if in_str:
+            out.append(ch)
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_str = False
+            i += 1
+            continue
+        if ch == '"':
+            in_str = True
+            out.append(ch)
+            i += 1
+            continue
+        if (text.startswith("undefined", i)
+                and (i == 0 or text[i - 1] not in ident_chars)
+                and (i + 9 >= n or text[i + 9] not in ident_chars)):
+            out.append("null")
+            i += 9
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def _fetch_h5_html(url, timeout=H5_TIMEOUT):
+    """用 iPhone Safari UA 拉取公开小红书笔记 H5 页面（禁自动跳转、逐跳白名单与公网 IP 校验）。"""
+    current = (url or "").strip()
+    if "://" not in current:
+        current = f"https://{current}"
+    proxy = resolve_proxy("")
+    handlers = ([ProxyHandler({"http": proxy, "https": proxy})] if proxy else []) + [_NoRedirectHandler()]
+    opener = build_opener(*handlers)
+    for hop in range(H5_MAX_REDIRECTS + 1):
+        parsed = urlsplit(current)
+        scheme = parsed.scheme.lower()
+        if scheme not in ("http", "https"):
+            raise ForumError(f"拒绝非 http/https 链接：{scheme or '空'}")
+        if parsed.username is not None or parsed.password is not None:
+            raise ForumError("拒绝包含 userinfo 的链接")
+        try:
+            explicit_port = parsed.port
+        except ValueError:
+            raise ForumError("拒绝包含无效端口的链接") from None
+        default_port = 443 if scheme == "https" else 80
+        if explicit_port is not None and explicit_port != default_port:
+            raise ForumError(f"拒绝非默认端口：{explicit_port}")
+        host = (parsed.hostname or "").rstrip(".").lower()
+        if not _host_allowed(host, H5_ALLOWED_HOSTS):
+            raise ForumError(f"跳转到了不允许的主机：{host or '空'}")
+        _assert_public_host(host, default_port, allow_fake_ip=True)
+        netloc = f"[{host}]" if ":" in host else host
+        normalized = urlunsplit((scheme, netloc, parsed.path or "/", parsed.query, ""))
+        req = Request(normalized, headers={
+            "User-Agent": H5_USER_AGENT,
+            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+            "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.7",
+            "Cache-Control": "no-cache",
+        })
+        try:
+            with opener.open(req, timeout=timeout) as response:
+                declared = response.headers.get("Content-Length") or "0"
+                if declared.isdigit() and int(declared) > H5_MAX_HTML_BYTES:
+                    raise ForumError("小红书页面超过大小限制")
+                data = response.read(H5_MAX_HTML_BYTES + 1)
+                if len(data) > H5_MAX_HTML_BYTES:
+                    raise ForumError("小红书页面超过大小限制")
+                return data.decode("utf-8", "replace"), response.geturl()
+        except HTTPError as error:
+            location = error.headers.get("Location") if error.headers else None
+            code = error.code
+            error.close()
+            if code in (301, 302, 303, 307, 308) and location:
+                if hop >= H5_MAX_REDIRECTS:
+                    raise ForumError("小红书链接跳转次数过多") from None
+                current = urljoin(normalized, location)
+                continue
+            raise ForumError(f"H5 页面请求失败：HTTP {code}") from None
+    raise ForumError("小红书链接跳转次数过多")
+
+
+def load_h5_note_data(url):
+    """免登录读取单篇公开笔记的 H5 INITIAL_STATE，返回 (data, final_url)。"""
+    html, final_url = _fetch_h5_html(url)
+    raw_state = _extract_initial_state(html)
+    if not raw_state:
+        raise ForumError("H5 页面未包含 INITIAL_STATE（可能需要登录或验证）")
+    state = json.loads(_replace_undefined_outside_strings(raw_state))
+    note_data = (state.get("noteData") or {}).get("data") or {}
+    note = note_data.get("noteData")
+    comments = note_data.get("commentData") or {}
+    if not note and (state.get("note") or {}).get("noteDetailMap"):
+        detail_map = state["note"]["noteDetailMap"]
+        first_key = next(iter(detail_map), None)
+        entry = detail_map.get(first_key) or {} if first_key else {}
+        note = entry.get("note")
+        comments = entry.get("comments") or {}
+    if not note:
+        raise ForumError("H5 页面中未找到笔记数据")
+    return {"note": note, "comments": comments}, final_url
+
+
+def _account_id(user):
+    """提取账号唯一标识，用于区分博主本人（不按昵称猜）。"""
+    if not isinstance(user, dict):
+        return ""
+    for key in ("userId", "user_id", "id"):
+        value = user.get(key)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+        if isinstance(value, int) and not isinstance(value, bool):
+            return str(value)
+    return ""
+
+
+def _build_note_result(note_id, token, data, source, raw, save_images=None, skip_images=False):
+    """把 MCP 或 H5 拿到的 {note, comments} 统一整理为输出结构与评论覆盖率。"""
+    note, comments = data.get("note") or {}, data.get("comments") or {}
+    user = note.get("user") or note.get("userInfo") or {}
+    author_id = _account_id(user)
+    interact = note.get("interactInfo") or {}
+    image_list = note.get("imageList") or []
+    image_urls = extract_image_urls(image_list)
+    nickname = user.get("nickname") or user.get("nickName")
+    note_time = note.get("time")
+    if isinstance(note_time, (int, float)) and note_time > 1e11:
+        note_time = note_time / 1000
+    body_post = {"n": 1, "author": nickname,
+                 "time": local_time(note_time) if note_time else None,
+                 "reactions": count(interact.get("likedCount") or interact.get("niceCount")), "reply_to": None,
+                 "text": (note.get("title") or "") + "\n" + (note.get("desc") or ""), "links": [],
+                 "images": len(image_list), "ip": note.get("ipLocation")}
+    if image_urls:
+        body_post["image_urls"] = image_urls
+    if image_urls and not skip_images:
+        target_dir = Path(save_images) if save_images else DEFAULT_IMAGES_DIR / safe_note_id(note_id)
+        image_files, image_errors = save_note_images(note_id, image_urls, target_dir)
+        body_post["image_files"] = image_files
+        if image_errors:
+            body_post["image_errors"] = image_errors
+    posts = [body_post]
+    roots = comments if isinstance(comments, list) else (comments.get("list") or comments.get("comments") or [])
+    comment_dict = comments if isinstance(comments, dict) else {}
+    seen = set()
+    threads, replies, partial_threads = 0, 0, 0
+    for comment in roots:
+        if not isinstance(comment, dict):
+            continue
+        cid = comment.get("id")
+        if cid and cid in seen:
+            continue
+        if cid:
+            seen.add(cid)
+        threads += 1
+        item = digest_comment(comment, len(posts) + 1, None, author_id=author_id)
+        posts.append(item)
+        parent = item["n"]
+        sub_list = comment.get("subComments") or comment.get("sub_comments") or comment.get("replies") or []
+        shown = 0
+        for reply in sub_list:
+            if not isinstance(reply, dict):
+                continue
+            rid = reply.get("id")
+            if rid and rid in seen:
+                continue
+            if rid:
+                seen.add(rid)
+            shown += 1
+            replies += 1
+            posts.append(digest_comment(reply, len(posts) + 1, parent, author_id=author_id))
+        expected = count(comment.get("subCommentCount") or comment.get("sub_comment_count"))
+        if (expected is not None and shown < expected) or comment.get("subCommentHasMore") is True:
+            partial_threads += 1
+    total = count(comment_dict.get("commentCount"))
+    if total is None:
+        total = count(interact.get("commentCount"))
+    root_total = count(comment_dict.get("commentCountL1"))
+    read_comments = threads + replies
+    has_more = (comment_dict.get("hasMore") is True or comment_dict.get("has_more") is True
+                or (root_total is not None and threads < root_total)
+                or (total is not None and read_comments < total))
+    partial = has_more or partial_threads > 0
+    coverage = {
+        "read": read_comments,
+        "total": total,
+        "threads": threads,
+        "rootTotal": root_total,
+        "replies": replies,
+        "partialThreads": partial_threads,
+        "partial": partial,
+    }
+    resolved_id = note.get("noteId") or note_id
+    resolved_token = token or note.get("xsecToken") or ""
+    result = {
+        "id": resolved_id, "title": note.get("title"),
+        "url": note_url(resolved_id, resolved_token) if resolved_token else "",
+        "created": posts[0]["time"], "tags": [], "type": "视频" if note.get("type") == "video" else "图文",
+        "author_ref": f"user:{author_id}:{resolved_token}" if author_id and resolved_token else "",
+        "collects": count(interact.get("collectedCount")),
+        "posts_count": total + 1 if total is not None else None,
+        "read_count": len(posts), "missing_post_ids": [],
+        "complete": total is not None and read_comments == total and not partial,
+        "coverage": coverage,
+        "source": source,
+        "related": [], "posts": posts,
+    }
+    if note.get("video"):
+        result.update(digest_video(note["video"]))
+    if raw:
+        result["raw"] = data
+    return result
+
+
+def digest_comment(comment, number, reply_to, author_id=""):
     """一条评论或楼中楼回复。"""
     text, links, _ = html_digest(comment.get("content"))
-    return {"n": number, "author": (comment.get("userInfo") or {}).get("nickname"),
-            "time": local_time(comment["createTime"] / 1000) if comment.get("createTime") else None,
-            "reactions": count(comment.get("likeCount")), "reply_to": reply_to, "text": text,
-            "links": links, "images": len(comment.get("pictures") or []), "ip": comment.get("ipLocation")}
+    pictures = comment.get("pictures") or []
+    image_urls = extract_image_urls(pictures)
+    user = comment.get("userInfo") or comment.get("user") or {}
+    stamp = comment.get("createTime") or comment.get("time")
+    if isinstance(stamp, (int, float)) and stamp > 1e11:
+        stamp = stamp / 1000
+    item = {"n": number, "author": user.get("nickname") or user.get("nickName"),
+            "time": local_time(stamp) if stamp else None,
+            "reactions": count(comment.get("likeCount") or comment.get("likeViewCount")),
+            "reply_to": reply_to, "text": text,
+            "links": links, "images": len(pictures), "ip": comment.get("ipLocation")}
+    if author_id and _account_id(user) == author_id:
+        item["is_author"] = True
+    if image_urls:
+        item["image_urls"] = image_urls
+    return item
 
 
 def pick_mp4(media):
@@ -289,39 +729,40 @@ def digest_video(video):
             "transcript_source": label + ("（解析为空）" if text and not lines else ""), "transcript": lines}
 
 
-def read_note(url, read_all, raw):
-    """读取一篇笔记的正文与评论；read_all 时加载全部一级评论并展开回复。"""
+def read_note(url, read_all, raw, save_images=None, skip_images=False):
+    """读取一篇笔记：非 --all 时优先走免登录 H5 快读；失败或视频笔记回退 xiaohongshu-mcp。"""
+    check_cooldown()
+    if not read_all:
+        h5_error = None
+        try:
+            data, final_url = load_h5_note_data(url)
+            note = data.get("note") or {}
+            # 视频笔记需要 MCP 取视频直链与字幕；图文直接走免登录 H5 快读。
+            if note.get("type") != "video":
+                note_id = note.get("noteId") or ""
+                token = note.get("xsecToken") or ""
+                if not note_id or not token:
+                    try:
+                        parsed_id, parsed_token = parse_note_url(final_url)
+                    except ForumError:
+                        try:
+                            parsed_id, parsed_token = parse_note_url(url)
+                        except ForumError:
+                            parsed_id, parsed_token = "", ""
+                    note_id = note_id or parsed_id
+                    token = token or parsed_token
+                return _build_note_result(note_id, token, data, "h5_public", raw, save_images, skip_images)
+        except (ForumError, ValueError, URLError, OSError, json.JSONDecodeError) as error:
+            h5_error = error
+        if h5_error is not None:
+            LOGGER.info("H5 免登录读取未成功（%s），回退本机 xiaohongshu-mcp。", h5_error)
+    ensure_service()
     note_id, token = parse_note_url(url)
     arguments = {"feed_id": note_id, "xsec_token": token}
     if read_all:
         arguments.update(load_all_comments=True, limit=ALL_COMMENTS_LIMIT, click_more_replies=True)
     data = call_tool("get_feed_detail", arguments).get("data", {})
-    note, comments = data.get("note", {}), data.get("comments") or {}
-    user, interact = note.get("user") or {}, note.get("interactInfo") or {}
-    posts = [{"n": 1, "author": user.get("nickname"),
-              "time": local_time(note["time"] / 1000) if note.get("time") else None,
-              "reactions": count(interact.get("likedCount")), "reply_to": None,
-              "text": (note.get("title") or "") + "\n" + (note.get("desc") or ""), "links": [],
-              "images": len(note.get("imageList") or []), "ip": note.get("ipLocation")}]
-    for comment in comments.get("list", []):
-        posts.append(digest_comment(comment, len(posts) + 1, None))
-        parent = posts[-1]["n"]
-        for reply in comment.get("subComments") or []:
-            posts.append(digest_comment(reply, len(posts) + 1, parent))
-    total = count(interact.get("commentCount"))
-    result = {
-        "id": note_id, "title": note.get("title"), "url": note_url(note_id, token),
-        "created": posts[0]["time"], "tags": [], "type": "视频" if note.get("type") == "video" else "图文",
-        "author_ref": f"user:{user.get('userId')}:{token}", "collects": count(interact.get("collectedCount")),
-        "posts_count": total + 1 if total is not None else None, "read_count": len(posts), "missing_post_ids": [],
-        "complete": total is not None and len(posts) - 1 >= total and not comments.get("hasMore"),
-        "related": [], "posts": posts,
-    }
-    if note.get("video"):
-        result.update(digest_video(note["video"]))
-    if raw:
-        result["raw"] = data
-    return result
+    return _build_note_result(note_id, token, data, "mcp", raw, save_images, skip_images)
 
 
 def search(args):
@@ -371,6 +812,10 @@ def parse_args():
     topic_parser = commands.add_parser("topic")
     topic_parser.add_argument("urls", nargs="+", help="笔记链接（search/feed 输出的 url 或分享链接）")
     topic_parser.add_argument("--all", action="store_true", help="加载全部一级评论并展开回复（较慢）")
+    topic_parser.add_argument("--save-images", type=Path,
+                              help="指定笔记正文图片下载目录（默认下载到 ~/.forum-browsing/xhs/images/<笔记ID>/）")
+    topic_parser.add_argument("--no-images", action="store_true",
+                              help="跳过默认的正文图片下载，仅返回 image_urls")
     commands.add_parser("feed").add_argument("feeds", nargs="*", default=["home"],
                                              help="home，或 user:<用户ID>:<令牌>（取自 author_ref）")
     commands.add_parser("status")
@@ -387,15 +832,17 @@ def main():
     if not require_writable(STATE_DIR, args.output):
         return 2
     try:
-        ensure_service()
-        if args.command == "search":
-            result = search(args)
-        elif args.command == "topic":
-            result = {"topics": [read_note(url, args.all, args.raw) for url in args.urls]}
-        elif args.command == "status":
-            result = login_status()
+        if args.command == "topic":
+            result = {"topics": [read_note(url, args.all, args.raw, args.save_images, args.no_images)
+                                 for url in args.urls]}
         else:
-            result = read_feeds(args.feeds)
+            ensure_service()
+            if args.command == "search":
+                result = search(args)
+            elif args.command == "status":
+                result = login_status()
+            else:
+                result = read_feeds(args.feeds)
         emit(result, args.output)
         return 0
     except ForumError as error:
