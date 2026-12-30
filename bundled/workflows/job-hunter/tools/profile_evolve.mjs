@@ -234,8 +234,65 @@ function listPendingProposals(pendingDir) {
   return items;
 }
 
+const BANNED_STATUS_TERMINAL = new Set([
+  "已证伪",
+  "已停用",
+  "停用",
+  "永久停用",
+  "暂停使用",
+  "禁用",
+  "已弃用",
+  "弃用",
+]);
+
+function isBannedStatusCell(cellText) {
+  const raw = String(cellText ?? "").replace(/\*\*|`|~~/g, "").trim();
+  if (!raw) return false;
+  if (/(?:待|未|暂不|观察|拟|启用|恢复|保留|\?|？)/.test(raw)) return false;
+  const base = raw.replace(/[（(][^）)]*[）)]/g, "").trim();
+  return BANNED_STATUS_TERMINAL.has(base);
+}
+
+function splitClausesOutsideQuotes(text) {
+  const clauses = [];
+  let cur = "";
+  let quoteDepth = 0;
+  let parenDepth = 0;
+  for (const ch of text) {
+    if (ch === "（" || ch === "(") parenDepth += 1;
+    else if ((ch === "）" || ch === ")") && parenDepth > 0) parenDepth -= 1;
+    else if (ch === "「" || ch === "『") quoteDepth += 1;
+    else if ((ch === "」" || ch === "』") && quoteDepth > 0) quoteDepth -= 1;
+    if (parenDepth === 0 && quoteDepth === 0 && /[，,；;。!！]/.test(ch)) {
+      if (cur.trim()) clauses.push(cur.trim());
+      cur = "";
+    } else {
+      cur += ch;
+    }
+  }
+  if (cur.trim()) clauses.push(cur.trim());
+  return clauses;
+}
+
+function extractQueryTermsFromCell(cellText) {
+  const withoutOtherParams = String(cellText ?? "").replace(
+    /(?:salary|job_type|city|exp|experience|degree|scale|stage|welfare|active|page|count)\s*=\s*["'“”][^"'“”]*["'“”]/gi,
+    " ",
+  );
+  const terms = [];
+  const quoted = withoutOtherParams.match(/["'“”「『]([^"'“”「『」』]{1,40})["'“”」』]/g) || [];
+  for (const q of quoted) {
+    const inner = q.slice(1, -1).trim();
+    if (inner && inner !== "query") terms.push(inner);
+  }
+  if (terms.length > 0) return terms;
+  const plain = withoutOtherParams.replace(/[`'「『"”]/g, "").trim();
+  return plain ? [plain] : [];
+}
+
 /**
  * 兼容阿拉伯数字（## 2. / ## 3.）与中文序号及子标题（## 二、 / ## 三、 / ### B.）
+ * 搜索词效度表仅读取明确的状态列与关键词列，杜绝从备注列误提取停用词。
  */
 export function parseLedgerSummary(ledgerText) {
   if (!ledgerText) return null;
@@ -245,10 +302,12 @@ export function parseLedgerSummary(ledgerText) {
   let blacklistRows = 0;
   const bannedTerms = [];
   let section = "";
+  let statusColIdx = -1;
+  let queryColIdx = -1;
   for (const raw of lines) {
     const line = raw.trim();
     if (/^(?:##\s+(?:1\.|一[、.])(?!.*(?:防风控|方法论))|#{2,3}\s+.*(?:检索词效度|搜索词效度|搜索词表))/.test(line)) {
-      section = "search"; continue;
+      section = "search"; statusColIdx = -1; queryColIdx = -1; continue;
     }
     if (/^(?:##\s+(?:2\.|二[、.])(?!.*(?:检索词效度|搜索词效度|搜索词表))|#{2,3}\s+.*(?:已核验岗位|重点关注岗位|高匹配可投靶单))/.test(line)) {
       section = "jobs"; continue;
@@ -260,20 +319,23 @@ export function parseLedgerSummary(ledgerText) {
       section = ""; continue;
     }
     if (!line.startsWith("|") || line.includes("---")) continue;
+    const rawCols = line.split("|").map((c) => c.trim());
+    const cols = rawCols.slice(1, line.endsWith("|") ? -1 : rawCols.length);
+    if (section === "search" && /^\|\s*(关键词|等级|排雷日期|入库日期|日期|对象|词|状态|参数\s*\/\s*操作)\s*\|/.test(line)) {
+      statusColIdx = cols.findIndex((c) => /(?:等级|状态|结论)/.test(c));
+      queryColIdx = cols.findIndex((c) => /(?:关键词|搜索词|检索词|词)/.test(c));
+      continue;
+    }
     if (/^\|\s*(关键词|等级|排雷日期|入库日期|日期|对象|词|参数\s*\/\s*操作)\s*\|/.test(line)) continue;
     if (section === "search") {
       searchRows += 1;
-      if (/(证伪|停用|暂避|弃用)/.test(line)) {
-        const cols = line.split("|").map((c) => c.trim()).filter(Boolean);
-        // 兼容「第 1 列为关键词」或「第 1 列为等级、第 3 列含 query="词"」两种台账表结构
-        const queryMatches = [...line.matchAll(/query\s*=\s*["'“”]([^"'“”]+)["'“”]|\/\s*["'“”]([^"'“”]+)["'“”]/g)];
-        if (queryMatches.length > 0) {
-          for (const m of queryMatches) {
-            const term = (m[1] || m[2] || "").trim();
-            if (term) bannedTerms.push(term);
+      const effStatusIdx = statusColIdx !== -1 ? statusColIdx : (cols.length >= 2 ? 1 : -1);
+      const effQueryIdx = queryColIdx !== -1 ? queryColIdx : 0;
+      if (effStatusIdx !== -1 && effQueryIdx !== -1 && effStatusIdx < cols.length && effQueryIdx < cols.length) {
+        if (isBannedStatusCell(cols[effStatusIdx])) {
+          for (const term of extractQueryTermsFromCell(cols[effQueryIdx])) {
+            if (!bannedTerms.includes(term)) bannedTerms.push(term);
           }
-        } else if (cols[0] && !/(证伪|停用|暂避|弃用|\*\*)/.test(cols[0])) {
-          bannedTerms.push(cols[0].replace(/^[`'「『"]|[`'」』"]$/g, ""));
         }
       }
     } else if (section === "jobs") {
@@ -302,13 +364,18 @@ export function extractBannedTermsFromProfileAndLedger(profileText, ledgerText =
         if (!t.startsWith("- ") || t.startsWith("<!--")) continue;
         const expMatch = t.match(EXPIRY_RE);
         if (expMatch && expMatch[1] < curDate) continue; // 已过期不再拦截
-        if (!/(证伪|停用|暂避|弃用)/.test(t)) continue;
-        const quoted = t.match(/[「『"']([^「『"'，,；;]{2,30})[」』"']/g) || [];
-        for (const q of quoted) {
-          const inner = q.slice(1, -1).trim();
-          for (const part of inner.split(/\s*[/｜|、]\s*/)) {
-            const clean = part.trim();
-            if (clean.length >= 2) terms.add(clean);
+        const body = t.slice(2).replace(EXPIRY_RE, "").trim();
+        for (const clause of splitClausesOutsideQuotes(body)) {
+          if (/(?:保留|启用|恢复|改试|换试)/.test(clause)) continue;
+          const cleanedClause = clause.replace(/(?:暂不|尚未|未|不)(?:证伪|停用|暂避|弃用)/g, "");
+          if (!/(证伪|停用|暂避|弃用)/.test(cleanedClause)) continue;
+          const quoted = clause.match(/[「『"']([^「『"'，,；;]{2,30})[」』"']/g) || [];
+          for (const q of quoted) {
+            const inner = q.slice(1, -1).trim();
+            for (const part of inner.split(/\s*[/｜|、]\s*/)) {
+              const clean = part.trim();
+              if (clean.length >= 2) terms.add(clean);
+            }
           }
         }
       }
@@ -485,23 +552,11 @@ export function proposeChange({
     throw err;
   }
 
-  // 反小样本过拟合程序硬闸门
   if (target === "strategy") {
     if (!VALID_EVIDENCE_TYPES.has(evidenceType)) {
       const err = new Error("--target strategy 必须显式指定 --evidence-type user_explicit | data_verified");
       err.exitCode = 1;
       throw err;
-    }
-    if (evidenceType === "data_verified") {
-      const n = Number(sampleSize);
-      const d = Number(windowDays);
-      if (!Number.isFinite(n) || !Number.isFinite(d) || n < MIN_STRATEGY_SAMPLE_SIZE || d < MIN_STRATEGY_WINDOW_DAYS) {
-        const err = new Error(
-          `小样本拒绝升级为 Strategy（需 sample_size >= ${MIN_STRATEGY_SAMPLE_SIZE} 且 window_days >= ${MIN_STRATEGY_WINDOW_DAYS}，当前 n=${Number.isFinite(n) ? n : "未填"}, d=${Number.isFinite(d) ? d : "未填"}）。请改用 --target memory 记录为带 14 天到期日的短期观察！`,
-        );
-        err.exitCode = 1;
-        throw err;
-      }
     }
   }
 
@@ -578,7 +633,45 @@ export function proposeChange({
   return { ok: true, proposal_path: outPath, proposal };
 }
 
-function appendSectionEntry(lines, target, newLine) {
+function findQualifierBlockInsertAt(lines, range) {
+  let inBlock = false;
+  let blockLevel = 0;
+  let lastRuleOrHeaderIdx = -1;
+  for (let i = range.start + 1; i < range.end; i += 1) {
+    const t = lines[i].trim();
+    if (!t || t.startsWith("<!--")) continue;
+    const hMatch = t.match(/^(#{1,6})\s+(.*)$/);
+    if (hMatch) {
+      if (/^(?:\d+[.、]?\s*)?必写限定词/.test(hMatch[2].trim())) {
+        inBlock = true;
+        blockLevel = hMatch[1].length;
+        lastRuleOrHeaderIdx = i;
+        continue;
+      }
+      if (inBlock) break;
+      continue;
+    }
+    if (/^(?:-{3,}|\*{3,}|_{3,})$/.test(t)) {
+      if (inBlock) break;
+      continue;
+    }
+    if (!inBlock && /^(?:[-*]\s*)?\*{0,2}必写限定词.*[:：]\s*$/.test(t)) {
+      inBlock = true;
+      blockLevel = 0;
+      lastRuleOrHeaderIdx = i;
+      continue;
+    }
+    if (!inBlock) continue;
+    if (/^(?:[-*]\s*)?.+?\s*(?:->|→)\s*.+?$/.test(t) || (t.startsWith("|") && t.endsWith("|"))) {
+      lastRuleOrHeaderIdx = i;
+      continue;
+    }
+    if (blockLevel === 0 && /^[-*]\s+/.test(t)) break;
+  }
+  return lastRuleOrHeaderIdx !== -1 ? lastRuleOrHeaderIdx + 1 : -1;
+}
+
+export function appendSectionEntry(lines, target, newLine) {
   let range = findSectionRange(lines, target);
   if (!range) {
     lines.push("", SECTION_HEADINGS[target], "");
@@ -588,12 +681,19 @@ function appendSectionEntry(lines, target, newLine) {
   for (let i = range.start + 1; i < range.end; i += 1) {
     if (lines[i].trim() === newLine.trim()) return false;
   }
+  if (target === "constraint") {
+    const qInsert = findQualifierBlockInsertAt(lines, range);
+    if (qInsert !== -1) {
+      lines.splice(qInsert, 0, newLine);
+      return true;
+    }
+  }
   let insertAt = range.end;
   if (target === "funnel") {
     const logIdx = findLogHeadingLine(lines, range);
     if (logIdx !== -1) insertAt = logIdx;
   }
-  while (insertAt > range.start + 1 && lines[insertAt - 1].trim() === "") {
+  while (insertAt > range.start + 1 && (lines[insertAt - 1].trim() === "" || /^(?:-{3,}|\*{3,}|_{3,})$/.test(lines[insertAt - 1].trim()))) {
     insertAt -= 1;
   }
   lines.splice(insertAt, 0, newLine);

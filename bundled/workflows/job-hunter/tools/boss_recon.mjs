@@ -952,11 +952,23 @@ function normalizeJobItem(raw) {
   };
 }
 
-function normalizeJobDetail(zpData, fallbackJobId = "") {
+export function normalizeJobDetail(zpData, fallbackJobId = "") {
   const jobInfo = zpData?.jobInfo || {};
   const bossInfo = zpData?.bossInfo || {};
   const brandInfo = zpData?.brandComInfo || {};
   const jobId = jobInfo.encryptId || jobInfo.encryptJobId || fallbackJobId || "";
+  const rawStatus = jobInfo.jobStatus ?? jobInfo.status ?? zpData?.jobStatus ?? null;
+  const statusDesc = String(jobInfo.jobStatusDesc || jobInfo.statusName || zpData?.jobStatusDesc || "").trim();
+  const strippedStatusDesc = statusDesc.replace(
+    /(?:尚未|暂未|还未|未曾|并未|没有|未|不|即将|将要|拟|准备|快要)(?:关闭|停招|下线|失效|停止招聘)/g,
+    "",
+  );
+  const explicitClosedText = /(?:职位已关闭|已关闭|已停招|已下线|已失效|停止招聘|招聘已结束|已结束招聘)/.test(strippedStatusDesc);
+  const isClosed =
+    rawStatus === 1 ||
+    rawStatus === 2 ||
+    rawStatus === 3 ||
+    explicitClosedText;
   return {
     job_id: jobId,
     job_name: jobInfo.jobName || "",
@@ -966,6 +978,9 @@ function normalizeJobDetail(zpData, fallbackJobId = "") {
     address: jobInfo.address || "",
     experience: jobInfo.experienceName || jobInfo.jobExperience || "",
     education: jobInfo.degreeName || jobInfo.jobDegree || "",
+    job_status: rawStatus,
+    job_status_desc: isClosed ? "职位已关闭" : "待核实",
+    is_closed: isClosed,
     post_description: jobInfo.postDescription || "",
     skills: Array.isArray(jobInfo.showSkills) ? jobInfo.showSkills : [],
     boss_name: bossInfo.name || "",
@@ -1009,7 +1024,7 @@ export function checkBannedSearchQuery(query, { profilePath = "", ledgerPath = "
   const terms = extractBannedTermsFromProfileAndLedger(profileText, ledgerText, today);
   const qLower = q.toLowerCase();
   for (const term of terms) {
-    if (qLower === term.toLowerCase() || qLower.includes(term.toLowerCase())) {
+    if (qLower === term.toLowerCase()) {
       return { banned: true, term };
     }
   }

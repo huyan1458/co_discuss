@@ -66,26 +66,26 @@
       "y": 0
     },
     {
-      "id": "accept",
-      "type": "host",
-      "label": "校验码与事实复核",
+      "id": "outreach_route",
+      "type": "branch",
+      "label": "沟通档位分流",
+      "branches": [
+        {
+          "id": "daily",
+          "label": "日常直出"
+        },
+        {
+          "id": "high_stakes",
+          "label": "高赔率盲审"
+        }
+      ],
       "x": 0,
       "y": 0
     },
     {
-      "id": "check_gate",
-      "type": "branch",
-      "label": "硬校验结论",
-      "branches": [
-        {
-          "id": "fail",
-          "label": "未过检"
-        },
-        {
-          "id": "pass",
-          "label": "通过"
-        }
-      ],
+      "id": "buyer_review",
+      "type": "host",
+      "label": "高赔率买方盲审",
       "x": 0,
       "y": 0
     },
@@ -164,27 +164,33 @@
     },
     {
       "source": "coach",
-      "target": "accept"
+      "target": "outreach_route"
     },
     {
-      "source": "accept",
-      "target": "check_gate"
+      "source": "outreach_route",
+      "branch": "daily",
+      "target": "user_send",
+      "label": "可选快检后直出"
     },
     {
-      "source": "check_gate",
-      "branch": "fail",
+      "source": "outreach_route",
+      "branch": "high_stakes",
+      "target": "buyer_review"
+    },
+    {
+      "source": "buyer_review",
       "target": "coach",
-      "label": "退回重写"
+      "label": "退改（最多 1 轮）"
     },
     {
-      "source": "check_gate",
-      "branch": "pass",
-      "target": "user_send"
+      "source": "buyer_review",
+      "target": "user_send",
+      "label": "三问过审"
     },
     {
       "source": "user_send",
       "target": "coach",
-      "label": "微调重拟并重检"
+      "label": "微调重拟"
     },
     {
       "source": "user_send",
@@ -240,8 +246,8 @@
       "label": "破冰回复",
       "nodes": [
         "coach",
-        "accept",
-        "check_gate",
+        "outreach_route",
+        "buyer_review",
         "user_send"
       ]
     },

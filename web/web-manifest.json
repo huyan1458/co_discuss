@@ -445,12 +445,12 @@
       "type": "text/javascript; charset=utf-8"
     },
     "/modern.css": {
-      "sha256": "0ab3711d20e9e2e5dff3fa70437fd8b4462dea238cf0daf317c6b54238127757",
-      "size": 1169156,
+      "sha256": "b486833a9e0d709c8115573067ae2a1fee213f9c2636814975e350a7e388de86",
+      "size": 1170352,
       "type": "text/css; charset=utf-8"
     },
     "/modern.js": {
-      "sha256": "2c5a720d9854e59e1e35680d62942ece5b80e9fd783ba6113f74996e8cd8bced",
+      "sha256": "b29cff719fee303c575814ee7c26c8882d7b9c1ac80a4c7862d5d5675dec6c2b",
       "size": 5195842,
       "type": "text/javascript; charset=utf-8"
     },
@@ -1975,5 +1975,5 @@
       "type": "text/javascript; charset=utf-8"
     }
   },
-  "signature": "od8-wU02uZ6vI6W-HWscTpqlCaAUPO-o1vVWsQVG12QixNF3tmCwZGPi506Vo34FAQBrZ_KH4ma4pQyf0WmWCg"
+  "signature": "8KLYo1puzdi0Jttt8NxPZwkBxPY8C3uq_OjL1TQVFy1fzwbGDRPpvk4F9a_QfWWvx0dRC0bjBkVGVoecuk9CAA"
 }
