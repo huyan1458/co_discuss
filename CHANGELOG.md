@@ -2,6 +2,12 @@
 
 This changelog records major changes by npm package version. Entries before 0.5.0 cover selected milestones. The Chinese edition is available in `CHANGELOG.zh-CN.md`. The version number at the top left of the website links to the changelog.
 
+## 0.7.44 (2026-12-30 13:55)
+
+- New: Added the “Work brief and daily reviews” skill for the main MOSS window to track daily priorities and send morning and evening briefs.
+- Changed: “Clear conversation” now previews the memory summary and size, with a dedicated memory editor dialog guarding against overwriting external edits.
+- Fixed: Reduced subtle scroll jitter when following the transcript bottom and cut unnecessary redraws when switching rooms or refreshing.
+
 ## 0.7.43 (2026-12-30 12:15)
 
 - Changed: Question answer cards now show their status and include a collapsible “View context” section for the original explanation.
