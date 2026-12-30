@@ -968,5 +968,16 @@
   "跳过，自己逛": "Skip and explore",
   "跳过引导": "Skip tour",
   "开始引导": "Start tour",
-  "完成引导": "Finish tour"
+  "完成引导": "Finish tour",
+  "待发送附件": "Draft attachment",
+  "发送后才能转存到云盘": "Send the message before saving to the cloud drive",
+  "转为附件": "Convert to attachment",
+  "预览": "Preview",
+  "改为正文": "Paste as text",
+  "留言最多 {value1} 字，无法改回正文": "Messages can contain up to {value1} characters and cannot be restored inline",
+  "已将 {chars} 字转为附件 {name}": "Converted {chars} characters to attachment {name}",
+  "附件已满 10 个，已直接粘贴为正文": "Attachment limit (10) reached; pasted as plain text",
+  "每条消息最多 10 个附件，且留言最多 {value1} 字；请先移除部分附件或精简内容": "Up to 10 attachments per message and {value1} characters in text; remove an attachment or shorten the text first",
+  "已将粘贴的 {chars} 字（{lines} 行）转为附件 {name}": "Converted pasted text ({chars} chars, {lines} lines) to attachment {name}",
+  "粘贴文本-{index}.txt": "pasted-text-{index}.txt"
 }

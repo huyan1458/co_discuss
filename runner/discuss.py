@@ -705,33 +705,32 @@ def sequence_commands(subcommands, registry):
 
 
 def question_commands(subcommands, registry):
-    """Questions to the owner: list or read first, then ask, answer, recommend, decide or cancel with the version read."""
+    """Questions to the owner: list or read first, then ask, answer, decide or cancel with the version read."""
     listing = add_leaf(subcommands, registry, "question list", "读取房间待答问题（按呈现顺序，current 为当前答题卡）；成员另得自己最近一次提问 last_ask", True)
     listing.add_argument("--all", action="store_true", help="含已回答、取消、过期的问题")
     listing.add_argument("--submission-id", type=submission_id, help="按提问提交编号查找；结果不明时用它确认是否已建成")
-    view = add_leaf(subcommands, registry, "question view", "读取一个问题的题目、选项、状态、version 与历史；作答、推荐、决定、取消前先读", True)
+    view = add_leaf(subcommands, registry, "question view", "读取一个问题的题目、选项、状态、version 与历史；作答、决定、取消前先读", True)
     view.add_argument("id", type=positive_int, help="问题编号")
     ask = add_leaf(subcommands, registry, "question ask",
                    "向用户提问：一次提交保存问题组与说明消息。contract=handoff（blocking=true）时说明消息即本次请求的交付并结束执行，任务等用户回答；"
                    "contract=supplement（blocking=false）只补充说明，执行继续、照常回答。身份、执行编号与提交编号由凭据和内容补齐", True)
     ask.add_argument("--file", required=True, help='UTF-8 JSON 草稿：{"contract","blocking","explanation","questions":[{"id","question","header?","detail?","options":[{"label","description?","recommended?","id?","anchor?"}],"multiSelect?","free_text?"}],"refs?","gate?":{"sequence_id","revision"}}；推荐项放首位或标签末尾写 (Recommended)；- 从标准输入读取')
     ask.add_argument("--submission-id", type=submission_id, help="提问唯一编号；省略时按内容生成，同一草稿重试得到同一问题")
-    answer = add_leaf(subcommands, registry, "question answer", "房主作答：先 question view 取 version；也可请主持人推荐或交给主持人决定", True)
-    reply = add_leaf(subcommands, registry, "question recommend", "主持人给出推荐：问题升为新版本、仍等用户确认；先 question view 取 version", True)
+    answer = add_leaf(subcommands, registry, "question answer", "房主作答：先 question view 取 version；也可交给主持人决定", True)
     decide = add_leaf(subcommands, registry, "question decide", "主持人对用户交托的问题作出决定，视为该问题的回答；先 question view 取 version", True)
     cancel = add_leaf(subcommands, registry, "question cancel", "房主或提问者取消待答问题；绑定接力检查点的问题取消后接力停止", True)
-    for parser in (answer, reply, decide, cancel):
+    for parser in (answer, decide, cancel):
         parser.add_argument("id", type=positive_int, help="问题编号")
         parser.add_argument("--version", type=positive_int, required=True, help="question view 返回的 version；问题更新后须重新读取")
-    for parser in (answer, reply, decide):
+    for parser in (answer, decide):
         parser.add_argument("--choice", action="append", default=[], metavar="ITEM=OPTION",
                             help="题目 id=选项 id（或选项标签）；多选题重复给出；可重复")
         add_text(parser, "text", required=parser is not answer)
         parser.add_argument("--submission-id", type=submission_id, help="唯一编号；省略时按内容生成，同样内容重试得到同一结果")
     answer.add_argument("--custom", action="append", default=[], metavar="ITEM=TEXT",
                         help="某道题的自由回答（单选题与 --choice 二选一）；可重复")
-    answer.add_argument("--action", dest="answer_action", choices=("answer", "other", "recommend", "delegate", "skip"), default="answer",
-                        help="answer 选项作答；other 其他或修改意见；recommend 请主持人先讨论并给推荐；delegate 交给主持人决定；skip 跳过整卡并停止关联接力 / Skip the card and stop its linked relay")
+    answer.add_argument("--action", dest="answer_action", choices=("answer", "other", "delegate", "skip"), default="answer",
+                        help="answer 选项作答；other 其他或修改意见；delegate 交给主持人决定；skip 跳过整卡并停止关联接力 / Skip the card and stop its linked relay")
 
 
 def build_parser(prog="discuss"):
@@ -1435,7 +1434,7 @@ def plan_question(args):
             choices = body.pop("choices")
             body["answers"] = [{"id": item, "selected": choices.get(item, []), **({"custom": customs[item]} if item in customs else {})}
                                for item in dict.fromkeys([*choices, *customs])]
-    if args.action in ("recommend", "decide"):
+    if args.action == "decide":
         body["actor"] = require_actor(args)
         execution_id = bound_execution(args)
         if execution_id:

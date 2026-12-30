@@ -157,7 +157,11 @@ async function save_and_send() {
 }
 /** Who could have answered: every member present, plus the host; a free room's routing can also pick everyone or no one. */
 const correction_options = computed(() => [{ label: t('未指定'), value: UNSET_CORRECTION }, ...(view.value.room.members || []).filter((member) => member.status === "active")
-  .map((member) => ({ label: bridge.display_name(member.name), value: member.name })),
+  .map((member) => {
+    const name = bridge.display_name(member.name);
+    const is_host = member.role === "host" || member.name === view.value.room.host;
+    return { label: is_host ? t('{name}（主持人）', { name }) : name, value: member.name };
+  }),
   ...(props.free ? ["__all__", "__all_seq__", "__none__"].map((value) => ({ label: DECISION_OPTIONS[value], value })) : [])]);
 </script>
 
@@ -167,7 +171,7 @@ const correction_options = computed(() => [{ label: t('未指定'), value: UNSET
     <template #text><span class="channel-routing-label" :title="decision_label || undefined">{{ decision ? t('智能调度：{value1}', { value1: decision_label }) : t('智能调度：正在分析') }}</span><span v-if="decision" class="channel-routing-stats"><small v-if="decision.confidence !== null">{{ t('置信度 {value1}', { value1: Number(decision.confidence).toFixed(2) }) }}</small><small v-if="decision.duration">{{ t('耗时 {value1}', { value1: decision.duration }) }}</small></span></template>
     <template #actions>
       <button v-if="decision && view.access?.can_manage" type="button" class="channel-schedule-rate" :class="{ 'is-on': feedback === 'good' }" :aria-pressed="feedback === 'good'" :aria-label="t('这次调度判断得好')" :title="t('判断得好')" @click="rate('good')"><UIcon name="i-lucide-thumbs-up" /></button>
-      <button v-if="decision && view.access?.can_manage" type="button" class="channel-schedule-rate" :class="{ 'is-on': feedback === 'bad' }" :aria-pressed="feedback === 'bad'" :aria-label="t('这次调度判断得不好')" :title="t('判断得不好')" @click="rate('bad')"><UIcon name="i-lucide-thumbs-down" /></button>
+      <button v-if="decision && view.access?.can_manage" type="button" class="channel-schedule-rate" :class="{ 'is-on': feedback === 'bad' }" :aria-pressed="feedback === 'bad'" :aria-expanded="Boolean(correcting && feedback === 'bad')" :aria-label="t('这次调度判断得不好')" :title="t('判断得不好')" @click="rate('bad')"><UIcon name="i-lucide-thumbs-down" /></button>
     </template>
     <div v-if="decision" class="channel-schedule-meta">
       <div class="channel-schedule-odds-list">

@@ -163,9 +163,9 @@ function role_tools(context) {
   if (context.window_skill_catalog?.length) tools.push(tool('read_window_skill',
     `读取房主为本窗口选择的技能：${context.window_skill_catalog.map(({ id, description }) => `${id}: ${description}`).join(' / ')}`,
     { id: TEXT }, ['id']));
-  if (context.moss_window_access) tools.push(tool('view_memory', t('读取本窗口的 MEMORY.md。')),
-    tool('append_memory', t('追加本窗口记忆。群里只有房主本人的请求才能修改。'), { text: TEXT }, ['text']),
-    tool('replace_memory', t('替换本窗口记忆。群里只有房主本人的请求才能修改。'), { text: TEXT }, ['text']));
+  if (context.moss_window_access) tools.push(tool('view_memory', t('读取本窗口全部记忆与 revision。')),
+    tool('append_memory', t('先读取 revision，再追加房主要求的记忆。'), { text: TEXT, revision: TEXT }, ['text','revision']),
+    tool('replace_memory', t('先读取 revision 和 id，再替换房主指定的记忆。'), { text: TEXT, revision: TEXT, id: TEXT }, ['text','revision','id']));
   const answer = { text: { ...TEXT, maxLength: 32000 }, summary: { ...TEXT, maxLength: 1000 }, reply_to: NUMBER,
     ...(context.external_open_level === 'read' ? { changes: { type: 'boolean', description: t('将本地镜像变更作为提案随回答提交') },
       root: { type: 'integer', minimum: 0 }, awaiting_user: { type: 'boolean' } } : {}),
@@ -176,7 +176,7 @@ function role_tools(context) {
     { ...answer, ...(context.role === 'host' ? { to: { type: 'array', items: TEXT }, sequential: { type: 'boolean' }, loop: { type: 'boolean' }, parallel: { type: 'array', items: { type: 'array', items: TEXT } },
       gates: { type: 'array', items: { type: 'object', properties: { after: TEXT, repeat_from: TEXT, user: { type: 'boolean' } }, required: ['after'] } }, detach: { type: 'array', items: TEXT }, no_handoff: { type: 'boolean' }, continue: { ...TEXT, maxLength: 300 },
       need_rounds: { type: 'integer', minimum: 1, maximum: 100 }, rounds_reason: { ...TEXT, maxLength: 300 },
-      experience_id: { type: 'string', description: t('派活依据的版本和行号或经验编号，如 v1:strategy:6-7、v1:memory:1。') },
+      experience_id: { type: 'string', description: t('派活依据的版本和行号或经验编号，如 v1:strategy:6-7、memory:m1。') },
       dispatch_reason: { ...answer.summary, description: t('主持人选择人选、模型或强度的依据，仅供派活复盘。') },
       next_review: TEXT, review_scope: { ...TEXT, maxLength: 2000 },
       proactive: { type: 'boolean', description: '只在 submit_chat 被拒、原因是本次执行已结束、被停止或已被重试（回答不能再关联它）时使用：加 proactive: true 不关联执行再提交一次结果（可同时派活）；其他情况不要用' } } : {}) }, ['text']);
@@ -197,9 +197,7 @@ function role_tools(context) {
         ...(context.role === 'host' ? { gate: { type: 'object', properties: { sequence_id: NUMBER, revision: TEXT }, required: ['sequence_id', 'revision'],
           description: '只用于补题：任务里 question_needed 给出的 sequence_id 与 revision' } } : {}) },
       ['contract', 'blocking', 'explanation', 'questions']));
-  if (context.role === 'host' && (context.requests || []).some(item => item.question?.task)) tools.push(
-    tool('recommend_question', '只用于 question.task 为 recommend 的请求：写明推荐与理由，问题升为新版本、仍等用户确认；保存后本次执行结束；程序自取最新 version',
-      { id: NUMBER, text: { ...TEXT, maxLength: 32000 }, choices: { type: 'object', description: '推荐的选项：{题目 id: [选项 id]}' } }, ['id', 'text']),
+  if (context.role === 'host' && (context.requests || []).some(item => item.question?.task === 'decide')) tools.push(
     tool('decide_question', '只用于 question.task 为 decide 的请求（用户交给你决定）：在用户交托的范围内作出决定并写明理由，视为该问题的回答；保存后本次执行结束；程序自取最新 version',
       { id: NUMBER, text: { ...TEXT, maxLength: 32000 }, choices: { type: 'object', description: '决定的选项：{题目 id: [选项 id]}' } }, ['id', 'text', 'choices']));
   tools.push(tool('read_events', `读取房间事件记录：每次写入（谁、经哪个接口、载荷、结果或拒绝原因）及其引起的状态变化，用于排查成员没被唤醒、操作被拒、状态卡住；${context.role === 'host' ? '主持人读到全部事件' : '只含与你有关的事件（你的请求、执行与写入含被拒的，你的消息引起的请求，他人操作造成的取消原因），不含他人正文与私聊'}；不填参数读最近一页，before 读该编号之前的一页，after 读该编号之后的；每次最多 ${MODEL_EVENTS} 条`,
@@ -449,8 +447,8 @@ function write_action(context, name, args) {
     questions: args.questions, ...(args.summary ? { summary: args.summary } : {}), ...(args.refs?.length ? { refs: args.refs } : {}),
     ...(context.role === 'host' && args.gate ? { gate: args.gate } : {}),
   }, terminal: args.blocking === true });
-  if (name === 'recommend_question' || name === 'decide_question') return with_stable_submission(context, name, {
-    path: `/questions/${args.id}/${name === 'decide_question' ? 'decide' : 'recommend'}`,
+  if (name === 'decide_question') return with_stable_submission(context, name, {
+    path: `/questions/${args.id}/decide`,
     body: { actor, execution_id: context.execution_id, version: args.version, text: args.text, choices: args.choices || {} }, terminal: true });
   const actions = {
     save_state: ['/state', { text: args.text, brief: args.brief, until: args.until }, false],
@@ -527,7 +525,7 @@ async function run_tool(context, call) {
   }
   if (context.moss_window_access && ['view_memory', 'append_memory', 'replace_memory'].includes(call.name)) {
     const { steward_task_memory } = await import('../discussion_launch.mjs');
-    try { return { result: await steward_task_memory(context.home, context.moss_window_access, call.name.split('_')[0], { text: args.text }) }; }
+    try { return { result: await steward_task_memory(context.home, context.moss_window_access, call.name.split('_')[0], { text: args.text, revision: args.revision, id: args.id }) }; }
     catch (error) { return { result: { error: error.message } }; }
   }
   if (call.name === 'read_window_skill') {
@@ -594,7 +592,7 @@ async function run_tool(context, call) {
     if (args.id !== undefined && (!Number.isInteger(args.id) || args.id < 1)) return { result: { error: 'id 须为正整数' } };
     return { result: await room_request(context, args.id === undefined ? '/questions' : `/questions/${args.id}`) };
   }
-  if (['recommend_question', 'decide_question'].includes(call.name)) {
+  if (call.name === 'decide_question') {
     if (!Number.isInteger(args.id) || args.id < 1) return { result: { error: 'id 须为正整数' } };
     args.version = (await room_request(context, `/questions/${args.id}`)).version;
   }

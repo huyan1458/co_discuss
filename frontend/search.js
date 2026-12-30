@@ -51,7 +51,13 @@ export function match_elements(root, matches) {
       add(`.channel-execution-notes[data-execution-id="${run}"], [id="failed-${run}"]`);
     }
   }
-  return [...found].filter((element) => ![...found].some((other) => other !== element && other.contains(element)));
+  return [...found].filter((element) => {
+    for (let parent = element.parentElement; parent; parent = parent.parentElement) {
+      if (found.has(parent)) return false;
+      if (parent === root) break;
+    }
+    return true;
+  });
 }
 
 /** Split a snippet into plain and matched pieces from the site's `[start, end]` ranges. */

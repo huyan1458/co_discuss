@@ -2094,18 +2094,14 @@ test('host documents share the same owner revision in admin and on a paired devi
   });
   const { run_launch_command } = await import('../runner/remote_launch.mjs');
   const paired = input => run_launch_command({ command: 'settings', input, device: 'paired-test-device' });
-  const { revision, strategy } = (await run('document_read')).documents;
-  const file = join(data, 'save.json');
-  writeFileSync(file, JSON.stringify({ revision, strategy, memory: 'One〔至 2099-12-31〕' }));
-  const { documents } = await run('document_save', '--file', file);
-  const experience = { action: 'document_save', revision, memory: '' };
-  assert.equal((await paired({ experience })).status, 409);
-  experience.revision = documents.revision;
-  assert.equal((await paired({ experience, access_file: 'member' })).status, 403);
-  assert.equal((await paired({ experience })).status, 200);
-  const after_save = (await run('document_read')).documents;
-  assert.equal(after_save.version, 1);
-  assert.equal(after_save.dirty.memory, true);
+  const snapshot = await run('memory');
+  const experience = { action: 'memory', operation:'append', revision:snapshot.revision, text:'One' };
+  assert.equal((await paired({ experience, access_file:'member' })).status,403);
+  const result = await paired({ experience });
+  assert.equal(result.status,200);
+  assert.equal((await paired({ experience })).status,409);
+  assert.equal((await run('memory')).revision,result.body.host_experience.revision);
+  assert.equal((await run('document_read')).documents.version,0);
 });
 
 test('admin and paired device share the platform schedule timezone', async t => {

@@ -4763,8 +4763,10 @@ test('experience CLI checks source messages and refuses member management', asyn
     return JSON.parse(result.stdout);
   };
   const { revision, strategy } = owner_run(['experience', 'document_read'], {}).documents;
-  const active = owner_run(['experience', 'document_save'], { revision, strategy }).documents;
+  owner_run(['experience', 'document_save'], { revision, strategy });
   const say = (author, token, extra = {}) => api(config, '/messages', { author, text: 'Source words', source: 'cli', ...extra, submission_id: randomUUID() }, token);
+  const ordinary = await say('Codex', config.members.Codex.token, { proactive: true });
+  await say('用户',config.token);
   const host = (await api(config, '')).free.members.find(row => row.role === 'host');
   const execution = await api(config, '/executions', { member_id: host.id, client_id: randomUUID() });
   writeFileSync(access_file, JSON.stringify({ site, room: config.room, member: host.name,
@@ -4772,9 +4774,10 @@ test('experience CLI checks source messages and refuses member management', asyn
   const legacy = cli(['experience-propose', '--file', file, '--message', '1']);
   assert.notEqual(legacy.status, 0);
   assert.match(legacy.stderr, /document_propose/);
+  writeFileSync(file, JSON.stringify({ action:'document_read' }));
+  const active = JSON.parse(cli(['experience-propose','--file',file]).stdout);
   writeFileSync(file, JSON.stringify({ action: 'document_propose', document: 'memory', start: 1, end: 0, before: '', after: 'Observed', revision: active.revision }));
   const propose = id => cli(['experience-propose', '--file', file, '--message', String(id)]);
-  const ordinary = await say('Codex', config.members.Codex.token, { proactive: true });
   assert.notEqual(propose(ordinary.message.id).status, 0);
   const relay = await say('用户', config.token);
   const visitor = await say('用户', config.token);
@@ -4785,7 +4788,7 @@ test('experience CLI checks source messages and refuses member management', asyn
     db.prepare("UPDATE messages SET source='guest' WHERE id=?").run(visitor.message.id);
     db.prepare("UPDATE messages SET author='系统', source='system' WHERE id=?").run(system.message.id);
   } finally { db.close(); }
-  const source_refusal = /建议须引用|Suggestions must cite/i;
+  const source_refusal = /建议须引用|Suggestions must cite|Cite a user message/i;
   for (const message of [relay.message, visitor.message, system.message]) {
     const result = propose(message.id);
     assert.notEqual(result.status, 0);
@@ -4794,7 +4797,9 @@ test('experience CLI checks source messages and refuses member management', asyn
   const user = await say('用户', config.token);
   const valid = propose(user.message.id);
   assert.equal(valid.status, 0, valid.stderr);
-  assert.equal(owner_run(['experience', 'document_read'], {}).document_proposals[0].source.excerpt, 'Source words');
+  const [proposal] = owner_run(['experience','document_read'],{}).document_proposals;
+  assert.equal(proposal.message_id,user.message.id);
+  assert.equal(proposal.source,undefined);
   await api(config, '/messages/' + user.message.id + '/retract', {});
   assert.notEqual(propose(user.message.id).status, 0);
   // Once the room runs an order, its messages may carry outside words: no proposal cites them as the owner's.
@@ -4845,7 +4850,7 @@ test('host documents require a complete owner strategy to activate version one, 
   const { revision, strategy } = read_documents(state);
   const input = { document: 'memory', start: 1, end: 0, before: '', after: 'New〔至 2099-12-31〕', revision };
   const inactive = { code: 'documents_inactive', http_status: 409 };
-  assert.throws(() => propose_document(state, input, { message_id: 1 }), inactive);
+  assert.ok(propose_document(state, input, { message_id: 1 }).proposed);
   state.document_proposals = [{ ...input, id: 'old', base_version: 0, anchor: [null, null], status: 'pending' }];
   const [card] = document_view(state).document_proposals;
   assert.throws(() => edit_documents(state, { action: 'document_confirm', id: card.id, revision: card.revision }), inactive);
@@ -4882,8 +4887,10 @@ async function document_fixture(t, insert = false) {
   };
   const propose = input => run(['experience-propose', '--message', String(message.id)], input, access_file);
   const { revision, strategy } = run(['experience', 'document_read'], {}).documents;
-  run(['experience', 'document_save'], { revision, strategy,
-    memory: insert ? 'Expired〔至 2000-01-01〕\nRecent〔至 2099-12-31〕' : '' });
+  run(['experience', 'document_save'], { revision, strategy });
+  const {owner_documents} = await import('../runner/discussion_launch.mjs');
+  if (insert) for (const [text, expires_at] of [['Expired','2000-01-01'],['Recent','2099-12-31']])
+    await owner_documents(home,{action:'memory',operation:'append',text,expires_at,revision:(await owner_documents(home,{action:'memory'})).revision});
   const docs = propose({ action: 'document_read' });
   const before = insert ? '' : docs.strategy.split('\n')[5];
   const after = 'Review first.';
@@ -4913,13 +4920,13 @@ test('host documents confirm, deliver numbered lines, validate a real dispatch a
   assert.notEqual(execution.id, first.id);
   assert.deepEqual(docs.expired_lines, [1]);
   assert.equal(docs.version, 2);
-  const scope = host_documents(docs);
+  const {scope} = (await import('../runner/free_runner.mjs')).prompt_context(home);
   const layers = prompt_layers(home);
   assert.equal(layers.host, scope.host);
   const actual = free_task_files(config, host, execution, {}, { prompt_layers: layers });
   const text = actual.system_text ?? actual.prompt;
   assert.ok(text.includes('[v2:strategy:6] ' + after));
-  assert.match(text, /v2:memory:2\] Recent/);
+  assert.match(text, /memory:m[a-z0-9]+\] Recent/);
   assert.doesNotMatch(text, /Old advice|Expired|## 求快|## 深入|## 省 Token|## Fast|## Thorough|## Save tokens/);
   const { BUILTIN_HOST_STRATEGIES } = await import('../runner/expert_prompts.mjs');
   for (const [index, mode] of BUILTIN_HOST_STRATEGIES.entries()) {
@@ -4931,12 +4938,15 @@ test('host documents confirm, deliver numbered lines, validate a real dispatch a
   await FreeRoomRunner.prototype.send_host_experience.call({ config }, scope, execution.id);
   const dispatch = (experience_id, submission_id = randomUUID()) => api(config, '/messages', { author: host.name, source: 'cli',
     execution_id: execution.id, to: [member], text: 'Review this', submission_id, experience_id }, config.members.Codex.token);
-  for (const invalid of ['host', 'v1:strategy:6', 'v2:memory:1', 'v2:strategy:4', 'v2:strategy:5-999999', 'v2:strategy:36-41'])
-    await assert.rejects(dispatch(invalid));
+  const excluded = docs.strategy.split('\n').findIndex((_,i) => !scope.entries.some(row => row.id === 'v2:strategy:' + (i+1)))+1;
+  assert.ok(excluded > 0);
+  for (const invalid of ['host', 'v1:strategy:6', 'v2:memory:1', 'memory:m999', 'v2:strategy:5-999999', 'v2:strategy:'+excluded])
+    await assert.rejects(dispatch(invalid), undefined, invalid);
   const submission = randomUUID();
-  const { message } = await dispatch('v2:strategy:3-7', submission);
-  assert.equal((await dispatch('v2:strategy:3-7', submission)).message.id, message.id);
-  const expected = docs.strategy.split('\n').slice(2, 7).filter(Boolean).join('\n');
+  const citation = scope.entries.find(row => row.id.startsWith('memory:')).id;
+  const { message } = await dispatch(citation, submission);
+  assert.equal((await dispatch(citation, submission)).message.id, message.id);
+  const expected = 'Recent';
   const history = run(['experience', 'document_history'], {}).document_history;
   assert.deepEqual(history.versions.map(row => row.version), [2, 1]);
   const id = history.versions[1].id;
@@ -4945,7 +4955,8 @@ test('host documents confirm, deliver numbered lines, validate a real dispatch a
   const restored = run(['experience', 'document_restore'], { id, revision: docs.revision });
   assert.equal(restored.documents.version, 3);
   assert.ok(!restored.documents.strategy.includes(after));
-  assert.deepEqual((await api(config, '/messages/' + message.id)).experience, { id: 'v2:strategy:3-7', text: expected });
+  assert.match(restored.documents.memory,/Recent/);
+  assert.deepEqual((await api(config, '/messages/' + message.id)).experience, { id: citation, text: expected });
 });
 
 test('a document proposal carries its execution, which leads to the answer the card hangs under', async t => {
@@ -5001,11 +5012,10 @@ test('host documents allow unrelated edits and refuse member confirmation or wit
   const propose = input => propose_experience(home, access_file, message.id, input);
   await assert.rejects(propose(confirm), { code: 'owner_required' });
   await assert.rejects(propose({ action: 'document_propose', document: 'memory' }), { code: 'document_revision_required' });
-  const result = await settings({ action: 'document_save', memory: 'Keep〔至 2099-11-11〕', revision: (await read()).documents.revision });
+  const result = await settings({ action: 'memory', operation:'append', text:'Keep', expires_at:'2099-11-11', revision:(await settings({action:'memory'})).body.host_experience.revision });
   assert.equal(result.status, 200);
-  assert.equal((await settings({ action: 'document_commit', revision: (await read()).documents.revision })).status, 200);
   const changed = (await settings(confirm)).body.host_experience.documents;
-  assert.equal(changed.version, 3);
+  assert.equal(changed.version, 2);
   assert.equal(changed.strategy.split('\n')[5], after);
   assert.equal(changed.memory, 'Keep〔至 2099-11-11〕');
   const { message: later } = await api(config, '/messages', { author: '用户', text: 'Observed', submission_id: randomUUID() });
@@ -5017,7 +5027,7 @@ test('host documents allow unrelated edits and refuse member confirmation or wit
   await api(config, '/messages/' + later.id + '/retract', {});
   assert.equal((await settings({ action: 'document_confirm', id, revision: card.revision })).status, 409);
   assert.equal((await settings({ action: 'document_dismiss', id, revision: card.revision })).status, 200);
-  assert.equal((await read()).documents.version, 3);
+  assert.equal((await read()).documents.version, 2);
 });
 
 test('room backend rejects retired strategy append and experience-intents endpoints while keeping host_strategy writes', async t => {
@@ -5999,8 +6009,11 @@ test('host documents restrict MOSS to live proposals and reject retired legacy a
   const run = await api(config, '/executions', { member_id: host.id, client_id: randomUUID() });
   writeFileSync(access, JSON.stringify({ ...credential, execution_id: run.id }));
   const draft = await send({ action: 'document_read' });
-  await assert.rejects(send({ action: 'document_propose', document: 'memory', start: 1, end: 0,
-    message_id: message.id, before: '', after: 'Observed', revision: draft.revision }), { code: 'documents_inactive' });
+  const early = await send({ action: 'document_propose', document: 'memory', start: 1, end: 0,
+    message_id: message.id, before: '', after: 'Observed', revision: draft.revision });
+  const earlyCard = (await owner_documents(f.home)).document_proposals.find(row => row.id === early.id);
+  await owner_documents(f.home,{action:'document_confirm',id:early.id,revision:earlyCard.revision});
+  assert.equal((await owner_documents(f.home)).documents.version,0);
   await assert.rejects(owner_documents(f.home, { action: 'document_confirm', id: 'old', revision: 'old' }),
     { code: 'documents_inactive' });
   const owner_revision = (await owner_documents(f.home, { action: 'document_read' })).documents.revision;
@@ -6009,7 +6022,7 @@ test('host documents restrict MOSS to live proposals and reject retired legacy a
   const { id } = await send({ action: 'document_propose', document: 'memory', start: 1, end: 0, message_id: message.id,
     before: '', after: 'Observed', revision });
   await assert.rejects(send({ action: 'data' }), { code: 'legacy_experience_retired', http_status: 400 });
-  const [card] = (await owner_documents(f.home, { action: 'document_read' })).document_proposals;
+  const card = (await owner_documents(f.home, { action: 'document_read' })).document_proposals.find(row => row.id === id);
   const confirm = { action: 'document_confirm', id, revision: card.revision };
   await assert.rejects(send(confirm), { http_status: 403 });
   assert.match((await owner_documents(f.home, confirm)).documents.memory, /^Observed/);
@@ -6083,11 +6096,11 @@ test('legacy 04:00 daily review migrates to an ordinary MOSS scheduled duty, anc
     action: 'document_propose', document: 'memory', start: 1, end: 0, before: '',
     after: 'Codex review findings', revision: docs.revision, message_id: scheduled.id,
   });
-  const [card] = (await owner_documents(f.home, { action: 'document_read' })).document_proposals;
+  const card = (await owner_documents(f.home, { action: 'document_read' })).document_proposals.find(row => row.id === receipt.id);
   assert.equal(card.id, receipt.id);
   assert.equal(card.message_id, scheduled.id);
   const confirmed = await owner_documents(f.home, { action: 'document_confirm', id: card.id, revision: card.revision });
-  assert.equal(confirmed.documents.version, 2);
+  assert.equal(confirmed.documents.version, 1);
   assert.match(confirmed.documents.memory, /^Codex review findings/);
   // Toggle off keeps the duty visible in list; update edits its time and weekdays.
   const toggled = (await steward_command(f.home, 'steward-duty', { action: 'toggle', id: EXPERIENCE_REVIEW_DUTY, enabled: false })).duties;

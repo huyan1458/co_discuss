@@ -19,7 +19,7 @@ import { relayed_command, run_launch_command } from '../runner/remote_launch.mjs
 import { configuration_snapshot, DiscussionService, read_registry } from '../runner/discussion_service.mjs';
 import { proactive_settings, revise_proactive_list, steward_proactive_tick } from '../runner/steward_proactive.mjs';
 import { moss_window_preferences } from '../runner/moss_windows.mjs';
-import { edit_steward_memory, require_steward_skill, steward_cli, steward_defaults, steward_message, steward_private_defaults, steward_private_patch, steward_settings_patch, steward_skill, steward_status, steward_task_catalog, sync_steward_platform_skills } from '../runner/steward.mjs';
+import { require_steward_skill, steward_cli, steward_defaults, steward_message, steward_private_defaults, steward_private_patch, steward_settings_patch, steward_skill, steward_status, steward_task_catalog, sync_steward_platform_skills } from '../runner/steward.mjs';
 import { load_room_workflow } from '../runner/workflows.mjs';
 import { CHANNELS } from '../runner/channels.mjs';
 
@@ -315,34 +315,6 @@ test('MOSS session rules respect window scope and refresh only when the session 
   assert.doesNotMatch(resumed.prompt, /MOSS 的房间职责/);
 });
 
-test('steward memory replace enforces expected_text CAS and view allows oversized read-only files', t => {
-  const cwd = join(temp(t), 'memory');
-  mkdirSync(cwd, { recursive: true });
-  const path = join(cwd, 'MEMORY.md');
-  writeFileSync(path, 'v1', 'utf8');
-  assert.deepEqual(edit_steward_memory(cwd, 'replace', 'v2', { expected_text: 'v1' }),
-    { path, text: 'v2', bytes: 2, limit: 20 * 1024 });
-  assert.throws(() => edit_steward_memory(cwd, 'replace', 'v3', { expected_text: 'v1' }),
-    /已被外部更新|updated externally/);
-  assert.equal(readFileSync(path, 'utf8'), 'v2');
-  assert.equal(edit_steward_memory(cwd, 'replace', 'v4').text, 'v4');
-
-  const big = 'x'.repeat(20 * 1024 + 10);
-  writeFileSync(path, big, 'utf8');
-  const viewed = edit_steward_memory(cwd, 'view');
-  assert.equal(viewed.oversized, true);
-  assert.equal(viewed.bytes, big.length);
-  assert.equal(viewed.text, big);
-  assert.throws(() => edit_steward_memory(cwd, 'append', 'y'), /20 KiB/);
-  assert.throws(() => edit_steward_memory(cwd, 'replace', big, { expected_text: big }), /20 KiB/);
-  const shrunk = edit_steward_memory(cwd, 'replace', 'trimmed', { expected_text: big });
-  assert.equal(shrunk.oversized, undefined);
-  assert.equal(shrunk.text, 'trimmed');
-
-  const huge = 'z'.repeat(1024 * 1024 + 1);
-  writeFileSync(path, huge, 'utf8');
-  assert.throws(() => edit_steward_memory(cwd, 'view'), /1 MiB/);
-});
 
 test('main_only steward skills like work-brief are excluded and rejected outside the main steward window', async t => {
   const home = temp(t);
@@ -1019,10 +991,10 @@ test('history lists only archived steward rooms and paired devices can delete on
   assert.deepEqual((await relay('steward-history')).body, { rooms: [] });
 });
 
-test('changing the main MOSS directory moves its memory without overwriting another file', async t => {
+test('changing the main MOSS directory keeps independent memory without overwriting another file', async t => {
   const { home, options } = await steward_fixture(t);
   const command = (action, input) => steward_command(home, action, input);
-  const original = await command('steward-memory', { action: 'replace', text: '主理人记忆' });
+  const original = await command('steward-memory', { action: 'append', revision: (await command('steward-memory', {})).revision, text: '主理人记忆' });
   const next = join(home, 'next'), occupied = join(home, 'occupied');
   mkdirSync(next);
   mkdirSync(occupied);
@@ -1032,15 +1004,15 @@ test('changing the main MOSS directory moves its memory without overwriting anot
   const current = () => read_registry(home).map(file => configuration_snapshot(file).config).find(config => config.room === main.room_id);
   const { site, token } = current();
   assert.deepEqual(await room_settings(home, { site, token, room_id: main.room_id, cwd: next }),
-    { room_id: main.room_id, project_directory: next, memory_move: 'moved' });
+    { room_id: main.room_id, project_directory: next });
   assert.equal(current().cwd, next);
   assert.equal(launch_settings(home).steward.cwd, next);
-  assert.equal(existsSync(original.path), false);
+  assert.equal(original.items.length, 1);
   assert.equal((await command('steward-memory', { action: 'view' })).text, '主理人记忆');
   const conflict = await command('steward-settings', { cwd: occupied });
   assert.equal(conflict.settings.cwd, occupied);
-  assert.equal(conflict.memory_move, 'target_exists');
-  assert.equal(readFileSync(join(next, 'MEMORY.md'), 'utf8'), '主理人记忆');
+  assert.equal(conflict.memory_move, undefined);
+  assert.equal(existsSync(join(next, 'MEMORY.md')), false);
   assert.equal(readFileSync(occupied_file, 'utf8'), '已有记忆');
 });
 
@@ -2338,4 +2310,48 @@ test('device TOTP and admin dispatch reject private, group, delegated and report
   }
   const swapped = run(['admin', 'site', 'pair', '--access-file', join(home, 'other.json')]);
   assert.match(swapped.stderr, /绑定的凭据|bound.*credential|credential.*bound/i);
+});
+
+// Exercise the real source check, projected line protocol, card revision and JSONL write together.
+async function propose_memory_edit(t, initial, replacement) {
+  const { moss_experience, owner_documents } = await import('../runner/discussion_launch.mjs');
+  const { home, site } = await real_python_moss_site(t);
+  writeFileSync(join(home,'launch-settings.json'), JSON.stringify({
+    participants: { Codex: { adapter:'codex_cli', executable:process.execPath, model:'test-model' } },
+    steward: { adapter:'codex_cli' },
+  }));
+  const { room_id } = await steward_command(home,'steward',{open:true},{start_service:async () => ({ running:true })});
+  const {config} = configuration_snapshot(read_registry(home)[0]);
+  const host = (await api(config,'')).free.members.find(row => row.role === 'host');
+  const {message} = await api(config,'/messages',{author:'用户',text:'Remember this.',submission_id:'memory-edit'});
+  const execution = await api(config,'/executions',{member_id:host.id,client_id:'memory-edit'});
+  const access = join(home,'test.access.json');
+  writeFileSync(access, JSON.stringify({site,room:room_id,token:config.members[host.name].token,execution_id:execution.id}));
+  const owner = input => owner_documents(home,{action:'memory',...input});
+  let snapshot = await owner({});
+  for (const item of initial) snapshot = await owner({operation:'append',revision:snapshot.revision,...item});
+  const docs = await moss_experience(home,access,{action:'document_read'});
+  const before = docs.memory.split('\n')[0];
+  const {id} = await moss_experience(home,access,{action:'document_propose',document:'memory',revision:docs.revision,
+    start:1,end:1,before,after:replacement(before),message_id:message.id});
+  const card = (await owner_documents(home)).document_proposals.find(row => row.id === id);
+  await owner_documents(home,{action:'document_confirm',id,revision:card.revision});
+  const rows = readFileSync(join(home,'memories','host.jsonl'),'utf8').trimEnd().split('\n').map(line => JSON.parse(line));
+  assert.equal(rows[0].id,snapshot.items[0].id);
+  assert.deepEqual(rows[0].source,{room_id,message_id:message.id});
+  assert.deepEqual(rows.slice(1),snapshot.items.slice(1));
+  return rows[0];
+}
+
+test('host memory proposal confirms alongside permanent entries and keeps an edited permanent entry undated',async t => {
+  const row = await propose_memory_edit(t,[{text:'old',expires_at:null},{text:'permanent',expires_at:null}],() => 'new');
+  assert.equal(row.text,'new');
+  assert.ok(!Object.hasOwn(row,'expires_at'));
+});
+
+test('host memory proposal confirms a multiline edit without storing the projected JSON quotes or escapes',async t => {
+  const text = '第一行\r\n第二行\n"quoted"\\n';
+  const row = await propose_memory_edit(t,[{text,expires_at:'2099-01-01'}],line => line.replace('第二行','修改行'));
+  assert.equal(row.text,text.replace('第二行','修改行'));
+  assert.equal(row.expires_at,'2099-01-01');
 });

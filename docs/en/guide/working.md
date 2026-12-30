@@ -104,12 +104,12 @@ Open private chat to see what a member is doing, redirect it midway through a ru
 
 ### 6. Answer a member’s question
 
-When a member needs you to make a decision, a question card appears above the composer. Cards are queued in order. Each question has its own page. Recommended options appear first and are preselected.
+When a member needs you to make a decision, a question card appears above the composer (one waiting card at a time). Each question has its own page. Recommended options appear first and are preselected.
 
 While a member works, the question context appears inside the progress card. Once the reply arrives, expand “Context” in that reply to read it. If neither card is available, the context appears separately.
 
 1. Choose an option, enter any requested details, or skip the question. Select “Submit” to return your answer to the member who asked. During a handoff, it goes directly to the next member. “Skip” ignores the current selection and text and moves on. Skipping the last question submits any earlier answers. Skipping every question records “Skipped without a decision” without waking anyone. At a relay checkpoint, “Skip and stop relay” ends that relay.
-2. If you are unsure, select “Discuss & recommend”. The host’s recommendation updates the card, but waits for your final confirmation. Or choose “Let host decide”. Decisions that require your authorization, such as permissions, spending, or extra rounds, still require you.
+2. If you are unsure, choose “Let host decide”. Decisions that require your authorization, such as permissions, spending, or extra rounds, still require you.
 3. Select “Cancel this question” if you no longer want to proceed. Any handoff tied to the question is canceled too.
 
 When you submit, the card closes and your answer appears in the conversation at once. It shows each question with all of its options: the ones you chose are highlighted and the rest are dimmed. Your own text and any choice to hand the question to the host are shown too.

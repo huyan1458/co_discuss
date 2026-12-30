@@ -251,6 +251,12 @@ html[data-theme^="channel"] .channel-directory-menu [data-slot="itemTrailingIcon
   /* The working dot stands in the time's place, so it gives way to the actions the same way. */
   .channel-room-row:is(:hover, :has(:focus-visible), [data-state="open"]) :is(.channel-room-time, .channel-room-running), .channel-room-row:has(.channel-room-actions [aria-expanded="true"]) :is(.channel-room-time, .channel-room-running),
   .channel-folder-row:is(:hover, :has(:focus-visible)) :is(.channel-directory-count, .channel-room-running), .channel-folder-row:has([data-state="open"]) :is(.channel-directory-count, .channel-room-running) { display: none; }
+  .channel-directory-heading.is-collapsed:has(.channel-directory-lamp) .channel-directory-actions { display: none; }
+  .channel-directory-heading.is-collapsed .channel-directory-lamp { margin-inline-end: 4px; }
+  .channel-directory-heading.is-collapsed:has(.channel-directory-lamp):is(:hover, :has(:focus-visible), .is-searching) .channel-directory-actions,
+  .channel-directory-heading.is-collapsed:has(.channel-directory-lamp):has(.channel-directory-actions :is([data-state="open"], [aria-expanded="true"])) .channel-directory-actions { display: flex; }
+  .channel-directory-heading.is-collapsed:is(:hover, :has(:focus-visible), .is-searching) .channel-directory-lamp,
+  .channel-directory-heading.is-collapsed:has(.channel-directory-actions :is([data-state="open"], [aria-expanded="true"])) .channel-directory-lamp { display: none; }
 }
 /* Those actions vanish the moment their menu closes, so a fading menu loses its anchor and flashes at the window's top-left: close at once. */
 .channel-menu.channel-topic-menu[data-state="closed"] { animation: none; }
@@ -718,7 +724,10 @@ body.progress-drawer-open .file-float { z-index: 45; pointer-events: auto; }
   font: inherit; outline: none; }
 .channel-title-input:hover { border-color: var(--ui-border-muted); }
 .channel-title-input:focus { border-color: var(--channel-accent, var(--ui-primary)); background: var(--ui-bg); }
-.channel-content { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+.channel-content { position: relative; flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+/* Preserve kept-alive tab panes' layout trees across switches without taking flex space or overriding .channel-conversation. */
+.channel-content > .is-pane-hidden { content-visibility: hidden; contain: strict; position: absolute !important; inset: 0; flex: none !important; pointer-events: none; visibility: hidden; }
+.channel-content > .is-pane-hidden * { animation-play-state: paused !important; }
 
 /* The right rail exposes actual topic context and configured participants. */
 .channel-member-rail { display: flex; flex-direction: column; width: auto; flex-shrink: 0; overflow-y: auto; scrollbar-gutter: stable; background: #232428; }
@@ -1213,7 +1222,10 @@ html[data-theme^="channel"] .channel-round-button:active:not(:disabled) { transf
   .channel-quota-ring:has(button) ~ :is(.channel-voice-button, .channel-round-button) { margin-left: 0; }
   .channel-composer-note .channel-composer-quota { display: none; }
 }
-.channel-draft-length .is-near-limit { color: #f0b232; }
+.channel-draft-length .is-near-limit, .channel-draft-length.is-near-limit { color: #f0b232; }
+.channel-draft-length .is-over-limit, .channel-draft-length.is-over-limit { color: #f27c72; }
+.channel-draft-attach-btn { margin-left: 6px; padding: 0; border: 0; background: none; color: #7cb4ff; font: inherit; cursor: pointer; text-decoration: underline; text-underline-offset: 2px; }
+.channel-draft-attach-btn:hover { color: #a8cdff; }
 /* Shortcut hints only appear while the composer has focus. */
 .channel-key-hint { opacity: 0; transition: opacity .15s; }
 .channel-composer-column:focus-within .channel-key-hint { opacity: 1; }
@@ -1990,7 +2002,10 @@ html[data-motion="off"] *, html[data-motion="off"] *::before, html[data-motion="
   .channel-composer { --composer-surface: #fff; background: #fff !important; border-color: #c9c9c9; box-shadow: none !important; }
   .channel-composer-footer > .channel-attach-button:hover:not(:disabled, .is-disabled) { background: var(--channel-ghost-hover); }
   .channel-key-hint kbd { border-color: #0000001f; }
-  .channel-draft-length .is-near-limit { color: #9a6700; }
+  .channel-draft-length .is-near-limit, .channel-draft-length.is-near-limit { color: #9a6700; }
+  .channel-draft-length .is-over-limit, .channel-draft-length.is-over-limit { color: #b42318; }
+  .channel-draft-attach-btn { color: #0969da; }
+  .channel-draft-attach-btn:hover { color: #0550ae; }
   .channel-reply-draft { color: #0969da; background: #f3f7fd; border-color: var(--ui-border-muted); }
   :is(.channel-menu, .channel-select-menu), .channel-topic-menu { background: #ffffff; border-color: var(--ui-border); box-shadow: 0 8px 28px #0000001c, 0 2px 6px #0000000d; }
   :is(.channel-menu, .channel-select-menu) [data-slot="item"][data-highlighted]::before { background: var(--channel-ghost-hover); }

@@ -8,12 +8,8 @@ import {
   clear_resume_room,
   clear_resume_step,
   clear_window,
-  format_memory_kb,
-  memory_capacity_tone,
   memory_clear_flow_room,
-  memory_editor_room,
   memory_smart_summary,
-  utf8_bytes,
 } from "./moss-room-settings.js";
 
 const props = defineProps({
@@ -28,42 +24,59 @@ const drawer = injectDialogRootContext(null);
 const final_step = ref(false);
 const sending = ref(false);
 
-const memory_bytes = computed(() => utf8_bytes(props.memory?.text || ""));
+const memory_items = computed(() => Array.isArray(props.memory?.items) ? props.memory.items : []);
+const expired_set = computed(() => new Set(Array.isArray(props.memory?.expired_ids) ? props.memory.expired_ids : []));
+const on_demand_count = computed(() => Array.isArray(props.memory?.on_demand_ids) ? props.memory.on_demand_ids.length : 0);
+const active_items = computed(() => memory_items.value.filter((item) => !expired_set.value.has(item.id)));
 const memory_limit = computed(() => Number(props.memory?.limit) || MEMORY_LIMIT_FALLBACK);
-const memory_tone = computed(() => memory_capacity_tone(memory_bytes.value, memory_limit.value));
-const memory_has_text = computed(() => Boolean(props.memory?.text?.trim()));
-const memory_size_label = computed(() => t("{used} / {limit} KB", {
-  used: format_memory_kb(memory_bytes.value),
-  limit: format_memory_kb(memory_limit.value),
-}));
+const memory_bytes = computed(() => Number(props.memory?.resident_bytes) || 0);
+const memory_tone = computed(() => on_demand_count.value > 0 ? "warning" : "normal");
+const memory_has_items = computed(() => active_items.value.length > 0);
+const memory_size_label = computed(() => on_demand_count.value > 0
+  ? t("{count} 条 · {used}/{limit} B（{extra} 条按需）", {
+    count: active_items.value.length,
+    used: memory_bytes.value,
+    limit: memory_limit.value,
+    extra: on_demand_count.value,
+  })
+  : t("{count} 条 · {used}/{limit} B", {
+    count: active_items.value.length,
+    used: memory_bytes.value,
+    limit: memory_limit.value,
+  }));
 const memory_preview = computed(() => {
   if (!props.memory) return t("正在读取当前记忆摘要…");
   if (props.memory.error) return t("读不到记忆：{error}", { error: props.memory.error });
-  if (!memory_has_text.value) return t("当前为空文档。新会话不会记得未写入记忆文档的聊天内容。");
-  return memory_smart_summary(props.memory.text);
+  if (!memory_has_items.value) return t("当前暂无有效记忆。新会话不会记得未写入记忆的聊天内容。");
+  return memory_smart_summary(active_items.value[0]?.text || "");
 });
+
+function consume_resume() {
+  if (!clear_resume_room.value || clear_resume_room.value !== view.value.room?.id) return false;
+  const step = clear_resume_step.value;
+  clear_resume_room.value = "";
+  clear_resume_step.value = 2;
+  final_step.value = step === 2;
+  return true;
+}
 
 watch(open, (shown) => {
   if (!shown) {
     final_step.value = false;
     return;
   }
-  if (clear_resume_room.value && clear_resume_room.value === view.value.room?.id) {
-    clear_resume_room.value = "";
-    final_step.value = clear_resume_step.value === 2;
-    clear_resume_step.value = 2;
-  } else {
-    final_step.value = false;
-  }
+  if (!consume_resume()) final_step.value = false;
+}, { immediate: true });
+watch(() => [clear_resume_room.value, view.value.room?.id], () => {
+  if (open.value) consume_resume();
 });
 watch(() => view.value.room?.id, () => { open.value = false; });
 
 function edit_memory() {
-  memory_editor_room.value = view.value.room.id;
   memory_clear_flow_room.value = view.value.room.id;
   open.value = false;
   drawer?.onOpenChange(false);
-  act("tab", "overview");
+  act("tab", "memory");
 }
 
 async function confirm() {
@@ -88,20 +101,20 @@ async function confirm() {
           <ul>
             <li>{{ t("清空当前窗口的消息，开始新的 AI 会话。") }}</li>
             <li>{{ t("旧记录移入“房间 → 旧对话”，可以查阅或彻底删除。") }}</li>
-            <li>{{ t("保留窗口设置、目录和记忆文档（MEMORY.md）。") }}</li>
+            <li>{{ t("保留窗口设置、目录和本窗口记忆。") }}</li>
           </ul>
           <div class="memory-note">
             <div class="memory-note-top">
-              <strong>{{ t("先核对本窗口记忆（MEMORY.md）") }}</strong>
+              <strong>{{ t("先核对本窗口记忆") }}</strong>
               <span v-if="memory && !memory.error" class="memory-note-size" :class="`is-${memory_tone}`">{{ memory_size_label }}</span>
             </div>
-            <p class="memory-note-preview" :class="{ 'is-empty': memory && !memory.error && !memory_has_text, 'is-error': Boolean(memory?.error) }">{{ memory_preview }}</p>
-            <UButton :label="memory && !memory.error && !memory_has_text ? t('编写记忆') : t('查看或补充记忆')" icon="i-lucide-notebook-pen" size="sm" color="neutral" variant="outline" @click="edit_memory" />
+            <p class="memory-note-preview" :class="{ 'is-empty': memory && !memory.error && !memory_has_items, 'is-error': Boolean(memory?.error) }">{{ memory_preview }}</p>
+            <UButton :label="memory && !memory.error && !memory_has_items ? t('新增记忆') : t('查看或补充记忆')" icon="i-lucide-notebook-pen" size="sm" color="neutral" variant="outline" @click="edit_memory" />
           </div>
         </template>
         <p v-else class="clear-confirm-text">{{ windowTitle
-          ? t("已确认 {name} 的记忆文档无需再补。清空后，当前窗口消息将移入“旧对话”，MOSS 开启全新会话。", { name: windowTitle })
-          : t("请确认记忆文档已更新。清空后，当前窗口的消息将移入旧对话，MOSS 会开始新会话。") }}</p>
+          ? t("已确认 {name} 的记忆无需再补。清空后，当前窗口消息将移入“旧对话”，MOSS 开启全新会话。", { name: windowTitle })
+          : t("请确认记忆已更新。清空后，当前窗口的消息将移入旧对话，MOSS 会开始新会话。") }}</p>
         <div class="clear-buttons">
           <UButton color="neutral" variant="ghost" :disabled="sending" :label="final_step ? t('返回') : t('取消')" @click="final_step ? final_step = false : open = false" />
           <UButton v-if="final_step" color="error" :loading="sending" :disabled="!can_clear_window(view) || sending" :label="t('确认清空')" @click="confirm" />

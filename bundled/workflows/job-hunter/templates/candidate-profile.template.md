@@ -1,7 +1,7 @@
 # 招聘个人画像与求职档案
 
 > 本文件放在**项目目录**中维护，不放入工作流目录。任何专家在起草简历、打招呼首句或回复 HR 前必须先读本文件。
-> **自学习更新纪律**：严禁专家静默篡改本文件！所有策略/观察/红线变更必须通过 `tools/profile_evolve.mjs` 先 `read` 拿 `revision` → 再 `propose` 生成待确认提议单（统一存放在 `~/.codiscuss/job-hunter/profile-evolve/`，不污染 HOME 根目录与项目 Git 仓库）→ 由主持人呈现给用户点头确认后统一 `apply` 备份并原子落盘。
+> **自学习更新纪律**：严禁绕过脚本直接手改本文件！所有变更统一通过 `tools/profile_evolve.mjs` 先 `read` 拿 `revision` → 再 `propose`（存放在 `~/.codiscuss/job-hunter/profile-evolve/`，不污染 HOME 根目录与项目 Git 仓库）并自动备份原子 `apply`：其中客观记账（`funnel` 转化漏斗、`memory` 14 天行情观察）由主持人直接 `apply` 落盘并知会，不弹卡打扰；长期应聘战术（`strategy`）与必写限定词（`constraint`）须弹确认卡经用户拍板后 `apply`。
 
 ## 1. 求职定位与硬底牌
 

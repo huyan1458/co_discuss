@@ -24,6 +24,17 @@ from backend.server import DiscussionServer, archive_expired_rooms, init_databas
 # shutdown() waits for the server loop to notice; the default 0.5 s poll made every test end half a second late.
 SERVER_POLL_SECONDS = 0.02
 
+class MemoryReferenceTests(unittest.TestCase):
+    def test_memory_reference(self):
+        from backend.server import document_excerpt
+        scope = dict(execution_id=7, version=1, lines={'memory:m1': 'A', 'v1:memory:1': 'B'})
+        self.assertEqual(document_excerpt(scope, 'memory:m1', 7), 'A')
+        self.assertEqual(document_excerpt(scope, 'v1:memory:1', 7), 'B')
+        for key, execution in [('memory:m1', 8), ('memory:m2', 7), ('v2:memory:1', 7)]:
+            with self.assertRaises(ValueError):
+                document_excerpt(scope, key, execution)
+
+
 class FreeRoomTests(unittest.TestCase):
     """Exercise the Python backend only; the Worker rejects free rooms in P1."""
 

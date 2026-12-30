@@ -5766,7 +5766,7 @@ def save_host_experience(connection, room_id, token, payload):
     if "version" in payload:
         execution = payload.get("execution_id")
         version = payload["version"]
-        if (type(version) is not int or version < 1 or type(execution) is not int or not connection.execute(
+        if (type(version) is not int or version < 0 or type(execution) is not int or not connection.execute(
                 "SELECT 1 FROM member_executions e JOIN room_members m ON m.id=e.member_id "
                 "WHERE e.room_id=? AND e.id=? AND m.role='host' AND e.status IN ('dispatched','started')",
                 (room_id, execution)).fetchone()):
@@ -5785,6 +5785,10 @@ def account_experience_entries(connection, room_id):
 
 def document_excerpt(sent, identifier, execution_id):
     """Resolve only consecutive, actually delivered lines from the specified host dispatch."""
+    if re.fullmatch(r"memory:m[a-z0-9]+", identifier) and sent["execution_id"] == execution_id:
+        text = sent["lines"].get(identifier)
+        if text and text.strip():
+            return text
     match = re.fullmatch(r"v([1-9][0-9]{0,15}):(strategy|memory):([1-9][0-9]{0,5})(?:-([1-9][0-9]{0,5}))?", identifier)
     if match and sent["execution_id"] == execution_id and sent["version"] == int(match[1]):
         first, last = int(match[3]), int(match[4] or match[3])

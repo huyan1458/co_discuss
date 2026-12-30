@@ -44,7 +44,6 @@ import RoomTemplateDialog from "./RoomTemplateDialog.vue";
 import MossSoftwareDialog from "./MossSoftwareDialog.vue";
 import MossAddBotDialog from "./MossAddBotDialog.vue";
 import MossTextDialog from "./MossTextDialog.vue";
-import MossMemoryDialog from "./MossMemoryDialog.vue";
 import RosterAdd from "./RosterAdd.vue";
 import SettingChecklistRow from "./SettingChecklistRow.vue";
 import SettingSummaryRow from "./SettingSummaryRow.vue";
@@ -53,7 +52,7 @@ import { GROUP_ALIAS_LIMIT, GROUP_NOTE_LIMIT, MOSS_LOCAL_KINDS, bot_config_state
 import MossClearDialog from "./MossClearDialog.vue";
 import HandoverDialog from "./HandoverDialog.vue";
 import { handover_blocked, handover_offered } from "./handover.js";
-import { can_clear_window, clear_resume_room, clear_resume_step, memory_clear_flow_room, memory_editor_room, use_moss_room_settings } from "./moss-room-settings.js";
+import { can_clear_window, clear_resume_room, clear_resume_step, use_moss_room_settings } from "./moss-room-settings.js";
 import { is_main_only_skill, is_platform_skill, skill_label } from "./moss-skills.js";
 import { t } from "./i18n.js";
 import { member_protection, use_guest_state } from "./external-guests.js";
@@ -226,25 +225,13 @@ const platform_format_preview = computed(() => {
 const clear_confirm = ref(false);
 const moss_editor_key = ref("group_rules");
 const moss_editor_open = ref(false);
-const moss_memory_open = ref(false);
-const moss_memory_clear_flow = ref(false);
 watch(() => room.value.id, () => {
   moss_editor_open.value = false;
-  moss_memory_open.value = false;
-  moss_memory_clear_flow.value = false;
   alias_editing.value = false;
   alias_draft.value = "";
   group_members_open.value = false;
   group_member_query.value = "";
 });
-watch(() => [memory_editor_room.value, room.value.id, moss_editable.value, moss_state.memory], () => {
-  if (memory_editor_room.value !== room.value.id || !moss_editable.value || !moss_state.memory) return;
-  const from_clear = memory_clear_flow_room.value === room.value.id;
-  memory_editor_room.value = "";
-  memory_clear_flow_room.value = "";
-  moss_memory_clear_flow.value = from_clear;
-  moss_memory_open.value = true;
-}, { flush: "post", immediate: true });
 const history_target = ref(null);
 const first_sentence = (text) => String(text || "").trim().split(/\r?\n|(?<=[。！？])|(?<=[.!?])\s/)[0];
 const moss_window_title = computed(() => {
@@ -255,13 +242,10 @@ const moss_window_title = computed(() => {
 watch(clear_confirm, (shown) => {
   if (shown && moss.value) void moss_rows.reload_memory();
 });
-function handle_return_clear(payload) {
-  const step = payload?.step === 2 ? 2 : 1;
-  moss_memory_clear_flow.value = false;
-  clear_resume_step.value = step;
-  clear_resume_room.value = room.value.id;
+watch(() => [clear_resume_room.value, room.value.id, moss.value], ([target, id, is_moss]) => {
+  if (!is_moss || !target || target !== id) return;
   clear_confirm.value = true;
-}
+}, { immediate: true, flush: "post" });
 
 const moss_editors = computed(() => ({
   group_rules: {
@@ -1477,12 +1461,6 @@ watch(() => [room.value.id, is_bot_window.value], () => {
       @update:open="!$event && (history_target = null)" @confirm="moss_rows.delete_history(history_target.room_id); history_target = null" />
     <MossSoftwareDialog v-if="moss" v-model:open="software_dialog" />
     <MossTextDialog v-if="moss" :key="room.id" v-model:open="moss_editor_open" v-bind="moss_editor" />
-    <MossMemoryDialog v-if="moss" :key="`mem-${room.id}`" v-model:open="moss_memory_open"
-      :window-kind="room.system_kind" :window-title="moss_window_title"
-      :memory="moss_state.memory" :loading="moss_state.memory_loading"
-      :editable="moss_editable" :clear-flow="moss_memory_clear_flow"
-      :save="moss_rows.save_memory" :reload="moss_rows.reload_memory"
-      @return-clear="handle_return_clear" />
     <RoomTemplateDialog v-if="can_save_template" v-model:open="template_saving" source="room" :directory="saved?.project_directory || ''" />
     <ExternalMemberDialog v-model:open="external_open" :member="external_member" :reinvite="external_reinvite" />
 

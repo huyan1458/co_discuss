@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { constants, copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -10,7 +10,7 @@ import { adapter_profile, launch_policy, resolve_launch } from './adapters/profi
 import { BUNDLED_CATALOG, BUNDLED_SKILLS_DIR } from './bundled_catalog.mjs';
 import { CHANNELS, default_group_rules, group_rules, moss_queue_receipts, platform_format_items } from './channels.mjs';
 import { legacy_group_note, moss_habits_patch, moss_window_key, moss_windows_patch, RETIRED_STEWARD_SKILL } from './moss_windows.mjs';
-import { acquire_lock, api, check_extra_directories } from './discussion_runner.mjs';
+import { api, check_extra_directories } from './discussion_runner.mjs';
 import { local_settings } from './discussion_setup.mjs';
 import { access_levels, PROJECT_ACCESS } from './expert_prompts.mjs';
 import { proactive_patch, proactive_settings, scheduled_duties } from './steward_proactive.mjs';
@@ -20,9 +20,6 @@ import { parse_markdown } from './workflows.mjs';
 
 const PROJECT = dirname(dirname(fileURLToPath(import.meta.url)));
 const PARTICIPANT_SKILL = 'discuss-participant';
-const MEMORY_MAX_BYTES = 20 * 1024;
-const MEMORY_READ_MAX_BYTES = 1024 * 1024;
-const MEMORY_NAME = 'MEMORY.md';
 const CONFIRMATION_SKILLS = BUNDLED_CATALOG.steward_skills.filter(skill => skill.requires_confirmation).map(skill => skill.id);
 const MAIN_ONLY_SKILLS = BUNDLED_CATALOG.steward_skills.filter(skill => skill.main_only).map(skill => skill.id);
 const MAIN_ONLY_SKILL_SET = new Set(MAIN_ONLY_SKILLS.map(id => id.toLowerCase()));
@@ -246,76 +243,6 @@ export function steward_private_defaults(home, settings) {
   return { adapter: view.adapter, preset: view.preset, model: view.model, effort: view.effort, service_tier: view.service_tier, project_access: saved.project_access || 'read',
     cwd: join(account_space(home).workspace, 'steward-private'), extra_directories: view.extra_directories,
     skills: view.skills.filter(id => !private_excluded_skill(id)) };
-}
-
-/** Return the single memory file in this registered window's workspace. */
-export function steward_memory_path(cwd) {
-  return join(cwd, MEMORY_NAME);
-}
-
-function read_steward_memory(path, { allow_oversized = false } = {}) {
-  const stat = lstatSync(path, { throwIfNoEntry: false });
-  if (!stat) return '';
-  if (!stat.isFile() || stat.nlink !== 1) throw new Error(t('MOSS 记忆必须是窗口目录内的普通文件。'));
-  if (!allow_oversized && stat.size > MEMORY_MAX_BYTES) throw new Error(t('MOSS 记忆最多 20 KiB。'));
-  if (allow_oversized && stat.size > MEMORY_READ_MAX_BYTES) throw new Error(t('MOSS 记忆文件超过 1 MiB 只读上限，请在本机手动缩减。'));
-  return readFileSync(path, 'utf8');
-}
-
-/** The caller has already resolved and authenticated the window, never from a supplied file path. */
-export function edit_steward_memory(cwd, action = 'view', text, { expected_text } = {}) {
-  const path = steward_memory_path(cwd);
-  const result = body => {
-    const bytes = Buffer.byteLength(body);
-    return { path, text: body, bytes, limit: MEMORY_MAX_BYTES, ...(bytes > MEMORY_MAX_BYTES ? { oversized: true } : {}) };
-  };
-  if (action === 'view') return result(read_steward_memory(path, { allow_oversized: true }));
-  if (!['append', 'replace'].includes(action) || typeof text !== 'string') throw new Error(t('MOSS 记忆操作无效。'));
-  if (action === 'replace' && expected_text !== undefined && typeof expected_text !== 'string') throw new Error(t('MOSS 记忆操作无效。'));
-  mkdirSync(cwd, { recursive: true, mode: 0o700 });
-  const release = acquire_lock(join(cwd, '.memory-write'));
-  try {
-    const current = read_steward_memory(path, { allow_oversized: action === 'replace' });
-    if (action === 'replace' && expected_text !== undefined && current !== expected_text) {
-      throw new Error(t('MOSS 记忆已被外部更新，请先载入新版后再保存。'));
-    }
-    const body = action === 'append' && current && text ? `${current}${current.endsWith('\n') ? '' : '\n'}${text}`
-      : action === 'append' && !text ? current : text;
-    if (Buffer.byteLength(body) > MEMORY_MAX_BYTES) throw new Error(t('MOSS 记忆最多 20 KiB。'));
-    const temporary = `${path}.${randomUUID()}.tmp`;
-    try {
-      writeFileSync(temporary, body, { flag: 'wx', mode: 0o600 });
-      renameSync(temporary, path);
-    } finally { rmSync(temporary, { force: true }); }
-    return result(body);
-  } finally { release(); }
-}
-
-/** Save the new window settings with a no-overwrite move, keeping the old file if saving fails. */
-export function move_steward_memory(from, to, save) {
-  const source = steward_memory_path(from), target = steward_memory_path(to);
-  if (relative(from, to) === '' || !lstatSync(source, { throwIfNoEntry: false })) return { settings: save() };
-  const release_source = acquire_lock(join(from, '.memory-write'));
-  try {
-    if (!lstatSync(source, { throwIfNoEntry: false })) return { settings: save() };
-    if (lstatSync(target, { throwIfNoEntry: false })) return { settings: save(), memory_move: 'target_exists' };
-    read_steward_memory(source);
-    mkdirSync(to, { recursive: true, mode: 0o700 });
-    const release_target = acquire_lock(join(to, '.memory-write'));
-    try {
-      try { copyFileSync(source, target, constants.COPYFILE_EXCL); }
-      catch (error) {
-        if (error.code === 'EEXIST') return { settings: save(), memory_move: 'target_exists' };
-        throw error;
-      }
-      let settings;
-      try { settings = save(); }
-      catch (error) { unlinkSync(target); throw error; }
-      try { unlinkSync(source); }
-      catch { return { settings, memory_move: 'source_retained' }; }
-      return { settings, memory_move: 'moved' };
-    } finally { release_target(); }
-  } finally { release_source(); }
 }
 
 /** Refresh only package-owned folders in the main workspace. */

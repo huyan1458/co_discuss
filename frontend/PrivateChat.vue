@@ -24,6 +24,7 @@ import AccountQuotas from "./AccountQuotas.vue";
 import WakeupText from "./WakeupText.vue";
 import { background_events } from "./background-tasks.js";
 
+const props = defineProps({ active: { type: Boolean, default: true } });
 const { view, bridge, act } = inject("discussion");
 const can_read_wakeup_text = computed(() => Boolean(view.value.access?.can_manage && !view.value.guest && !view.value.share));
 const LIVE_RECONNECT_MS = 1000;
@@ -31,6 +32,7 @@ const LIVE_RECONNECT_MS = 1000;
 const READ_CONCURRENCY = 4;
 const ERROR_RETRY_S = 30;
 const SHOWN_EXECUTIONS = 30;
+const OPEN_TURN_BATCH = 6;
 // Output lines a step shows before folding to `… +N 行`, as the CLIs do.
 const OUTPUT_LINES = 3;
 const PROMPT_LINES = 6;
@@ -184,14 +186,40 @@ const items = computed(() => {
 // when_still), so a turn added or dropped, or a room message leaving the page's window, does not move the screen
 // mid-swipe. Polls and the status line use items itself.
 const shown_items = ref([]);
-const snapshot = () => items.value.map((item) => {
-  const reply = reply_of(item);
-  return { ...item, prompt: prompt_of(item), reply, tail: tail_of(item, reply) };
-});
-watch(() => [items.value, view.value.messages], () => when_still(() => { shown_items.value = snapshot(); }), { immediate: true });
+const open_turn_limit = ref(OPEN_TURN_BATCH);
+let grow_turn_frame = 0;
+function stop_grow_turns() {
+  if (grow_turn_frame) { cancelAnimationFrame(grow_turn_frame); grow_turn_frame = 0; }
+}
+function schedule_grow_turns() {
+  if (grow_turn_frame || !props.active) return;
+  if (open_turn_limit.value >= items.value.length) return;
+  grow_turn_frame = requestAnimationFrame(() => {
+    grow_turn_frame = 0;
+    if (!props.active) return;
+    open_turn_limit.value += OPEN_TURN_BATCH;
+    shown_items.value = snapshot();
+    if (open_turn_limit.value < items.value.length) schedule_grow_turns();
+  });
+}
+const snapshot = () => {
+  const all = items.value;
+  const visible = jump_id.value || open_turn_limit.value >= all.length
+    ? all
+    : all.slice(all.length - open_turn_limit.value);
+  return visible.map((item) => {
+    const reply = reply_of(item);
+    return { ...item, prompt: prompt_of(item), reply, tail: tail_of(item, reply) };
+  });
+};
+watch(() => [items.value, view.value.messages], () => {
+  if (!props.active) return;
+  when_still(() => { if (props.active) shown_items.value = snapshot(); });
+}, { immediate: true });
 // Cold opens receive the history and its steps after the initial position has been set.
 // Place each rendered batch before paint while the reader is still following it.
 watch([shown_items, details], () => {
+  if (!props.active) return;
   const element = screen.value;
   if (element && stick && !jump_id.value && scroll_idle_remaining() <= 0 && distance_to_bottom(element) > BOTTOM_ROUNDING_PX) follow_bottom(element);
 }, { flush: "post" });
@@ -232,7 +260,7 @@ async function refresh() {
   clearTimeout(timer);
   live_read?.abort();
   const target = member.value, room_id = room.value?.id, current = ++serial;
-  if (!target || !room_id || document.hidden) return;
+  if (!props.active || !target || !room_id || document.hidden) return;
   const previous = live_key;
   live_key = "";
   const read = new Set();
@@ -344,7 +372,7 @@ function scroll_idle_remaining() {
   return touching ? SCROLL_IDLE_MS : scrolled_at + SCROLL_IDLE_MS - performance.now();
 }
 function on_visibility() {
-  if (document.hidden) live_read?.abort();
+  if (document.hidden || !props.active) live_read?.abort();
   else refresh();
 }
 document.addEventListener("visibilitychange", on_visibility);
@@ -357,7 +385,10 @@ watch(member_key, (key) => {
   chats.value = saved.chats; approvals.value = saved.approvals; details.value = saved.details; errors.value = new Map();
   error.value = ""; deferred = []; history_index = -1;
   kept_execution.value = jump_id.value;
+  open_turn_limit.value = jump_id.value || scroll_positions.get(key)?.stick === false ? SHOWN_EXECUTIONS + 100 : OPEN_TURN_BATCH;
+  stop_grow_turns();
   open_output.value = saved.open_output; anchor = null; anchor_lines = null; unread.value = false; settled = saved.read; waiting.clear(); shown_items.value = snapshot();
+  if (props.active && open_turn_limit.value < items.value.length) schedule_grow_turns();
   const position = scroll_positions.get(key);
   last_height = last_top = 0;
   last_layout = "";
@@ -371,13 +402,42 @@ watch(member_key, (key) => {
   refresh();
 }, { immediate: true });
 watch(room, (next, previous) => {
-  if (next?.id === previous?.id && member_key.value === session_key) refresh();
+  if (props.active && next?.id === previous?.id && member_key.value === session_key) refresh();
 });
-const clock = setInterval(() => { now.value = Date.now() / 1000; }, 1000);
+let clock = 0;
+let spinner = 0;
 const frame = ref(0);
-const spinner = setInterval(() => { if (running_item.value) frame.value = (frame.value + 1) % SPINNER.length; }, SPIN_MS);
+function start_timers() {
+  if (!clock) clock = setInterval(() => { now.value = Date.now() / 1000; }, 1000);
+  if (!spinner) spinner = setInterval(() => { if (running_item.value) frame.value = (frame.value + 1) % SPINNER.length; }, SPIN_MS);
+}
+function stop_timers() {
+  if (clock) { clearInterval(clock); clock = 0; }
+  if (spinner) { clearInterval(spinner); spinner = 0; }
+}
+watch(() => props.active, (active) => {
+  if (active) {
+    now.value = Date.now() / 1000;
+    cached_aside_width = -1;
+    shown_items.value = snapshot();
+    start_timers();
+    if (open_turn_limit.value < items.value.length) schedule_grow_turns();
+    nextTick(() => {
+      if (props.active && screen.value && session_key) restore_position(scroll_positions.get(session_key));
+    });
+    refresh();
+  } else {
+    stop_grow_turns();
+    if (session_key && screen.value) scroll_positions.set(session_key, remember_position());
+    save_session();
+    serial++;
+    live_read?.abort();
+    clearTimeout(timer);
+    stop_timers();
+  }
+}, { immediate: true });
 // Leaving the page keeps what it showed, so coming back starts from there instead of empty while the reads catch up.
-onBeforeUnmount(() => { save_session(); session_key = ""; serial++; live_read?.abort(); clearTimeout(timer); clearInterval(clock); clearInterval(spinner); document.removeEventListener("visibilitychange", on_visibility); });
+onBeforeUnmount(() => { stop_grow_turns(); save_session(); session_key = ""; serial++; live_read?.abort(); clearTimeout(timer); stop_timers(); document.removeEventListener("visibilitychange", on_visibility); });
 
 /** A room message's text as the page already holds it (the message stream keeps the room's recent messages). */
 function room_text(id) {
@@ -530,6 +590,7 @@ function screen_layout(element) {
  */
 function remember_anchor(remainder = 0) {
   anchor_pending = false;
+  if (stick || !props.active) return;
   const element = screen.value;
   if (!element || !content.value || element.scrollHeight !== last_height || screen_layout(element) !== last_layout) return;
   const top = element.getBoundingClientRect().top;
@@ -555,6 +616,7 @@ function on_scroll() {
 /** Read the scroll geometry once per frame, outside the native scroll event. */
 function update_scroll_position() {
   anchor_frame = 0;
+  if (!props.active) return;
   const element = screen.value;
   if (!element) return;
   const top = element.scrollTop, height = element.clientHeight;
@@ -643,32 +705,48 @@ function anchor_shift(element, max_top) {
   return turn ? turn.getBoundingClientRect().top - viewport_top - anchor.turn.top + scrolled : 0;
 }
 /** The rendered height changed: follow to the bottom, or keep the reader's line in place. */
+let cached_aside_width = -1;
+let cached_aside_pad = 0;
 function on_resize() {
   const element = screen.value;
-  if (!element || !content.value || !element.clientHeight) return;
-  screen_width.value = element.clientWidth;
-  const pad = parseFloat(getComputedStyle(content.value).paddingRight) || 0;
-  const free = element.getBoundingClientRect().left + element.clientWidth - content.value.getBoundingClientRect().right + pad;
-  aside.value = free >= ASIDE_PX;
+  if (!props.active || !element || !content.value) return;
+  const ch = element.clientHeight;
+  if (!ch) return;
+  const cw = element.clientWidth;
+  if (cw !== cached_aside_width) {
+    cached_aside_width = cw;
+    cached_aside_pad = parseFloat(getComputedStyle(content.value).paddingRight) || 0;
+    screen_width.value = cw;
+    const screen_rect = element.getBoundingClientRect();
+    const content_rect = content.value.getBoundingClientRect();
+    const free = screen_rect.left + cw - content_rect.right + cached_aside_pad;
+    aside.value = free >= ASIDE_PX;
+  }
   anchor_lines = null;
-  const grew = element.scrollHeight > last_height;
-  last_height = element.scrollHeight;
-  last_layout = screen_layout(element);
+  const sh = element.scrollHeight;
+  const grew = sh > last_height;
+  last_height = sh;
   let remainder = 0;
   if (scroll_idle_remaining() > 0) {
     // Intrinsic sizes can change during a gesture even with Vue updates deferred.
     // Let the scheduled frame read the position and refresh the anchor only once idle.
-    anchor_pending = true;
+    anchor_pending = !stick;
     anchor_frame ||= requestAnimationFrame(update_scroll_position);
-    if (stick && distance_to_bottom(element) > 0) when_still(() => {
-      if (stick && distance_to_bottom(element) > 0) follow_bottom(element);
+    if (stick && sh - element.scrollTop - ch > 0) when_still(() => {
+      if (props.active && stick && distance_to_bottom(element) > 0) follow_bottom(element);
     });
     else if (!still_timer) apply_when_still();
     return;
   } else if (stick) {
-    if (distance_to_bottom(element) > 0) follow_bottom(element);
+    if (sh - element.scrollTop - ch > 0) place_scroll(element, sh);
+    away.value = false;
+    cancelAnimationFrame(anchor_frame);
+    anchor_frame = 0;
+    anchor = null;
+    return;
   } else {
-    const max_top = Math.max(0, element.scrollHeight - element.clientHeight);
+    last_layout = screen_layout(element);
+    const max_top = Math.max(0, sh - ch);
     const shift = anchor_shift(element, max_top);
     if (shift) {
       const target = element.scrollTop + shift;
@@ -679,7 +757,7 @@ function on_resize() {
     // Steps still arriving for the turns already there are not new output.
     if (grew && settled) unread.value = true;
   }
-  update_away();
+  away.value = element.scrollHeight - element.scrollTop - ch > ch;
   cancelAnimationFrame(anchor_frame);
   anchor_frame = 0;
   remember_anchor(remainder);
@@ -697,8 +775,10 @@ function follow_bottom(element) {
 }
 /** Keep a line reference across members, even if unmeasured turns before it change the scroll range. */
 function remember_position() {
+  if (stick) return { top: 0, stick: true, unread: false, line: null };
   const element = screen.value;
-  if (!stick && anchor?.scroll_top !== element.scrollTop) remember_anchor();
+  if (!element || !element.clientHeight) return scroll_positions.get(session_key) || { top: last_top, stick: false, unread: unread.value, line: null };
+  if (anchor?.scroll_top !== element.scrollTop) remember_anchor();
   const turn = anchor?.line.closest(".term-turn");
   return {
     top: element.scrollTop, stick, unread: unread.value,
@@ -1125,8 +1205,9 @@ function recall(event, step) {
    -apple-system-body matches only it), as on the message page: a turn that turns real above the screen while the
    reader swipes up makes on_resize write scrollTop, and iOS Safari then drops the swipe and its momentum. */
 @supports not (font: -apple-system-body) {
-  /* An unmeasured turn must not shrink the scroll range when scrolling brings it into layout. */
-  .term-turn { content-visibility: auto; contain-intrinsic-block-size: auto 0px; }
+  /* Keep unmeasured turns offscreen at a realistic intrinsic height; only keep the final 2 turns eager so async
+     detail injection above the bottom edge does not trigger large CLS shifts on cold open. */
+  .term-turn { content-visibility: auto; contain-intrinsic-block-size: auto 180px; }
   .term-turn:nth-last-child(-n+2), .is-restoring .term-turn { content-visibility: visible; }
 }
 .term-prompt { display: grid; grid-template-columns: 1ch minmax(0, 1fr); column-gap: 1ch; padding: 3px 10px; border-radius: 4px;

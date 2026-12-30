@@ -9,7 +9,7 @@ const APPENDIX = '附录：模型顺位';
 const HEADINGS = [COMMON, ...BUILTIN_HOST_STRATEGIES.map(item => item.label), APPENDIX];
 const EN_HEADINGS = ['General', 'Balanced', 'Fast', 'Thorough', 'Save tokens', 'Appendix — Model preferences'];
 const EXPIRY = /〔至 (\d{4}-\d{2}-\d{2})〕$/u;
-const DEFAULT_DAYS = 14;
+const DEFAULT_DAYS = 30;
 const SUMMARY_LIMIT = 160;
 const MAX_DOCUMENT = 64000;
 const official_text = path => readFileSync(new URL(path, import.meta.url), 'utf8').replace(/\r\n?/g, '\n').trimEnd();
@@ -37,7 +37,8 @@ function expiry(line) { return line.trimEnd().match(EXPIRY)?.[1]; }
 function valid_memory(line) {
   if (!line.trim()) return true;
   const day = expiry(line);
-  return day && line.trim().replace(EXPIRY, '').trim() && Number.isFinite(Date.parse(day)) &&
+  if (!day) return !/〔至 [^〕]*〕\s*$/.test(line);
+  return line.trim().replace(EXPIRY, '').trim() && Number.isFinite(Date.parse(day)) &&
     new Date(day).toISOString().slice(0, 10) === day;
 }
 
@@ -79,7 +80,7 @@ export function read_documents(state) {
   // An unmodified owner document follows the bundled official text, so a package update needs no merge.
   const follows_official = version > 0 && (stored.follows_official ?? saved === official_for(saved));
   const strategy = follows_official ? official_for(saved) : saved;
-  return { active: version > 0, version, strategy, memory, revision: hash([version, strategy, memory]),
+  return { active: version > 0, version, strategy, memory, memory_revision: stored.memory_revision, revision: hash([version, strategy, memory]),
     follows_official, official_base: follows_official ? official_id(strategy) : stored.official_base ?? official_id(strategy),
     official_base_text: follows_official ? undefined : stored.official_base_text };
 }
@@ -143,7 +144,7 @@ export function card(row, docs) {
   const end = start + (row.end - row.start);
   const current = conflict ? range_at(body, row).current : row.before;
   // A move alone leaves an already displayed card valid. A conflict never authorizes a positional write.
-  return { ...public_row, start, end, current, conflict, revision: hash([row, conflict, current]) };
+  return { ...public_row, start, end, current, conflict, revision: hash([row, conflict, current, row.document === 'memory' ? docs.memory_revision : null]) };
 }
 
 export function require_active(docs) {
@@ -193,15 +194,20 @@ export function revised_text(body, row, after) {
   return validate(row.document, clean(all.join('\n')));
 }
 
-function memory_deadline(text) {
-  return lines(text).map(line => !line.trim() || expiry(line) ? line :
-    line.trimEnd() + '〔至 ' + local_day(DEFAULT_DAYS) + '〕').join('\n');
+function memory_deadline(text, before) {
+  const previous = lines(before);
+  return lines(text).map((line, index) => {
+    if (!line.trim() || expiry(line) || /〔至 [^〕]*〕\s*$/.test(line)) return line;
+    // Only new entries default to 30 days. Editing an existing entry preserves its term.
+    const day = index < previous.length ? expiry(previous[index]) : local_day(DEFAULT_DAYS);
+    return day ? line.trimEnd() + '〔至 ' + day + '〕' : line;
+  }).join('\n');
 }
 
 /** Create a source-bound proposal while holding the settings lock. Never activate it here. */
 export function propose_document(state, input, source) {
   const docs = read_documents(state);
-  require_active(docs);
+  if (input.document !== 'memory') require_active(docs);
   check_revision(input.revision, docs.revision);
   const { document, start, end } = input;
   if (!['strategy', 'memory'].includes(document) || !Number.isSafeInteger(start) || start < 1 ||
@@ -211,7 +217,7 @@ export function propose_document(state, input, source) {
   const { current, anchor, valid } = range_at(body, input);
   if (!valid || current !== clean(input.before)) reject('stale_document', t('文档已变更，请核对差异后再确认。'), 409, { current });
   const text = clean(input.after);
-  const after = document === 'memory' ? memory_deadline(text) : text;
+  const after = document === 'memory' ? memory_deadline(text, current) : text;
   if (body === revised_text(body, input, after)) reject('unchanged_document', t('未提供文档改动。'));
   const row = { id: randomUUID(), room_id: source.room_id, message_id: source.message_id,
     execution_id: source.execution_id, source, document, base_version: docs.version, start, end, anchor,

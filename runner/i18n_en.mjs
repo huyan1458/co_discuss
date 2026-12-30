@@ -1,5 +1,14 @@
 /** English CLI strings. */
 export default {
+  '记忆已变化，请重新读取。': 'Memory changed. Read it again.',
+  '请先读取记忆，再带有效版本和参数提交。': 'Read memory first, then submit a valid revision and parameters.',
+  '另有按需记忆，用 codiscuss memory view 读取。': 'Read additional memories with codiscuss memory view.',
+  '用 codiscuss memory view 读取本窗口全部记忆，再用 append 或 replace 带 --revision 提交。replace 须带 --id。': 'Read this window with codiscuss memory view before append or replace with --revision. Pass --id for replace.',
+  '先用 codiscuss memory view [--query TEXT]，再用 append | replace | delete | renew --revision HASH [--id ID] [--text TEXT | --body-file FILE] [--expires-at YYYY-MM-DD]': 'Run codiscuss memory view [--query TEXT] first, then append | replace | delete | renew --revision HASH [--id ID] [--text TEXT | --body-file FILE] [--expires-at YYYY-MM-DD]',
+  '读取本窗口全部记忆与 revision。': 'Read all memories and revision for this window.',
+  '先读取 revision，再追加房主要求的记忆。': 'Read revision before appending the memory requested by the owner.',
+  '先读取 revision 和 id，再替换房主指定的记忆。': 'Read revision and id before replacing the memory specified by the owner.',
+  '派活依据的版本和行号或经验编号，如 v1:strategy:6-7、memory:m1。': 'Cite a strategy or memory, e.g. v1:strategy:6-7 or memory:m1.',
   "以下卡片保留了库内的 skills/，副本中的技能改动未写入：{cards}。请让对应成员维护，或在“专家配置 → 技能”中修改。": "These cards kept their library skills/ files, so changes to skills in the copy were not saved: {cards}. Ask the relevant members to edit them or use “Experts → Skills”.",
   "全局工作流不能指定项目": "A global workflow cannot specify a project.",
   "主持人只能更新本房间绑定的工作流，库中已有「{id}」": "The host can only update the workflow bound to this room. The library already contains “{id}”.",
@@ -31,7 +40,7 @@ export default {
   "当前入口未为这台电脑提供托管登录地址。请使用自建托管入口或 Cloudflare 隧道。": "This entry does not provide a hosted sign-in URL for this computer. Use a self-hosted sign-in entry or Cloudflare Tunnel.",
   "登录入口连不上，请检查入口地址、网络与代理设置。": "Cannot reach the sign-in entry. Check its address, network and proxy settings.",
   "电脑尚未连接中转，请稍等几秒。若仍未连接，请检查当前入口与登录地址是否匹配。": "The computer is not connected to the relay yet. Wait a few seconds, then check that the current entry and sign-in address match.",
-  '  experience document_read|document_save|document_commit|document_discard|document_history|document_diff|document_restore|document_stable|document_confirm|document_dismiss|branch_create|branch_default|branch_delete|room_branch|branch_merge_read|branch_merge_apply|merge_request|merge_apply|merge_dismiss [--file JSON]  先读文档或确认卡，写入时带 revision\n': '  experience document_read|document_save|document_commit|document_discard|document_history|document_diff|document_restore|document_stable|document_confirm|document_dismiss|branch_create|branch_default|branch_delete|room_branch|branch_merge_read|branch_merge_apply|merge_request|merge_apply|merge_dismiss [--file JSON]  Read the documents or proposal first and pass revision when writing\n',
+  '  experience memory|document_read|document_save|document_commit|document_discard|document_history|document_diff|document_restore|document_stable|document_confirm|document_dismiss|branch_create|branch_default|branch_delete|room_branch|branch_merge_read|branch_merge_apply|merge_request|merge_apply|merge_dismiss [--file JSON]  先读文档或确认卡，写入时带 revision\n': '  experience memory|document_read|document_save|document_commit|document_discard|document_history|document_diff|document_restore|document_stable|document_confirm|document_dismiss|branch_create|branch_default|branch_delete|room_branch|branch_merge_read|branch_merge_apply|merge_request|merge_apply|merge_dismiss [--file JSON]  Read the documents or proposal first and pass revision when writing\n',
   '先用 document_read 读取版本。首次保存传 revision 和完整 strategy，启用后可单独保存 memory。历史操作用 document_history 中的 id，恢复和标稳定另带 revision，标稳定再传 stable。确认或忽略用卡片 id 和 revision。冲突时请重新提议。': 'Read document_read first. Send revision and the full strategy on first save. Memory can be saved separately after activation. Use an id from document_history for history actions, adding revision for restore or stable and stable for tagging. Confirm or dismiss with the proposal id and revision. Submit a new proposal on conflict.',
   '先用 action=document_read 读取文档，再用 document_propose 提交 message_id、document、revision、start、end、before、after 和 summary。新增用 start=end+1，删除用空 after。仅房主可确认。': 'Read with action=document_read first. Send message_id, document, revision, start, end, before, after and summary with document_propose. Use start=end+1 to insert or an empty after to delete. Only the owner may confirm.',
   '找不到该文档版本。': 'Document version not found.',

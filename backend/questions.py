@@ -26,7 +26,7 @@ from .texts import Text
 
 OPEN = ("waiting_user", "waiting_recommendation", "delegated")
 CONTRACTS = {"handoff": True, "supplement": False}
-ACTIONS = ("answer", "other", "recommend", "delegate", "skip")
+ACTIONS = ("answer", "other", "delegate", "skip")
 MAX_ITEMS = 5
 MAX_OPTIONS = 8
 MAX_PROMPT = 500
@@ -588,11 +588,11 @@ def answer_question(connection, room_id, question_id, token, payload):
         return {"question": public(connection, row), "message_id": row["answer_message_id"] or row["request_message_id"], "duplicate": True}
     action = payload.get("action", "answer")
     if action not in ACTIONS:
-        raise ValueError(Text("action 须为 answer、other、recommend、delegate 或 skip"))
+        raise ValueError(Text("action 须为 answer、other、delegate 或 skip"))
     checked_version(row, payload)
     if row["status"] not in OPEN:
         raise FileExistsError(Text("问题已回答、取消或过期"))
-    if action in ("recommend", "delegate", "skip") and row["status"] != "waiting_user":
+    if action in ("delegate", "skip") and row["status"] != "waiting_user":
         raise FileExistsError(Text("已在等主持人处理这个问题"))
     if row["expires_at"] and int(time.time()) >= row["expires_at"]:
         close(connection, row, "expired")
@@ -609,9 +609,8 @@ def answer_question(connection, room_id, question_id, token, payload):
     if action == "skip":
         cancel_and_stop_gate(connection, row)
         event(connection, row["id"], "skipped", record)
-    elif action in ("recommend", "delegate"):
-        status = "waiting_recommendation" if action == "recommend" else "delegated"
-        connection.execute("UPDATE room_questions SET status=?,pending=? WHERE id=?", (status, json.dumps(record, ensure_ascii=False), row["id"]))
+    elif action == "delegate":
+        connection.execute("UPDATE room_questions SET status='delegated',pending=? WHERE id=?", (json.dumps(record, ensure_ascii=False), row["id"]))
         event(connection, row["id"], action, record)
         to_host(connection, room_id, message_id)
     else:
@@ -716,7 +715,9 @@ def host_reply(connection, room, token, question_id, payload, append_answer, dec
     checked_version(row, payload)
     if decide and row["status"] != "delegated":
         raise FileExistsError(Text("用户没有把这个问题交给主持人决定"))
-    if not decide and row["status"] not in ("waiting_user", "waiting_recommendation"):
+    if not decide and row["status"] != "waiting_recommendation":
+        if row["status"] == "waiting_user":
+            raise FileExistsError(Text("已不再支持新发起推荐，请直接在房间回答或交给主持人决定"))
         raise FileExistsError(Text("问题已回答、取消或过期"))
     text = payload.get("text")
     if not isinstance(text, str) or not text.strip():

@@ -117,7 +117,7 @@ const preview_crumbs = computed(() => tab.value?.metadata?.stage_only ? [{ name:
   : tab.value?.archive ? active_path.value.split("/").map((name, index, parts) => ({ name, path: parts.slice(0, index + 1).join("/") }))
   // An attachment's local copy sits under an internal store folder: the crumbs name it by its own file name, and the
   // full path stays in the row's hover title (2026-12-13 user #31762).
-  : tab.value?.attachment ? [{ name: tab.value.attachment.kind === "cloud_file" ? t('云空间') : t('消息附件'), path: "" }, { name: active_path.value, path: active_path.value }]
+  : tab.value?.attachment ? [{ name: tab.value.attachment.draft ? t('待发送附件') : tab.value.attachment.kind === "cloud_file" ? t('云空间') : t('消息附件'), path: "" }, { name: active_path.value, path: active_path.value }]
   : crumbs_of(tab.value?.directory || "", active_path.value, local_open.value));
 const preview_name = computed(() => tab_name(tab.value));
 const preview_type = computed(() => tab_type(tab.value));
@@ -672,6 +672,15 @@ async function download_current_file() {
   try {
     if (!item.attachment) return await bridge.download_project_file(item.room_id, item.path, item.root ?? 0);
     const link = document.createElement("a");
+    if (item.attachment.local_file) {
+      const url = URL.createObjectURL(item.attachment.local_file);
+      link.href = url;
+      link.download = item.attachment.file_name;
+      link.rel = "noopener";
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      return;
+    }
     link.href = await bridge.attachment_preview_download_url(item.attachment, item.resolved_url || item.attachment.url);
     link.download = item.attachment.file_name;
     link.rel = "noopener";
@@ -698,6 +707,7 @@ const cloud_block = computed(() => {
   const item = tab.value;
   if (!view.value.object_storage || view.value.share || !item || item.visual || item.archive || item.diff) return null;
   if (item.attachment) {
+    if (item.attachment.draft) return t('发送后才能转存到云盘');
     cloud_tick.value;
     return bridge.attachment_cloud_block(item.attachment);
   }
@@ -849,7 +859,7 @@ function attachment_expired(file) {
 const local_block = computed(() => {
   const item = tab.value;
   if (item?.attachment?.expires_at) cloud_tick.value;
-  if (!item || item.visual || item.archive || item.attachment?.cloud_preview || item.attachment?.cleared_at || attachment_expired(item.attachment)) return t('只有本机文件可以在本地打开');
+  if (!item || item.visual || item.archive || item.attachment?.draft || item.attachment?.cloud_preview || item.attachment?.cleared_at || attachment_expired(item.attachment)) return t('只有本机文件可以在本地打开');
   if (item.local_open_pending) return t('正在打开…');
   return "";
 });
@@ -941,6 +951,16 @@ function check_speech() {
 async function load(item, { via_cloud = false } = {}) {
   stop_attachment_read(item);
   item.reload_cancelled_attachment = false;
+  if (item.attachment?.local_file) {
+    const file = item.attachment.local_file;
+    const truncated = file.size > ATTACHMENT_TEXT_LIMIT;
+    const buffer = await (truncated ? file.slice(0, ATTACHMENT_TEXT_LIMIT) : file).arrayBuffer();
+    item.data = { text: new TextDecoder("utf-8").decode(buffer), truncated, limit: ATTACHMENT_TEXT_LIMIT, size: file.size, encoding: "utf-8" };
+    item.loading = false;
+    item.loading_cloud = false;
+    item.error = "";
+    return;
+  }
   // A page or text file is read whole; opened through the cloud it is read here too, so closing the tab cancels it.
   const whole = !media_of(item.path) && !document_kind_of(item.path);
   const attachment_read = item.attachment && (!via_cloud || whole) ? new AbortController() : null;

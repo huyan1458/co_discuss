@@ -291,6 +291,15 @@ export function confirmAccountGuard(guardPath) {
   return { ok: true, confirmed: true, fingerprint: nextFp, masked_display: nextDisplay };
 }
 
+export function syncSessionMetaOnBrowserStart(sessionMetaPath, browserStatus, nowMs = Date.now()) {
+  if (!browserStatus || browserStatus.already_running !== false) {
+    return false;
+  }
+  ensureDir(path.dirname(sessionMetaPath));
+  fs.writeFileSync(sessionMetaPath, JSON.stringify({ started_at: nowMs }, null, 2) + "\n", "utf8");
+  return true;
+}
+
 function getSessionAgeMinutes(sessionMetaPath, startedFresh) {
   ensureDir(path.dirname(sessionMetaPath));
   const now = Date.now();
@@ -1243,7 +1252,8 @@ async function cmdSearch(args, paths) {
       return { ok: false, rate_limited: true, wait_seconds: rate.wait_seconds, message: rate.reason };
     }
 
-    await browserEnsure(paths.profileDir, args.port);
+    const searchBrowser = await browserEnsure(paths.profileDir, args.port);
+    syncSessionMetaOnBrowserStart(paths.sessionMetaPath, searchBrowser);
     const target = await getOrCreateZhipinTarget(args.port);
 
     // 联网前同 CDP 会话实时复核账号指纹，防止 doctor 跑完后被换号
@@ -1322,7 +1332,8 @@ async function cmdDetail(args, paths) {
       return { ok: false, rate_limited: true, wait_seconds: rate.wait_seconds, message: rate.reason };
     }
 
-    await browserEnsure(paths.profileDir, args.port);
+    const searchBrowser = await browserEnsure(paths.profileDir, args.port);
+    syncSessionMetaOnBrowserStart(paths.sessionMetaPath, searchBrowser);
     const target = await getOrCreateZhipinTarget(args.port);
 
     // 联网前同 CDP 会话实时复核账号指纹，防止 doctor 跑完后被换号
@@ -1490,13 +1501,17 @@ async function main() {
         const ver = await getCdpVersion(args.port);
         out = { ok: true, running: Boolean(ver), port: args.port, browser: ver?.Browser || "", profile_dir: paths.profileDir, reused_legacy_profile: paths.reusedLegacyProfile };
       } else if (args.sub === "ensure") {
-        out = { ok: true, ...(await browserEnsure(paths.profileDir, args.port)) };
+        const res = await browserEnsure(paths.profileDir, args.port);
+        syncSessionMetaOnBrowserStart(paths.sessionMetaPath, res);
+        out = { ok: true, ...res };
       } else if (args.sub === "stop") {
         out = { ok: true, ...(await browserStop(paths.profileDir, args.port)) };
       } else if (args.sub === "reload") {
         await browserStop(paths.profileDir, args.port);
         await sleep(1000);
-        out = { ok: true, ...(await browserEnsure(paths.profileDir, args.port)) };
+        const res = await browserEnsure(paths.profileDir, args.port);
+        syncSessionMetaOnBrowserStart(paths.sessionMetaPath, res);
+        out = { ok: true, ...res };
       } else {
         throw new Error(`未知 browser 子命令: "${args.sub}"，可选: status|ensure|reload|stop`);
       }

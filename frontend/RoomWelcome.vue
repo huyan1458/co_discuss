@@ -29,6 +29,7 @@ const visible_attachments = computed(() => bridge.visible_attachment_drafts(draf
 const has_draft = computed(() => Boolean(draft.value.trim() || visible_attachments.value.length));
 const text_length = computed(() => [...draft.value].length);
 const near_length_limit = computed(() => text_length.value >= bridge.max_message_length * LENGTH_WARNING_RATIO);
+const over_length_limit = computed(() => text_length.value > bridge.max_message_length);
 
 // Voice input inserts recognized text where the caret was, as in the room composer.
 const voice = use_voice_input({ bridge, on_text: (spoken) => {
@@ -72,8 +73,15 @@ async function start() {
             <div v-for="file in visible_attachments" :key="file.id" :class="file.preview_url ? 'attachment-draft-image' : 'attachment-draft-file'">
               <img v-if="file.preview_url" :src="file.preview_url" :alt="file.file_name" :title="file.file_name" @click="bridge.preview_media_reference({ id: file.id, name: file.file_name, type: file.content_type, src: file.preview_url })">
               <template v-else>
-                <span v-html="bridge.attachment_file_icon(file.file_name)"></span>
-                <span class="attachment-name"><span :title="file.file_name">{{ file.file_name }}</span><small>{{ bridge.attachment_size(file.size) }}</small></span>
+                <div v-if="file.previewable" class="attachment-draft-preview" role="button" tabindex="0" :title="t('预览 {name}', { name: file.file_name })"
+                  @click="bridge.preview_draft_attachment(file.id)" @keydown.enter.prevent="bridge.preview_draft_attachment(file.id)" @keydown.space.prevent="bridge.preview_draft_attachment(file.id)">
+                  <span v-html="bridge.attachment_file_icon(file.file_name)"></span>
+                  <span class="attachment-name"><span :title="file.file_name">{{ file.file_name }}</span><small>{{ bridge.attachment_size(file.size) }}</small></span>
+                </div>
+                <template v-else>
+                  <span v-html="bridge.attachment_file_icon(file.file_name)"></span>
+                  <span class="attachment-name"><span :title="file.file_name">{{ file.file_name }}</span><small>{{ bridge.attachment_size(file.size) }}</small></span>
+                </template>
               </template>
               <button type="button" class="attachment-remove" :aria-label="t('移除 {name}', { name: file.file_name })" :disabled="creating" @click="act('remove_attachment', file.id)"><UIcon name="i-lucide-x" /></button>
             </div>
@@ -96,7 +104,7 @@ async function start() {
           </template>
         </template>
       </UChatPrompt>
-      <div class="channel-composer-note"><span>{{ t("发送后新建房间") }}</span><span class="channel-draft-length"><span v-if="text_length" :class="{ 'is-near-limit': near_length_limit }">{{ text_length }} / {{ bridge.max_message_length }}<span class="channel-note-divider">·</span></span><span class="channel-key-hint"><kbd>Enter</kbd> {{ t("发送") }}<span class="channel-note-divider">·</span><kbd>Shift</kbd>+<kbd>Enter</kbd> {{ t("换行") }}</span></span></div>
+      <div class="channel-composer-note"><span>{{ t("发送后新建房间") }}</span><span class="channel-draft-length"><span v-if="text_length" :class="over_length_limit ? 'is-over-limit' : { 'is-near-limit': near_length_limit }">{{ text_length }} / {{ bridge.max_message_length }}<button v-if="over_length_limit" type="button" class="channel-draft-attach-btn" @click="bridge.convert_draft_text_to_attachment(prompt?.textareaRef)">{{ t('转为附件') }}</button><span class="channel-note-divider">·</span></span><span class="channel-key-hint"><kbd>Enter</kbd> {{ t("发送") }}<span class="channel-note-divider">·</span><kbd>Shift</kbd>+<kbd>Enter</kbd> {{ t("换行") }}</span></span></div>
     </div></div>
   </div>
 </template>

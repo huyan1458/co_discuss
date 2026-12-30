@@ -30,6 +30,7 @@ const menu_open = ref(false);
 const anchor_style = ref(null);
 
 const canvas_el = ref(null);
+const pill_dot_el = ref(null);
 const fps_el = ref(null);
 const low_el = ref(null);
 const p95_el = ref(null);
@@ -83,10 +84,23 @@ function is_light_theme() {
   return document.documentElement.dataset.theme === "channel-light";
 }
 
-function fps_tone_level(fps, hz) {
+// Consistent 3-tier semantic levels: 0 = healthy (green), 1 = caution (amber), 2 = hitch/bad (red).
+function fps_tone_level(fps, hz = 0) {
   if (fps < 30) return 2;
   const warn_floor = hz >= 90 ? Math.max(55, Math.round(hz * 0.65)) : 55;
   if (fps < warn_floor) return 1;
+  return 0;
+}
+
+function low_tone_level(low_fps) {
+  if (low_fps < 30) return 2;
+  if (low_fps < 55) return 1;
+  return 0;
+}
+
+function frame_ms_level(ms, warn_at, bad_at) {
+  if (ms >= bad_at) return 2;
+  if (ms >= warn_at) return 1;
   return 0;
 }
 
@@ -94,13 +108,26 @@ function tone_color(level) {
   const light = is_light_theme();
   if (level >= 2) return light ? "#be123c" : "#fb7185";
   if (level === 1) return light ? "#b45309" : "#fbbf24";
-  return light ? "#0f172a" : "#f1f5f9";
+  return light ? "#15803d" : "#4ade80";
 }
 
 function fps_tone(fps, has_sample = false, hz = 0) {
   const light = is_light_theme();
-  if (!has_sample) return light ? "#475569" : "#e2e8f0";
+  if (!has_sample) return light ? "#64748b" : "#949ba4";
   return tone_color(fps_tone_level(fps, hz));
+}
+
+function low_tone(low_fps, has_sample = false) {
+  const light = is_light_theme();
+  if (!has_sample) return light ? "#64748b" : "#949ba4";
+  return tone_color(low_tone_level(low_fps));
+}
+
+function set_level_class(el, level) {
+  if (!el) return;
+  el.classList.toggle("is-ok", level === 0);
+  el.classList.toggle("is-warn", level === 1);
+  el.classList.toggle("is-alert", level >= 2);
 }
 
 function compact_num(n) {
@@ -134,7 +161,7 @@ function draw_graph() {
   ctx.stroke();
 
   ctx.setLineDash([2, 2]);
-  ctx.strokeStyle = light ? "rgba(194, 85, 10, 0.42)" : "rgba(240, 138, 56, 0.36)";
+  ctx.strokeStyle = light ? "rgba(100, 116, 139, 0.34)" : "rgba(148, 163, 184, 0.28)";
   ctx.beginPath();
   ctx.moveTo(0, Math.round(y_of(16.67)) + 0.5);
   ctx.lineTo(w, Math.round(y_of(16.67)) + 0.5);
@@ -157,15 +184,15 @@ function draw_graph() {
   }
   if (pts.length < 2) return;
 
-  const low_lvl = metrics.samples > 0 ? fps_tone_level(metrics.low_fps, metrics.refresh_hz) : 0;
+  const low_lvl = metrics.samples > 0 ? low_tone_level(metrics.low_fps) : 0;
   ctx.beginPath();
   ctx.moveTo(pts[0][0], pts[0][1]);
   for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i][0], pts[i][1]);
-  ctx.strokeStyle = low_lvl >= 2 || metrics.p95 > 16.8
+  ctx.strokeStyle = low_lvl >= 2 || metrics.p95 > 33.4
     ? (light ? "#be123c" : "#fb7185")
-    : low_lvl === 1 || metrics.p95 > 8.4
+    : low_lvl === 1 || metrics.p95 > 16.8
       ? (light ? "#b45309" : "#fbbf24")
-      : (light ? "#c2550a" : "#f08a38");
+      : (light ? "#15803d" : "#4ade80");
   ctx.lineWidth = 1.35;
   ctx.lineJoin = "round";
   ctx.lineCap = "round";
@@ -186,28 +213,37 @@ function flush_hud() {
   const fps = metrics.fps;
   const low_fps = metrics.low_fps;
   const hz = metrics.refresh_hz;
+  const fps_lvl = has_sample ? fps_tone_level(fps, hz) : -1;
+  const low_lvl = has_sample ? low_tone_level(low_fps) : -1;
   if (fps_el.value) {
     fps_el.value.textContent = has_sample ? `${fps}` : "--";
-    // In compact pill mode, color by the worse of current FPS and 1% Low so jank never hides behind a 130+ avg.
-    const pill_lvl = perf_debug_mode.value === "compact" && has_sample
-      ? Math.max(fps_tone_level(fps, hz), fps_tone_level(low_fps, hz))
-      : fps_tone_level(fps, hz);
-    fps_el.value.style.color = has_sample ? tone_color(pill_lvl) : fps_tone(fps, false, hz);
+    // The FPS readout always reflects its own health (so 144 stays reassuring green, never alarming red).
+    fps_el.value.style.color = has_sample ? tone_color(fps_lvl) : fps_tone(fps, false, hz);
+  }
+  if (pill_dot_el.value) {
+    // The status dot surfaces recent LOW dips without turning a healthy 144 FPS number red.
+    const dot_lvl = has_sample ? Math.max(fps_lvl, low_lvl) : -1;
+    pill_dot_el.value.style.background = perf_debug_recording.value
+      ? (is_light_theme() ? "#be123c" : "#fb7185")
+      : dot_lvl >= 0 ? tone_color(dot_lvl) : (is_light_theme() ? "#94a3b8" : "#64748b");
   }
   if (perf_debug_mode.value !== "full") return;
 
   if (low_el.value) {
     low_el.value.textContent = has_sample ? `${low_fps}` : "--";
-    low_el.value.style.color = fps_tone(low_fps, has_sample, hz);
+    low_el.value.style.color = low_tone(low_fps, has_sample);
   }
-  if (p95_el.value) p95_el.value.textContent = metrics.p95 ? `${Math.round(metrics.p95)}ms` : "--";
+  if (p95_el.value) {
+    p95_el.value.textContent = metrics.p95 ? `${Math.round(metrics.p95)}ms` : "--";
+    set_level_class(p95_el.value, metrics.p95 ? frame_ms_level(metrics.p95, 16.9, 33.4) : -1);
+  }
   if (max_el.value) {
     max_el.value.textContent = metrics.max ? `${Math.round(metrics.max)}ms` : "--";
-    max_el.value.classList.toggle("is-alert", metrics.max >= 50);
+    set_level_class(max_el.value, metrics.max ? frame_ms_level(metrics.max, 33.4, 50) : -1);
   }
   if (lng_el.value) {
     lng_el.value.textContent = `${metrics.long_count}`;
-    lng_el.value.classList.toggle("is-alert", metrics.long_count > 0);
+    set_level_class(lng_el.value, metrics.long_count === 0 ? 0 : metrics.max >= 50 ? 2 : 1);
   }
   if (dom_el.value) dom_el.value.textContent = compact_num(metrics.dom_nodes);
   if (ani_el.value) ani_el.value.textContent = `${metrics.running_anims}`;
@@ -347,7 +383,7 @@ onBeforeUnmount(() => {
       :style="anchor_style"
       :aria-label="t('性能调试悬浮窗')"
     >
-      <!-- Compact FPS chip using CoDiscuss's native elevated surface -->
+      <!-- Compact FPS chip using CoDiscuss's native elevated surface + semantic status dot -->
       <button
         v-if="perf_debug_mode === 'compact'"
         type="button"
@@ -356,7 +392,7 @@ onBeforeUnmount(() => {
         :aria-label="t('切到完整模式')"
         @click="open_osd"
       >
-        <span v-if="perf_debug_recording" class="perf-dot" :aria-label="t('正在记录性能日志')" />
+        <span ref="pill_dot_el" class="perf-pill-dot" :class="{ 'is-recording': perf_debug_recording }" aria-hidden="true" />
         <span ref="fps_el" class="perf-pill-fps">--</span>
       </button>
 
@@ -399,13 +435,15 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
-/* Native CoDiscuss surface + subtle hairline border + crisp monospace RTSS rows. Zero gradients, zero backdrop-filter. */
+/* Native CoDiscuss surface + subtle hairline border + calm slate labels + traffic-light semantic values. Zero gradients, zero backdrop-filter. */
 .perf-hud {
   --perf-bg: rgba(43, 45, 49, 0.94);
   --perf-border: rgba(255, 255, 255, 0.12);
   --perf-shadow: 0 4px 14px rgba(0, 0, 0, 0.3);
-  --perf-lbl: #f08a38;
-  --perf-val: #f1f5f9;
+  --perf-lbl: #949ba4;
+  --perf-val: #e2e8f0;
+  --perf-ok: #4ade80;
+  --perf-warn: #fbbf24;
   --perf-bad: #fb7185;
   position: fixed;
   z-index: 9990;
@@ -487,7 +525,19 @@ onBeforeUnmount(() => {
   white-space: nowrap;
 }
 .perf-val.is-fps { font-size: 12px; font-weight: 700; line-height: 1.05; }
+.perf-val.is-ok { color: var(--perf-ok); }
+.perf-val.is-warn { color: var(--perf-warn); }
 .perf-val.is-alert { color: var(--perf-bad); }
+
+.perf-pill-dot {
+  display: inline-block;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--perf-lbl);
+  flex-shrink: 0;
+}
+.perf-pill-dot.is-recording { animation: perf-pulse 1.2s ease-in-out infinite; }
 
 .perf-graph {
   display: block;
@@ -524,8 +574,10 @@ onBeforeUnmount(() => {
   --perf-bg: rgba(255, 255, 255, 0.95);
   --perf-border: rgba(15, 23, 42, 0.12);
   --perf-shadow: 0 4px 14px rgba(15, 23, 42, 0.1);
-  --perf-lbl: #c2550a;
+  --perf-lbl: #64748b;
   --perf-val: #0f172a;
+  --perf-ok: #15803d;
+  --perf-warn: #b45309;
   --perf-bad: #be123c;
 }
 .perf-hud-menu {

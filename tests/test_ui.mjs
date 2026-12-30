@@ -2087,20 +2087,17 @@ test("hidden_lamp includes blue unread dots and turns green when any hidden room
   assert.equal(context.hidden_lamp([{ id: "a" }]), null);
 });
 
-test("a folder heading is stable across read sequences but changes with its name, lamp or waiting count", () => {
+test("a folder heading is stable across read sequences but changes with its name or lamp", () => {
   const directory = readFileSync(new URL("../frontend/ChannelDirectory.vue", import.meta.url), "utf8");
   const context = vm.createContext({
     view: { value: { directory_pending: [] } }, folder_open: () => false, folder_actions: () => [],
     top_rooms: folder => folder.rooms, hidden_lamp: rooms => rooms.some(room => room.running) ? { kind: "running" } : null,
-    is_waiting: room => room.waiting,
   });
   vm.runInContext(directory.match(/function folder_head\([\s\S]*?\n\}/)[0], context);
-  const heading = (seq, { name = "项目", waiting = false, running = false } = {}) =>
-    context.folder_head({ id: "folder", name, rooms: [{ id: "room", _read_seq: seq, running, waiting }] }, 0);
+  const heading = (seq, { name = "项目", running = false } = {}) =>
+    context.folder_head({ id: "folder", name, rooms: [{ id: "room", _read_seq: seq, running }] }, 0);
   assert.deepEqual(heading(1).key, heading(2).key);
   assert.notDeepEqual(heading(1).key, heading(2, { name: "新项目" }).key);
-  assert.equal(heading(2, { waiting: true }).waiting, 1);
-  assert.notDeepEqual(heading(1).key, heading(2, { waiting: true }).key);
   assert.equal(heading(2, { running: true }).lamp.kind, "running");
   assert.notDeepEqual(heading(1).key, heading(2, { running: true }).key);
 });
@@ -2767,6 +2764,130 @@ test("attachment selection enforces count and size without consuming ordinary cl
   context.paste_attachments({ clipboardData: { files: [{ name: "截图", size: 1, type: "image/png" }] }, preventDefault() { prevented++; } });
   assert.equal(prevented, 1);
   assert.equal(state.attachment_drafts.length, 1);
+});
+
+test("long pasted text converts to a txt attachment with preview and restore actions", () => {
+  const fixture = attachment_fixture();
+  const { context, state, notified } = fixture;
+  const notice_options = [];
+  const opened_previews = [];
+  Object.assign(context, {
+    PASTED_TEXT_ATTACHMENT_HEIGHT_FACTOR: 3,
+    PASTED_TEXT_ATTACHMENT_DEFAULT_ROWS: 12,
+    PASTED_TEXT_ATTACHMENT_MIN_LINES: 36,
+    PASTED_TEXT_ATTACHMENT_MIN_CHARS: 2100,
+    PASTED_TEXT_ATTACHMENT_FAST_CHARS: 12000,
+    MAX_MESSAGE_LENGTH: 32000,
+    File: class { constructor(parts, name, opts) { this.text = parts.join(""); this.name = name; this.type = opts?.type || ""; this.size = Buffer.byteLength(this.text, "utf8"); } },
+    Event: class { constructor(type, init) { this.type = type; this.bubbles = Boolean(init?.bubbles); } },
+    is_text_attachment: file => /\.txt$/i.test(file.file_name || ""),
+    write_view_field: (id, value) => { fixture.element(id).value = value; },
+    notify: (level, message, options = {}) => { notified.push([level, message]); notice_options.push(options); },
+  });
+  state.text_preview = payload => opened_previews.push(payload);
+  state.attachment_limit_mib = 50;
+  const editor = fixture.element("message-input");
+  Object.assign(editor, {
+    selectionStart: 0,
+    selectionEnd: 0,
+    closest: () => editor,
+    setRangeText(text, start, end) {
+      this.value = `${this.value.slice(0, start)}${text}${this.value.slice(end)}`;
+      this.selectionStart = this.selectionEnd = start + text.length;
+    },
+    setSelectionRange(start, end) { this.selectionStart = start; this.selectionEnd = end; },
+    dispatchEvent() {},
+  });
+  vm.runInContext(source.slice(source.indexOf("function preview_draft_attachment("), source.indexOf("/** Keep the selected draft files")), context);
+  vm.runInContext(source.slice(source.indexOf("function paste_attachments("), source.indexOf("/** What a preview button carries")), context);
+
+  // Short paste (and up to 36 lines) stays inline.
+  let prevented = 0;
+  context.paste_attachments({ target: editor, clipboardData: { files: [], getData: () => "short text" }, preventDefault() { prevented++; } });
+  assert.equal(prevented, 0);
+  assert.equal(state.attachment_drafts.length, 0);
+  const thirty_six_lines = Array.from({ length: 36 }, (_, i) => `l${i}`).join("\n");
+  context.paste_attachments({ target: editor, clipboardData: { files: [], getData: () => thirty_six_lines }, preventDefault() { prevented++; } });
+  assert.equal(prevented, 0);
+  assert.equal(state.attachment_drafts.length, 0);
+
+  // Over char fallback threshold (2100, ~3x max visible Chinese chars) converts to pasted-text-1.txt with preview & restore.
+  const long_text = "a".repeat(2200);
+  context.paste_attachments({ target: editor, clipboardData: { files: [], getData: () => long_text }, preventDefault() { prevented++; } });
+  assert.equal(prevented, 1);
+  assert.equal(state.attachment_drafts.length, 1);
+  assert.equal(state.attachment_drafts[0].file.name, "粘贴文本-1.txt");
+  assert.equal(editor.value.trim(), "[文件 #1]");
+  const actions = notice_options.at(-1).actions;
+  assert.equal(actions.length, 2);
+  actions[0].onClick();
+  assert.equal(opened_previews.length, 1);
+  assert.equal(opened_previews[0].draft, true);
+  assert.equal(opened_previews[0].file_name, "粘贴文本-1.txt");
+
+  // Restore puts original text back inline and removes the draft.
+  actions[1].onClick();
+  assert.equal(state.attachment_drafts.length, 0);
+  assert.equal(editor.value, long_text);
+
+  // Over line threshold (37 > 3x12, even under 2100 chars) also converts.
+  editor.value = "";
+  editor.selectionStart = editor.selectionEnd = 0;
+  const many_lines = Array.from({ length: 37 }, (_, i) => `l${i}`).join("\n");
+  context.paste_attachments({ target: editor, clipboardData: { files: [], getData: () => many_lines }, preventDefault() { prevented++; } });
+  assert.equal(prevented, 2);
+  assert.equal(state.attachment_drafts.length, 1);
+  assert.equal(state.attachment_drafts[0].file.name, "粘贴文本-1.txt");
+
+  // DOM probe measurement uses 3x actual content max-height (320 - 14 - 6 = 300px -> 900px threshold).
+  let probe_height = 890;
+  const saved_window = context.window, saved_document = context.document;
+  editor.clientWidth = 926;
+  context.window = { getComputedStyle: () => ({ paddingTop: "14px", paddingBottom: "6px", paddingLeft: "16px", paddingRight: "16px", lineHeight: "24px", fontSize: "15px", maxHeight: "320px", font: "", fontFamily: "sans-serif", fontWeight: "400", letterSpacing: "normal", wordBreak: "normal", tabSize: "8" }) };
+  context.document = {
+    ...saved_document,
+    body: { appendChild() {} },
+    createElement: () => ({ setAttribute() {}, style: {}, textContent: "", get scrollHeight() { return probe_height; }, remove() {} }),
+  };
+  assert.equal(context.should_attach_pasted_text("a".repeat(2500), 0, 32000, editor), false, "2500 chars under 900px stays inline");
+  probe_height = 910;
+  assert.equal(context.should_attach_pasted_text("a".repeat(1200), 0, 32000, editor), true, "over 900px (3x content height) attaches");
+  context.window = saved_window;
+  context.document = saved_document;
+
+  // Overflow past 32000 converts even a short paste, and omits restore action.
+  state.attachment_drafts.length = 0;
+  editor.value = "x".repeat(31990);
+  editor.selectionStart = editor.selectionEnd = editor.value.length;
+  context.paste_attachments({ target: editor, clipboardData: { files: [], getData: () => "y".repeat(20) }, preventDefault() { prevented++; } });
+  assert.equal(prevented, 3);
+  assert.equal(state.attachment_drafts.length, 1);
+  assert.equal(notice_options.at(-1).actions.length, 1, "cannot restore inline when total exceeds MAX_MESSAGE_LENGTH");
+
+  // When 10 attachments already exist: short overflow is blocked cleanly, non-overflow falls back inline with warning.
+  state.attachment_drafts.length = 0;
+  for (let i = 0; i < 10; i += 1) state.attachment_drafts.push({ id: `d${i}`, file: { name: `f${i}.txt`, size: 1 } });
+  editor.value = "x".repeat(31990);
+  editor.selectionStart = editor.selectionEnd = editor.value.length;
+  context.paste_attachments({ target: editor, clipboardData: { files: [], getData: () => "y".repeat(20) }, preventDefault() { prevented++; } });
+  assert.equal(prevented, 4);
+  assert.match(notified.at(-1)[1], /最多 10 个附件/);
+
+  editor.value = "";
+  editor.selectionStart = editor.selectionEnd = 0;
+  context.paste_attachments({ target: editor, clipboardData: { files: [], getData: () => long_text }, preventDefault() { prevented++; } });
+  assert.equal(prevented, 4, "falls back to inline paste when under 32000 and attachments are full");
+  assert.match(notified.at(-1)[1], /已直接粘贴为正文/);
+
+  // Manual convert_draft_text_to_attachment turns over-limit composer text into a file while preserving existing placeholders.
+  state.attachment_drafts.length = 0;
+  editor.value = "z".repeat(40000);
+  editor.selectionStart = editor.selectionEnd = editor.value.length;
+  assert.equal(context.convert_draft_text_to_attachment(editor), true);
+  assert.equal(state.attachment_drafts.length, 1);
+  assert.equal(state.attachment_drafts[0].file.name, "粘贴文本-1.txt");
+  assert.equal(editor.value.trim(), "[文件 #1]");
+  assert.equal(notice_options.at(-1).actions.length, 1, "over-limit manual convert offers preview only");
 });
 
 test("a file over the limit goes to object storage: reserve, post the form as given with the file last, then confirm", async () => {

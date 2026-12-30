@@ -228,6 +228,10 @@ audio.cloud-player-media { width: min(560px, 100%); background: none; }
 .attachment-draft-file { position: relative; gap: 10px; width: min(280px, 100%); padding: 10px; }
 @keyframes attachment-spin { to { transform: rotate(360deg); } }
 .attachment-draft-file > span:first-child { flex-shrink: 0; }
+.attachment-draft-preview { display: flex; flex: 1; align-items: center; gap: 10px; min-width: 0; cursor: pointer; border-radius: 5px; }
+.attachment-draft-preview > span:first-child { flex-shrink: 0; }
+.attachment-draft-preview:hover .attachment-name > span { text-decoration: underline; }
+.attachment-draft-preview:focus-visible { outline: 2px solid #4c8bf5; outline-offset: 2px; }
 /* One line of size and state, however long the state ("上传到云空间 45%"), so the card keeps its height. */
 .attachment-draft-file .attachment-name { min-width: 0; }
 .attachment-draft-file .attachment-name small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

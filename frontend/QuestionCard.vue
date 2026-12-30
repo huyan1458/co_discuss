@@ -9,8 +9,8 @@ import { computed, inject, nextTick, ref, watch } from "vue";
  * choice and checkboxes for several, the recommended option marked and chosen in advance (choosing in advance is not
  * answering: nothing is sent until the owner submits), a free-answer row under the options, skip, collapse and close.
  * Clicking a single-choice option confirms it and goes on to the next question; on the last one it only chooses, and
- * only the submit button or Enter submits. Enter goes on or submits, Shift+Enter breaks a line. Beyond it, the room's own actions: ask the host to recommend first,
- * or leave the decision to it. One card at a time, in the site's order; the others wait as one-line rows. Every write
+ * only the submit button or Enter submits. Enter goes on or submits, Shift+Enter breaks a line. Beyond it, the room's own action:
+ * leave the decision to the host. One card at a time, in the site's order. Every write
  * sends the version the card shows. A write leaves the card at once and runs behind it; a refused one brings the card
  * back as the owner left it, with the error in the notice bar.
  */
@@ -19,9 +19,7 @@ const { bridge, act } = inject("discussion");
 const card_key = (question) => `${question.id}:${question.version}`;
 // Cards the owner has already acted on: a snapshot read before the write landed must not bring them back.
 const sent = ref(new Set());
-const visible = computed(() => props.questions.filter((item) => item.status !== "waiting_user" || !sent.value.has(card_key(item))));
-const current = computed(() => visible.value.find((item) => item.status === "waiting_user") || null);
-const waiting = computed(() => visible.value.filter((item) => item !== current.value));
+const current = computed(() => props.questions.find((item) => item.status === "waiting_user" && !sent.value.has(card_key(item))) || null);
 const items = computed(() => current.value?.questions || []);
 // One draft per question {selected: option ids, custom: free answer}; a new card or a new version starts again.
 const drafts = ref([]);
@@ -43,7 +41,6 @@ const item = computed(() => items.value[page.value]);
 const draft = computed(() => drafts.value[page.value] || { selected: [], custom: "" });
 const last = computed(() => page.value === items.value.length - 1);
 const answered = (entry) => entry.selected.length > 0 || entry.custom.trim() !== "";
-const STATUS = { waiting_recommendation: () => t('等主持人推荐'), delegated: () => t('已交主持人决定'), waiting_user: () => t('待你回答') };
 const route_text = computed(() => {
   const gate = current.value?.gate;
   if (!gate) return t('答案交回 {value1}', { value1: bridge.display_name(current.value.asker) });
@@ -139,9 +136,8 @@ async function send(action, omitLast = false) {
 </script>
 
 <template>
-  <section v-if="visible.length" class="question-card" :class="{ 'is-minimized': minimized }" :aria-label="t('待你回答的问题')">
-    <template v-if="current && item">
-      <header class="question-head">
+  <section v-if="current && item" class="question-card" :class="{ 'is-minimized': minimized }" :aria-label="t('待你回答的问题')">
+    <header class="question-head">
         <div class="question-heading">
           <span class="question-eyebrow">{{ item.header || t('{value1} 在问你', { value1: bridge.display_name(current.asker) }) }}</span>
           <span v-if="minimized" class="question-title">{{ item.question }}</span>
@@ -187,7 +183,6 @@ async function send(action, omitLast = false) {
             <UButton icon="i-lucide-chevron-right" size="xs" color="neutral" variant="ghost" :aria-label="t('下一题')" :disabled="last" @click="turn(page + 1)" />
           </div>
           <div class="question-room-actions">
-            <UButton size="xs" color="neutral" variant="ghost" :label="t('请主持人先讨论并给推荐')" @click="send('recommend')" />
             <UButton size="xs" color="neutral" variant="ghost" :label="t('交给主持人决定')" @click="send('delegate')" />
           </div>
           <div class="question-actions">
@@ -195,15 +190,7 @@ async function send(action, omitLast = false) {
             <UButton size="sm" :label="last ? t('提交回答') : t('下一题')" :disabled="(!answered(draft) && last && !drafts.some(answered))" @click="go_on" />
           </div>
         </footer>
-      </template>
     </template>
-    <ul v-if="waiting.length && !minimized" class="question-queue" :aria-label="t('排队中的问题')">
-      <li v-for="entry in waiting" :key="entry.id">
-        <UIcon name="i-lucide-clock" />
-        <span>{{ t('#{value1} {value2}：{value3}', { value1: entry.id, value2: bridge.display_name(entry.asker), value3: entry.questions[0]?.question || '' }) }}</span>
-        <span class="question-status">{{ (STATUS[entry.status] || STATUS.waiting_user)() }}</span>
-      </li>
-    </ul>
   </section>
 </template>
 
@@ -216,7 +203,7 @@ async function send(action, omitLast = false) {
 .question-head :deep(button) { flex-shrink: 0; justify-content: center; min-width: 28px; min-height: 28px; }
 .question-heading { display: flex; flex: 1; flex-wrap: wrap; align-items: baseline; gap: 0 8px; min-width: 0; }
 .question-eyebrow { color: var(--ui-primary); font-size: 12px; font-weight: 600; line-height: 18px; }
-.question-meta, .question-scope, .question-status, .question-progress { color: var(--ui-text-dimmed); font-size: 12px; line-height: 18px; }
+.question-meta, .question-scope, .question-progress { color: var(--ui-text-dimmed); font-size: 12px; line-height: 18px; }
 .question-progress { min-width: 34px; text-align: center; font-variant-numeric: tabular-nums; }
 .question-card.is-minimized .question-head { padding-bottom: 8px; }
 .question-card.is-minimized .question-heading { flex-wrap: nowrap; }
@@ -254,9 +241,6 @@ async function send(action, omitLast = false) {
 .question-room-actions { display: flex; flex: 1; flex-wrap: wrap; gap: 2px; }
 .question-actions { display: flex; gap: 6px; margin-left: auto; }
 .question-actions :deep(button:last-child) { min-inline-size: 6em; justify-content: center; }
-.question-queue { display: flex; flex-direction: column; gap: 2px; padding: 6px 14px 8px; border-top: 1px solid var(--channel-topbar-divider, var(--ui-border)); color: var(--ui-text-muted); font-size: 12px; line-height: 18px; }
-.question-queue li { display: flex; align-items: center; gap: 6px; min-width: 0; }
-.question-queue li > span:first-of-type { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 /* Phone width: compact typography and spacing so more options fit inside 45dvh, and the room's own actions drop under the pager. */
 @media (max-width: 700px) {
   .question-card { max-height: 45dvh; max-height: round(45dvh, 1px); margin: 0 0 5px; border-radius: 11px; font-size: 12px; line-height: 18px; }
@@ -287,6 +271,5 @@ async function send(action, omitLast = false) {
   .question-actions :deep(button) { padding: 4px 9px; font-size: 12px; line-height: 15px; }
   .question-room-actions { order: 3; flex-basis: 100%; gap: 2px; margin: -1px -4px 0; }
   .question-room-actions :deep(button) { padding: 2px 6px; font-size: 11px; line-height: 14px; }
-  .question-queue { padding: 4px 10px 5px; font-size: 11px; line-height: 17px; }
 }
 </style>

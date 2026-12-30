@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { lstatSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { AI_PLATFORMS, HOST_MODEL_RULES, custom_host_rule_model, member_platform } from './adapters/profiles.mjs';
@@ -33,7 +33,7 @@ function model_rule(id, rule) {
 export function strategy_snapshot(settings) {
   const prompts = settings.system_prompts || {};
   const documents = settings.host_experience?.documents;
-  const { version, strategy, memory, created_at, summary, source } = documents || {};
+  const { version, strategy, created_at, summary, source } = documents || {};
   const rooms = selected_fields(settings.host_experience?.room_documents, (room, doc) => doc && typeof doc.strategy === 'string'
     ? { enabled: Boolean(doc.enabled), version: doc.version, base_version: doc.base_version, strategy: doc.strategy,
       created_at: doc.created_at, summary: doc.summary } : undefined);
@@ -43,7 +43,7 @@ export function strategy_snapshot(settings) {
   const pointers = settings.host_experience?.room_branches;
   const default_branch = settings.host_experience?.default_branch;
   return {
-    host_experience: documents ? { documents: { version, strategy, memory, created_at, summary, ...(source ? { source } : {}) },
+    host_experience: documents ? { documents: { version, strategy, created_at, summary, ...(source ? { source } : {}) },
       ...(Object.keys(rooms).length ? { room_documents: rooms } : {}),
       ...(Object.keys(branches).length ? { branches } : {}),
       ...(default_branch && default_branch !== 'main' ? { default_branch } : {}),
@@ -87,6 +87,15 @@ function repository(home, create = false) {
   if (!lstatSync(directory).isDirectory() || readFileSync(join(directory, 'HEAD'), 'utf8').trim() !== `ref: ${REF}`)
     throw new Error('invalid_strategy_repository');
   return directory;
+}
+
+// Migration only. New strategy snapshots deliberately omit memory.
+export function legacy_strategy_memory(home) {
+  if (!existsSync(join(home,'strategies','HEAD'))) return '';
+  const version = strategy_version(home);
+  if (!version) return '';
+  const snapshot = JSON.parse(git(repository(home), ['cat-file','blob',version + ':' + FILE]));
+  return snapshot.host_experience?.documents?.memory ?? '';
 }
 
 /** Current account commit ID, or an empty string when version history is unavailable. */

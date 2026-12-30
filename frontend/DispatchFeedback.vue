@@ -110,7 +110,7 @@ async function save_and_send() {
   <div class="channel-dispatch-feedback">
     <div class="channel-dispatch-feedback-row" role="group" :aria-label="t('评价 #{value1} 的派活', { value1: message.id })">
       <button type="button" class="channel-schedule-rate" :class="{ 'is-on': rating === 'good' }" :aria-pressed="rating === 'good'" :aria-label="t('这次派活派得好')" :title="t('派得好')" @click="rate('good')"><UIcon name="i-lucide-thumbs-up" /></button>
-      <button type="button" class="channel-schedule-rate" :class="{ 'is-on': rating === 'bad' }" :aria-pressed="rating === 'bad'" :aria-label="t('这次派活派得不好')" :title="t('派得不好')" @click="rate('bad')"><UIcon name="i-lucide-thumbs-down" /></button>
+      <button type="button" class="channel-schedule-rate" :class="{ 'is-on': rating === 'bad' }" :aria-pressed="rating === 'bad'" :aria-expanded="Boolean(correcting && rating === 'bad')" :aria-label="t('这次派活派得不好')" :title="t('派得不好')" @click="rate('bad')"><UIcon name="i-lucide-thumbs-down" /></button>
     </div>
     <form v-if="correcting && rating === 'bad'" class="channel-schedule-correction" @submit.prevent="save_correction">
       <UInput v-model="correcting.note" maxlength="200" :placeholder="t('为什么（可选）')" :aria-label="t('这次派活为什么不好')" size="xs" class="channel-schedule-correction-note" />

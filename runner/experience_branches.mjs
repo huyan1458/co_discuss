@@ -49,10 +49,10 @@ export function with_branch(state, name, fn) {
   const branch = state.branches?.[name];
   if (!branch) reject('branch_missing', t('没有这个分支。'), 409);
   state.document_proposals ??= [];
-  const sub = { documents: { ...branch.head, memory: state.documents?.memory ?? '' }, document_proposals: state.document_proposals,
+  const sub = { documents: { ...branch.head, memory_revision: state.documents?.memory_revision, memory: state.documents?.memory ?? '' }, document_proposals: state.document_proposals,
     version_counter: version_counter(state) };
   const result = fn(sub);
-  const { memory, ...head } = sub.documents;
+  const { memory, memory_revision, ...head } = sub.documents;
   branch.head = head;
   state.documents = { ...state.documents, memory };
   state.version_counter = sub.version_counter;
@@ -89,7 +89,7 @@ function drop_workspace(state, branch) {
 
 export function owner_revision(state, branch) {
   const docs = with_branch(state, branch, sub => read_documents(sub));
-  return hash([branch, docs.revision, workspace_text(state, branch, 'strategy') ?? null, workspace_text(state, branch, 'memory') ?? null]);
+  return hash([branch, docs.version, docs.strategy, workspace_text(state, branch, 'strategy') ?? null]);
 }
 
 // ---- line diff --------------------------------------------------------------------------------------------------
@@ -211,7 +211,7 @@ export function line_sources(commits, strategy) {
 function branch_list(state) {
   const rooms = Object.entries(state.room_branches || {}).filter(([, name]) => branch_exists(state, name));
   const entry = (name, head, from) => ({ name, version: head.version, summary: head.summary || '', created_at: head.created_at || '',
-    from: from || '', dirty: workspace_text(state, name, 'strategy') !== undefined || workspace_text(state, name, 'memory') !== undefined,
+    from: from || '', dirty: workspace_text(state, name, 'strategy') !== undefined,
     rooms: rooms.filter(([, branch]) => branch === name).map(([room]) => room) });
   const main = state.documents?.version ? [entry(MAIN, state.documents, '')] : [];
   return [...main, ...Object.entries(state.branches || {}).sort(([x], [y]) => x.localeCompare(y)).map(([name, branch]) => entry(name, branch.head, branch.from))];
@@ -504,7 +504,7 @@ function delete_branch(state, input) {
   delete state.merges?.[name];
   delete state.declined?.[name];
   for (const [room, branch] of Object.entries(state.room_branches || {})) if (branch === name) delete state.room_branches[room];
-  for (const row of state.document_proposals || []) if (row.branch === name && row.status === 'pending') row.status = 'dismissed';
+  for (const row of state.document_proposals || []) if (row.document !== 'memory' && row.branch === name && row.status === 'pending') row.status = 'dismissed';
 }
 
 function point_room(state, input) {
@@ -517,7 +517,7 @@ function point_room(state, input) {
 function restore_branch(state, input, branch, target) {
   require_active(with_branch(state, branch, sub => read_documents(sub)));
   require_clean(state, branch);
-  with_branch(state, branch, sub => save(sub, { strategy: target.strategy, memory: target.memory,
+  with_branch(state, branch, sub => save(sub, { strategy: target.strategy,
     summary: t('恢复第 {version} 版', { version: target.version }) }));
 }
 

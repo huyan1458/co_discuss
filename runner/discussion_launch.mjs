@@ -50,7 +50,8 @@ import { stt_part } from './stt.mjs';
 import { image_check, image_settings, MODEL_ID, native_image_platforms, room_image, save_image_settings, validate_image_limits } from './image_service.mjs';
 import { open_project, read_project_bytes } from './adapters/api_files.mjs';
 import { redact_media_text, run_image_tool } from './adapters/api_images.mjs';
-import { propose_document, read_documents } from './experience_documents.mjs';
+import { memory_store, memory_line } from './memory_store.mjs';
+import { card, check_revision, clean, lines, reject, propose_document, read_documents } from './experience_documents.mjs';
 import { MAIN as MAIN_BRANCH, branch_for_room, branch_merge_view, branch_view, default_branch, edit_branches, ensure_official_base, history_chain, line_sources, migrate_branches, moss_merge, with_branch } from './experience_branches.mjs';
 import { add_annotation, decide_assist, delete_annotation, list_annotations, list_assists, propose_assist } from './experience_annotations.mjs';
 import { document_history, line_origins, mark_strategy_stable, read_strategy_version, record_strategy_version, snapshot_head, strategy_snapshot } from './strategy_versions.mjs';
@@ -68,7 +69,7 @@ import { assert_shared_home, CONNECTION_FIELDS, configuration_snapshot, phone_li
 import { own_website, site_fetch } from './entry_client.mjs';
 import { authorize_daemon, DAEMON_ACTIONS, DAEMON_LIMITS, daemon_request, daemon_revision } from './room_daemons.mjs';
 import { channel_locale, t, with_channel_locale } from './i18n.mjs';
-import { duty_schedule_options, edit_steward_memory, move_steward_memory, post_steward_request, require_steward_skill, require_steward_software, steward_access, steward_defaults, steward_private_defaults, steward_private_patch, steward_profile, steward_room_permissions, steward_settings_patch, steward_site, steward_software, steward_status, sync_steward_platform_skills } from './steward.mjs';
+import { duty_schedule_options, post_steward_request, require_steward_skill, require_steward_software, steward_access, steward_defaults, steward_private_defaults, steward_private_patch, steward_profile, steward_room_permissions, steward_settings_patch, steward_site, steward_software, steward_status, sync_steward_platform_skills } from './steward.mjs';
 import { reading_count } from './reading.mjs';
 import { proactive_settings, revise_proactive_list, steward_proactive_tick } from './steward_proactive.mjs';
 import { HOST_MODEL_FIELDS, host_configure_items, host_room_limit, without_host_item } from './host_permissions.mjs';
@@ -1722,7 +1723,33 @@ function committed_line_sources(home, state, documents) {
   return line_sources(traced.length ? traced : [{ strategy, version: documents.version, source: null }], strategy);
 }
 
+// Keep the old line-based card protocol at the edge. Never persist this projection in settings.
+function memory_projection(state, snapshot) {
+  const workspace = { ...state.workspace };
+  delete workspace.memory;
+  return { ...state, workspace, documents: { ...state.documents, memory_revision: snapshot.revision, memory: snapshot.items.map(memory_line).join('\n') } };
+}
+
+function confirm_memory(home, state, row, input) {
+  if (row.status !== 'pending') reject('stale_proposal', t('建议已处理或不存在。'),409);
+  const snapshot = memory_store(home,'host');
+  const target = card(row, memory_projection(state,snapshot).documents);
+  check_revision(input.revision,target.revision);
+  if (input.action === 'document_dismiss') { row.status = 'dismissed'; return; }
+  if (target.conflict) reject('document_conflict', t('无法唯一定位提议时的原文，请核对文档后重新提议。'),409);
+  const after = Object.hasOwn(input,'after') ? clean(input.after) : row.after;
+  memory_store(home,'host',{ revision: snapshot.revision },undefined,(items,parse) => {
+    const count = target.end-target.start+1;
+    const added = lines(after).filter(line => line.trim()).map((line,i) =>
+      parse(line,i < count ? items[target.start-1+i].id : undefined,row));
+    items.splice(target.start-1,count,...added);
+    return items;
+  });
+  Object.assign(row,{status:'confirmed',after});
+}
+
 function experience_view(home, state, input = {}) {
+  state = memory_projection(state, memory_store(home,'host'));
   const view = { revision: state?.revision || 0, ...with_channel_locale(home, () => branch_view(state || {}, input)) };
   // MOSS's assist cards, shown in its window under the answer that proposed them, like document proposals.
   view.assists = list_assists(state || {});
@@ -1954,18 +1981,28 @@ function write_documents(home, input, source = null) {
     const state = settings.host_experience = structuredClone(experience_state(settings));
     const migrated = [ensure_official_base(state), migrate_branches(state)].includes(true);
     const target = document_target(home, input, state);
+    // Keep legacy drafts for recovery, outside strategy commits, discards and restores.
+    const draft = state.workspace?.memory;
+    if (draft !== undefined && !DOCUMENT_READS.has(input.action)) delete state.workspace.memory;
     if (DOCUMENT_READS.has(input.action)) {
       if (migrated) persist_launch_settings(home, previous, settings);
       return { state, target };
     }
     let receipt, wake;
-    if (source && input.action === 'annotation_add')
+    const proposal = state.document_proposals?.find(row => row.id === input.id);
+    if (!source && proposal?.document === 'memory' && ['document_confirm','document_dismiss'].includes(input.action))
+      confirm_memory(home,state,proposal,input);
+    else if (source && input.action === 'annotation_add')
       receipt = add_annotation(state, { ...input, branch: branch_for_room(state, source.room_id) }, { author: 'host', source });
-    else if (source) receipt = propose_for_room(state, input, source);
+    else if (source) {
+      state.document_proposals ??= [];
+      receipt = propose_for_room(memory_projection(state,memory_store(home,'host')), input, source);
+    }
     else if (input.action === 'annotation_add') add_annotation(state, input);
     else if (input.action === 'annotation_delete') delete_annotation(state, input);
     else if (input.action === 'assist_decide') decide_assist(state, input);
     else ({ wake } = edit_branches(state, input, target));
+    if (draft !== undefined) (state.workspace ??= {}).memory = draft;
     if (input.action === 'document_stable')
       mark_strategy_stable(home, input.id, input.stable);
     else {
@@ -1991,6 +2028,12 @@ export async function owner_documents(home, input = {}) {
   if (['token', '_moss_owner', 'access_file'].some(key => Object.hasOwn(input, key)))
     throw Object.assign(new Error(t('只有用户能管理经验。')), { code: 'owner_required', http_status: 403, details: {} });
   const action = !input.action || input.action === 'list' ? 'document_read' : input.action;
+  if (action === 'memory') return memory_store(home, 'host', { ...input, action: input.operation });
+  if (action === 'document_save' && Object.hasOwn(input, 'memory')) {
+    if (!input.strategy || input.memory) reject('invalid_memory', t('请先读取记忆，再带有效版本和参数提交。'));
+    input = { ...input };
+    delete input.memory;
+  }
   if (action === 'dispatches') return cited_experience_dispatches(home, input);
   if (action === 'review') throw retired_review();
   if (RETIRED_ROOM_ACTIONS.has(action) || (input.room !== undefined && action !== 'room_branch' && !DOCUMENT_READS.has(action)))
@@ -2104,7 +2147,7 @@ async function member_documents(home, current, access, input, number, kind) {
     throw Object.assign(new Error(t('只有用户能管理经验。')), { code: 'owner_required', http_status: 403, details: {} });
   if (input.action === 'document_read')
     return with_channel_locale(home, () => {
-      const state = experience_state(launch_settings(home));
+      const state = memory_projection(experience_state(launch_settings(home)),memory_store(home,'host'));
       const branch = branch_for_room(state, current.config.room);
       return { ...with_branch(state, branch, sub => read_documents(sub)), branch };
     });
@@ -8286,24 +8329,30 @@ function window_memory_directory(home, window) {
   if (window.kind !== 'steward') other.push(steward_defaults(home, settings).cwd);
   if (window.kind !== 'steward_private') other.push(steward_private_defaults(home, settings).cwd);
   const directory = canonical_memory_directory(window.cwd);
-  if (other.some(path => relative(directory, canonical_memory_directory(path)) === '')) throw new Error(t('只能访问当前 MOSS 窗口的记忆。'));
+  if (other.some(path => relative(directory, canonical_memory_directory(path)) === '')) reject('owner_required',t('只能访问当前 MOSS 窗口的记忆。'),403);
   return directory;
 }
 
 function edit_window_memory(home, window, action, text, options) {
-  return edit_steward_memory(window_memory_directory(home, window), action, text, options);
+  const scope = window.key || (window.kind === 'steward' ? 'main' : 'private');
+  return memory_store(home, scope, { ...options, action, text }, window_memory_directory(home, window));
 }
 
 /** Resolve task memory using the originally bound credential and the live room execution. */
-export async function steward_task_memory(home, access_file, action, { text, body_file, expected_text } = {}) {
+export async function steward_task_memory(home, access_file, action, { text, body_file, revision, expected_hash, id, expires_at, query } = {}) {
   const bound = process.env.DISCUSS_ACCESS_FILE || access_file;
-  const refuse = () => { throw new Error(t('只能访问当前 MOSS 窗口的记忆。')); };
+  const refuse = () => reject('owner_required',t('只能访问当前 MOSS 窗口的记忆。'),403);
   if (!bound || (access_file && realpathSync(access_file) !== realpathSync(bound))) refuse();
   const access = JSON.parse(readFileSync(bound, 'utf8').replace(/^\uFEFF/, ''));
-  if (access.site !== steward_site(home) || !Number.isSafeInteger(access.execution_id)) refuse();
+  if (!Number.isSafeInteger(access.execution_id)) refuse();
   const { config } = registered_room_config(home, access.site, access.room);
   const window = config.steward ? 'main' : config.steward_private ? 'private' : config.moss_window && moss_window_key(config.moss_window.channel, config.moss_window.chat_id);
-  if (!window || !access.token || config.members?.[access.member]?.token !== access.token) refuse();
+  if (!window && action === 'view' && access.token && config.members?.[access.member]?.token === access.token) {
+    const context = await host_room(home, bound, true);
+    if (context.protection || context.host !== access.member) refuse();
+    return memory_store(home, 'host', { query });
+  }
+  if (access.site !== steward_site(home) || !window || !access.token || config.members?.[access.member]?.token !== access.token) refuse();
   if (action !== 'view') await require_steward_memory_author(config, access);
   if (body_file) {
     const path = realpathSync(body_file);
@@ -8314,7 +8363,7 @@ export async function steward_task_memory(home, access_file, action, { text, bod
   try {
     const active = steward_window(home, window);
     if (active.room_id !== config.room || (config.moss_window && !active.enabled) || !config.cwd) refuse();
-    return edit_window_memory(home, active, action, text, { expected_text });
+    return edit_window_memory(home, active, action, text, { revision, expected_hash, id, expires_at, query });
   } finally { release?.(); }
 }
 
@@ -8324,10 +8373,15 @@ async function require_steward_memory_author(config, access) {
   const requests = room.free?.requests?.filter(request => request.execution_id === access.execution_id && request.status === 'delivering') || [];
   if (room.archived || !live || live.id !== access.execution_id || !['dispatched', 'started'].includes(live.status) || !requests.length)
     throw new Error(t('只能在当前 MOSS 执行中修改记忆。'));
-  if (!config.moss_window) return;
   const sources = await Promise.all(requests.map(request => api(config, `/messages/${request.message_id}`)));
+  if (!config.moss_window) {
+    if (!sources.every(message => !message.withdrawn && (verified_owner_message(message) ||
+        (config.steward_private && message.external?.owner === true))))
+      throw Object.assign(new Error(t('只有用户能管理经验。')), {http_status:403,code:'owner_required',details:{}});
+    return;
+  }
   if (!requests.every(request => request.group_source?.owner === true) || !sources.every(message => message.external?.owner === true))
-    throw new Error(t('群窗口只有处理房主本人发来的请求时才能修改记忆。'));
+    reject('owner_required',t('群窗口只有处理房主本人发来的请求时才能修改记忆。'),403);
 }
 
 async function clear_steward_window(home, input, options) {
@@ -8593,9 +8647,9 @@ async function save_steward_settings(home, input) {
     }
   }
   const save = () => save_launch_settings(home, roster ? { create_preferences: roster } : {}, patch);
-  const { settings: result, memory_move } = moving ? move_steward_memory(
-    window_memory_directory(home, { ...main, cwd: previous_cwd }), window_memory_directory(home, main), save) : { settings: save() };
-  return { ...steward_status_with_groups(home, result, current?.config.room, input.lang), ...(memory_move ? { memory_move } : {}),
+  if (moving) edit_window_memory(home, { ...main, cwd: previous_cwd }, 'view');
+  const result = save();
+  return { ...steward_status_with_groups(home, result, current?.config.room, input.lang),
     ...(roster ? { create_preferences: roster } : {}), ...(busy ? { busy: true } : {}) };
 }
 
@@ -8871,13 +8925,16 @@ export async function steward_command(home, action, input = {}, options = {}) {
       const access = JSON.parse(readFileSync(process.env.DISCUSS_ACCESS_FILE, 'utf8').replace(/^\uFEFF/, ''));
       if (['private', 'group'].includes(access.window)) return { configured: true, window: access.window, room_id: access.room ?? null };
     }
+    if (action === 'steward-memory') reject('owner_required',t('只有用户能管理经验。'),403);
     throw new Error(t('MOSS 设置和请求只能由用户发起'));
   }
   const private_window = input.window === 'private' || (action === 'steward-request' && input.room_id && input.room_id === launch_settings(home).steward?.private?.room_id);
   if (action === 'steward-window-clear') return clear_steward_window(home, input, options);
   if (action === 'steward-memory') {
+    if (['token','access_file','_moss_owner'].some(key => Object.hasOwn(input,key)))
+      reject('owner_required',t('只有用户能管理经验。'),403);
     const release = [undefined, 'main', 'steward'].includes(input.window) ? acquire_lock(join(home, 'steward-command')) : null;
-    try { return edit_window_memory(home, steward_window(home, input.window), input.action, input.text, { expected_text: input.expected_text }); }
+    try { return edit_window_memory(home, steward_window(home, input.window), input.action, input.text, input); }
     finally { release?.(); }
   }
   if (private_window && ['steward', 'steward-settings', 'steward-request', 'steward-renew'].includes(action))

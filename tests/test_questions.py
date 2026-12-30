@@ -184,16 +184,19 @@ class QuestionTests(base.HostRoomTests):
         self.assertEqual(receipt["gate"], None)
         return receipt
 
-    def test_a_recommendation_makes_a_new_version_the_owner_confirms(self):
+    def test_new_recommendations_are_rejected_and_legacy_rows_can_still_settle(self):
         receipt = self.ask_owner_question()
-        status, asked = self.answer_question(receipt["question_id"], 1, action="recommend")
-        self.assertEqual(status, 201, asked)
-        host = next(item for item in self.pending_of("Claude") if item["message_id"] == asked["message_id"])
-        self.assertEqual(host["question"]["task"], "recommend")
+        status, refused = self.answer_question(receipt["question_id"], 1, action="recommend")
+        self.assertEqual(status, 400, refused)
+        self.say("帮我看看", to=["Claude"])
         execution = self.reserve_for("Claude")[1]["id"]
         url = f"{self.path}/questions/{receipt['question_id']}/recommend"
         payload = {"actor": "Claude", "execution_id": execution, "version": 1, "submission_id": uuid.uuid4().hex,
                    "choices": {"pick": ["A"]}, "text": "推荐 A：改动最小"}
+        self.assertEqual(self.request(url, payload, self.member)[0], 409, "waiting_user rejects new recommendations")
+        # Legacy waiting_recommendation rows stay resolvable.
+        with closing(connect_db(self.database)) as connection, connection:
+            connection.execute("UPDATE room_questions SET status='waiting_recommendation' WHERE id=?", (receipt["question_id"],))
         status, recommended = self.request(url, payload, self.member)
         self.assertEqual((status, recommended["question"]["version"], recommended["question"]["status"]), (201, 2, "waiting_user"), recommended)
         self.assertEqual(self.request(url, payload, self.member)[1]["duplicate"], True)

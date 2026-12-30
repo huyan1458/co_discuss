@@ -1,0 +1,71 @@
+{
+  "nodes": [
+    {
+      "id": "start",
+      "type": "start",
+      "x": 0,
+      "y": 0
+    },
+    {
+      "id": "collect",
+      "type": "host",
+      "label": "收集赛道与档案",
+      "x": 0,
+      "y": 0
+    },
+    {
+      "id": "ats_hunter",
+      "type": "card",
+      "card": "ats_hunter",
+      "x": 0,
+      "y": 0
+    },
+    {
+      "id": "verify",
+      "type": "host",
+      "label": "核对排雷与口径",
+      "x": 0,
+      "y": 0
+    },
+    {
+      "id": "user_apply",
+      "type": "user",
+      "label": "确认内推网申",
+      "x": 0,
+      "y": 0
+    },
+    {
+      "id": "writeback",
+      "type": "host",
+      "label": "回写台账与漏斗",
+      "x": 0,
+      "y": 0
+    }
+  ],
+  "edges": [
+    {
+      "source": "start",
+      "target": "collect"
+    },
+    {
+      "source": "collect",
+      "target": "ats_hunter",
+      "label": "ATS检索与内推"
+    },
+    {
+      "source": "ats_hunter",
+      "target": "verify",
+      "label": "交回靶单与投递包"
+    },
+    {
+      "source": "verify",
+      "target": "user_apply",
+      "label": "核对无误"
+    },
+    {
+      "source": "user_apply",
+      "target": "writeback",
+      "label": "单写者记录"
+    }
+  ]
+}

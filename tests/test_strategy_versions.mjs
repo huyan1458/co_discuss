@@ -11,8 +11,8 @@ import {
 } from '../runner/strategy_versions.mjs';
 
 const COMMIT_ID = /^[0-9a-f]{40}$/;
-const DOC_V1 = { version: 1, strategy: '## 通用\n初版策略', memory: '', created_at: '2026-12-16T00:00:00.000Z', summary: '保存初版' };
-const DOC_V2 = { version: 2, strategy: '## 通用\n更新后策略', memory: '近期事实〔至 2027-01-01〕', created_at: '2026-12-16T01:00:00.000Z', summary: '确认修改' };
+const DOC_V1 = { version: 1, strategy: '## 通用\n初版策略', created_at: '2026-12-16T00:00:00.000Z', summary: '保存初版' };
+const DOC_V2 = { version: 2, strategy: '## 通用\n更新后策略', created_at: '2026-12-16T01:00:00.000Z', summary: '确认修改' };
 
 function home_for_test(t) {
   const home = mkdtempSync(join(tmpdir(), 'strategies-'));
@@ -29,7 +29,7 @@ test('document versions record clean history, ignore unrelated profile commits i
   const home = home_for_test(t);
   assert.equal(strategy_version(home), '');
   assert.equal(existsSync(join(home, 'strategies')), false);
-  const first = record_strategy_version(home, { host_experience: { documents: DOC_V1 } });
+  const first = record_strategy_version(home, { host_experience: { documents: { ...DOC_V1, memory: 'must stay private' } } });
   assert.match(first, COMMIT_ID);
   assert.deepEqual(read_strategy_version(home, first).host_experience.documents, DOC_V1);
   // Repeating the same snapshot creates no extra commit.
@@ -143,7 +143,7 @@ test('missing Git leaves settings usable and a later attempt can initialize hist
 
 test('failed publication preserves the last snapshot and retry publishes exactly one new version', t => {
   const home = home_for_test(t);
-  const first = record_strategy_version(home, { host_experience: { documents: DOC_V1 } });
+  const first = record_strategy_version(home, { host_experience: { documents: { ...DOC_V1, memory: 'must stay private' } } });
   assert.match(first, COMMIT_ID);
   const branch = git(home, 'symbolic-ref', 'HEAD');
   const lock = join(home, 'strategies', branch + '.lock');
@@ -162,7 +162,7 @@ test('failed publication preserves the last snapshot and retry publishes exactly
 
 test('stable marks do not create commits and accept only boolean changes on existing versions', t => {
   const home = home_for_test(t);
-  const first = record_strategy_version(home, { host_experience: { documents: DOC_V1 } });
+  const first = record_strategy_version(home, { host_experience: { documents: { ...DOC_V1, memory: 'must stay private' } } });
   const second = record_strategy_version(home, { host_experience: { documents: DOC_V2 } });
   assert.throws(() => mark_strategy_stable(home, first, 'false'), { code: 'invalid_strategy_stable' });
   mark_strategy_stable(home, first, true);

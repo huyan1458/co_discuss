@@ -21,6 +21,13 @@
       "y": 0
     },
     {
+      "id": "sub_ats",
+      "type": "sub",
+      "sub": "enterprise-ats",
+      "x": 0,
+      "y": 0
+    },
+    {
       "id": "scout",
       "type": "card",
       "card": "scout",
@@ -112,15 +119,25 @@
     },
     {
       "id": "evolve_propose",
-      "type": "host",
-      "label": "自学习提议",
+      "type": "branch",
+      "label": "自学习分层落盘",
+      "branches": [
+        {
+          "id": "fact_auto",
+          "label": "漏斗/行情直写"
+        },
+        {
+          "id": "rule_confirm",
+          "label": "战术/红线确认"
+        }
+      ],
       "x": 0,
       "y": 0
     },
     {
       "id": "evolve_confirm",
       "type": "user",
-      "label": "确认更新画像策略",
+      "label": "确认战术与限定词",
       "x": 0,
       "y": 0
     }
@@ -138,6 +155,16 @@
     {
       "source": "intake",
       "target": "scout"
+    },
+    {
+      "source": "intake",
+      "target": "sub_ats",
+      "label": "官网ATS与内推并行"
+    },
+    {
+      "source": "sub_ats",
+      "target": "user_pick",
+      "label": "官网靶单与内推码"
     },
     {
       "source": "scout",
@@ -213,13 +240,20 @@
     },
     {
       "source": "evolve_propose",
+      "branch": "fact_auto",
+      "target": "intake",
+      "label": "自动备份 apply"
+    },
+    {
+      "source": "evolve_propose",
+      "branch": "rule_confirm",
       "target": "evolve_confirm",
-      "label": "propose 提议单"
+      "label": "弹卡拍板"
     },
     {
       "source": "evolve_confirm",
       "target": "intake",
-      "label": "apply 更新画像"
+      "label": "apply 更新策略"
     }
   ],
   "stages": [
@@ -236,6 +270,7 @@
       "label": "只读侦察",
       "nodes": [
         "scout",
+        "sub_ats",
         "recon_gate",
         "user_unlock",
         "user_pick"

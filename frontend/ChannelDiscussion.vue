@@ -144,6 +144,7 @@ const EDITOR_MAX_ROWS = 12;
 const LENGTH_WARNING_RATIO = 0.9;
 const RETRACT_ESCAPE_WINDOW_MS = 500;
 const near_length_limit = computed(() => text_length.value >= bridge.max_message_length * LENGTH_WARNING_RATIO);
+const over_length_limit = computed(() => text_length.value > bridge.max_message_length);
 const search = field("search-input");
 const transcript = ref(null);
 const transcript_end = ref(null);
@@ -297,14 +298,42 @@ const on_offer = (event) => Boolean(event.target.closest?.(".channel-listen-mark
 // or a handle drag, so a touch press would hold it until the next touch; touch selections rely on the settle delay alone.
 const press = (event) => { if (on_offer(event)) return; pointer_down = event.pointerType !== "touch"; if (quoting.value) cancel_quote(); if (mark_editing.value) close_mark(); };
 const release = (event) => { if (on_offer(event)) return; pointer_down = false; schedule_listen(); };
+/** Visible horizontal bounds `[left, right]` of `node` inside any horizontally scrollable boxes up to `root`. */
+function clip_bounds(node, root) {
+  let element = node?.nodeType === Node.ELEMENT_NODE ? node : node?.parentElement;
+  const bounds = root?.getBoundingClientRect();
+  let left = bounds ? bounds.left : 0;
+  let right = bounds ? bounds.right : window.innerWidth;
+  for (; element && element !== root; element = element.parentElement) {
+    if (element.scrollWidth <= element.clientWidth || getComputedStyle(element).overflowX === "visible") continue;
+    const shown = element.getBoundingClientRect();
+    left = Math.max(left, shown.left);
+    right = Math.min(right, shown.right);
+  }
+  return { left, right };
+}
+/** Whether any part of `range` is horizontally visible inside its scrollable containers and the transcript. */
+function selection_visible(range) {
+  const rects = [...range.getClientRects()];
+  const list = rects.length ? rects : [range.getBoundingClientRect()];
+  const clip = clip_bounds(range.commonAncestorContainer, transcript.value);
+  return list.some((rect) => rect.width > 0 && rect.right > clip.left && rect.left < clip.right);
+}
 /** Fixed place `{ left, top }` for a box of this size above the range's start, or below its end when there is no room. */
 function place_by(range, width, height) {
   const rects = range.getClientRects(), first = rects[0] || range.getBoundingClientRect(), last = rects[rects.length - 1] || first;
-  const floor = transcript.value?.getBoundingClientRect().top ?? 0;
+  const pane = transcript.value?.getBoundingClientRect();
+  const floor = pane?.top ?? 0;
+  const start_clip = clip_bounds(range.startContainer, transcript.value);
+  const end_clip = clip_bounds(range.endContainer, transcript.value);
+  const anchor_left = Math.max(start_clip.left, Math.min(first.left, start_clip.right));
+  const anchor_right = Math.max(end_clip.left, Math.min(last.right, end_clip.right));
   const above = first.top - height - QUOTE_GAP;
   const ratio = window.devicePixelRatio || 1;
-  const x = Math.round((above >= floor ? first.left : last.right - width / 2) * ratio);
-  const left = Math.max(Math.ceil(8 * ratio), Math.min(x, Math.floor((window.innerWidth - width - 8) * ratio))) / ratio;
+  const x = Math.round((above >= floor ? anchor_left : anchor_right - width / 2) * ratio);
+  const min_left = Math.ceil(Math.max(8, pane ? pane.left + 8 : 8) * ratio);
+  const max_left = Math.max(min_left, Math.floor(Math.min(window.innerWidth - width - 8, pane ? pane.right - width - 8 : window.innerWidth - width - 8) * ratio));
+  const left = Math.max(min_left, Math.min(x, max_left)) / ratio;
   const y = above >= floor ? Math.max(Math.ceil(floor * ratio), Math.round(above * ratio)) : Math.ceil((last.bottom + QUOTE_GAP) * ratio);
   return { left, top: y / ratio };
 }
@@ -335,6 +364,7 @@ async function track_selection() {
   // (2026-11-26 user #12560: notes on whole list items lost their underline and number).
   while (to > from && /\s/.test(all[to - 1])) to--;
   while (from < to && /\s/.test(all[from])) from++;
+  if (!touch && !selection_visible(kept)) { listen_here.value = null; return; }
   listen_here.value = { id: Number(card.dataset.messageId), range: kept, text, from, to, speech, touch, ...place_by(kept, QUOTE_OFFER_WIDTH, QUOTE_OFFER_HEIGHT) };
 }
 /** Strip spurious leading/trailing blank lines that browsers add when a card selection crosses block boundaries. */
@@ -365,10 +395,15 @@ async function start_quote() {
   await nextTick();
   quote_input.value?.focus();
 }
-/** Keep the comment box (or a mark's edit card) beside its passage while the transcript scrolls. */
+/** Keep the selection offer, comment box, and mark edit card beside their passage while scrolling. */
 function place_quote() {
+  if (listen_here.value && !listen_here.value.touch) {
+    const spot = selection_visible(listen_here.value.range) ? place_by(listen_here.value.range, QUOTE_OFFER_WIDTH, QUOTE_OFFER_HEIGHT) : null;
+    if (spot) Object.assign(listen_here.value, spot);
+    else listen_here.value = null;
+  }
   if (quoting.value && !quoting.value.touch) Object.assign(quoting.value, place_by(quoting.value.range, QUOTE_COMMENT_WIDTH, QUOTE_COMMENT_HEIGHT));
-  if (mark_editing.value?.range) Object.assign(mark_editing.value, place_by(mark_editing.value.range, MARK_CARD_WIDTH, MARK_CARD_HEIGHT));
+  if (mark_editing.value?.range && !mark_editing.value.touch) Object.assign(mark_editing.value, place_by(mark_editing.value.range, MARK_CARD_WIDTH, MARK_CARD_HEIGHT));
 }
 /** Open a quoted passage's edit card from its number mark, highlighting the passage again. */
 function open_mark(excerpt_id) {
@@ -462,8 +497,8 @@ onMounted(() => {
   transcript.value?.addEventListener("scroll", schedule_listen_on_scroll, { passive: true });
   transcript.value?.addEventListener("scroll", place_quote, { passive: true });
   window.addEventListener("resize", place_marks);
-  // A wide table or code block scrolls sideways inside its message: its marks follow it.
-  transcript.value?.addEventListener("scroll", inner_scroll_follower(() => { if (file_preview.excerpts.length) place_marks(); }), { capture: true, passive: true });
+  // A wide table or code block scrolls sideways inside its message: marks, offers, and note boxes follow it.
+  transcript.value?.addEventListener("scroll", inner_scroll_follower(() => { if (file_preview.excerpts.length) place_marks(); place_quote(); }), { capture: true, passive: true });
   watch(() => room.value?.id, () => { reader.stop(); voice.cancel(); cancel_quote(); });
   // Switching a service off (or losing it) ends what it was doing, so a hidden button leaves nothing playing or recording.
   watch(speech_ready, (ready) => { if (ready) return; if (broadcast.on.value) broadcast.toggle(); reader.stop(); listen_here.value = null; });
@@ -3380,7 +3415,16 @@ const settled_window = stable_computed(() => {
   const bottom = focus == null ? top + height : Math.max(top + height, offsets[focus + 1]);
   let end = Math.min(count, Math.max(start + 1, row_at(offsets, bottom + margin) + 1), start + WINDOW_MAX_ROWS);
   const min_rows = Math.min(count, open_min_rows.value);
-  if (end - start < min_rows) {
+  if (opening_room && end - start > min_rows) {
+    if (focus == null) {
+      start = Math.max(0, end - min_rows);
+    } else {
+      const before_rows = Math.floor((min_rows - 1) / 2);
+      start = Math.max(0, Math.min(start, focus - before_rows));
+      end = Math.min(count, start + min_rows);
+      if (end - start < min_rows) start = Math.max(0, end - min_rows);
+    }
+  } else if (end - start < min_rows) {
     if (focus == null) {
       end = count;
       start = Math.max(0, end - min_rows);
@@ -3440,7 +3484,9 @@ function grow_rows() {
 function start_open_rows() {
   cancel_open_rows();
   const count = transcript_messages.value.length;
-  if (count && count <= WINDOW_MIN_ROWS) {
+  // Always cap the initial room-open paint at WINDOW_OPEN_MIN_ROWS (even when limit=40 <= WINDOW_MIN_ROWS=44)
+  // so cold and warm room switches stay under frame budget, then expand progressively across idle frames.
+  if (count && count <= WINDOW_OPEN_MIN_ROWS) {
     open_min_rows.value = WINDOW_MIN_ROWS;
     return;
   }
@@ -3450,7 +3496,7 @@ function start_open_rows() {
 watch(current_room_id, start_open_rows, { flush: "sync", immediate: true });
 watch(() => transcript_messages.value.length, (count, before) => {
   if (!before && count && open_min_rows.value < WINDOW_MIN_ROWS && !grow_frame) {
-    if (count <= WINDOW_MIN_ROWS) {
+    if (count <= WINDOW_OPEN_MIN_ROWS) {
       open_min_rows.value = WINDOW_MIN_ROWS;
       return;
     }
@@ -3889,10 +3935,12 @@ const resize_rows = new ResizeObserver((entries) => {
   const element = transcript.value;
   if (!element?.clientHeight || !element.clientWidth) return;
   sync_row_width(element);
-  for (const { target } of entries) {
+  for (const entry of entries) {
+    const target = entry.target;
     // The room or filter may have changed between notification and delivery.
     if (target.parentElement !== element) continue;
-    row_measurements.set(row_id(target.dataset.transcriptRow), snap_device_pixel(target.getBoundingClientRect().height));
+    const raw_height = entry.borderBoxSize?.[0]?.blockSize ?? target.getBoundingClientRect().height;
+    row_measurements.set(row_id(target.dataset.transcriptRow), snap_device_pixel(raw_height));
   }
   apply_row_measurements();
 });
@@ -4308,9 +4356,10 @@ async function follow_messages(smooth = false) {
       }
     }
     set_visual_tail_space(0);
-    const bottom = follow_destination(element);
     // Only the initial send starts a glide. Follow updates may retarget it while it is in motion.
+    // Avoid synchronous follow_destination() layout reads when scheduling a normal rAF follow scroll.
     if ((smooth === true || glide.isAnimating()) && !reduce_send_motion.matches && document.documentElement.dataset.motion !== "off") {
+      const bottom = follow_destination(element);
       if (!glide.isAnimating()) glide.jump(element.scrollTop);
       if (smooth === true && Math.abs(element.scrollTop - bottom) > device_pixel()) set_send_gliding(true);
       if (smooth === true || glide_goal === null || Math.abs(bottom - glide_goal) > device_pixel()) {
@@ -4319,7 +4368,8 @@ async function follow_messages(smooth = false) {
       }
     } else queue_follow_scroll();
   }
-  track_scroll();
+  if (open_min_rows.value < WINDOW_MIN_ROWS) queue_track_scroll();
+  else track_scroll();
 }
 watch([() => view.value.messages, free_working_slots, free_failures], () => {
   // The scroll handler already measures the reading line once per frame.
@@ -5675,10 +5725,12 @@ function message_card(message) {
  * transcript re-renders shown cards when a new history window mounts; rebuilding
  * cards there cost ~300ms a slice, while a kept card keeps its `deps`, so its MemoBlock is skipped outright.
  */
+// Cross-room LRU card cache so switching back to a recently visited room skips rebuilding v-html previews.
+const CARD_CACHE_MAX = 400;
 const card_cache = new Map();
-watch(() => room.value?.id, () => card_cache.clear());
 function cached_card(message) {
-  let entry = card_cache.get(message.id);
+  const key = `${room.value?.id || ""}:${message.id}`;
+  let entry = card_cache.get(key);
   if (entry?.message !== message) {
     entry = {
       message,
@@ -5687,7 +5739,15 @@ function cached_card(message) {
         return previous && same_value(previous.deps, next.deps) ? previous : next;
       }),
     };
-    card_cache.set(message.id, entry);
+    if (card_cache.has(key)) card_cache.delete(key);
+    card_cache.set(key, entry);
+    if (card_cache.size > CARD_CACHE_MAX) {
+      const oldest = card_cache.keys().next().value;
+      if (oldest !== undefined) card_cache.delete(oldest);
+    }
+  } else {
+    card_cache.delete(key);
+    card_cache.set(key, entry);
   }
   return entry.card.value;
 }
@@ -5759,12 +5819,16 @@ let toggle_hold = null;
  * "展开全文" keeps its own handling (toggle_answer).
  */
 function keep_toggle_place(event) {
-  const control = event.target.closest?.("[aria-expanded]") ?? event.target
-    .closest?.(".channel-working-notes:not(.is-open) .channel-working-latest")
-    ?.querySelector(".channel-working-count[aria-expanded='false']");
+  const control = event.target.closest?.("[aria-expanded]")
+    ?? event.target.closest?.(".channel-working-notes:not(.is-open) .channel-working-latest")
+      ?.querySelector(".channel-working-count[aria-expanded='false']")
+    ?? event.target.closest?.(".channel-schedule-rate, .channel-schedule-correction-actions button");
   const element = transcript.value;
   if (!control || !element?.contains(control) || control.classList.contains("channel-answer-toggle")) return;
-  const card = control.closest("[data-message-id], .channel-message, .channel-schedule-card, .channel-working-strip") || control;
+  const correction_form = control.closest?.(".channel-schedule-correction");
+  const card = control.closest("[data-message-id], .channel-message, .channel-schedule-card, .channel-working-strip")
+    || (correction_form?.previousElementSibling?.classList?.contains("channel-schedule-card") ? correction_form.previousElementSibling : null)
+    || control;
   const inline_toggle = control.classList.contains("channel-inline-html-toggle");
   const working_notes_toggle = control.classList.contains("channel-working-count");
   const anchor = working_notes_toggle ? control : inline_toggle ? control.closest(".channel-message-visual") || control : card;
@@ -6998,8 +7062,15 @@ function copy_message(message) { act("copy", `${view.value.room_site}/r/${room.v
               :title="file.cloud ? t('大文件经你的云空间中转，不占用房间附件额度') : undefined">
               <img v-if="file.preview_url" :src="file.preview_url" :alt="file.file_name" :title="file.file_name" @click="bridge.preview_media_reference({ id: file.id, name: file.file_name, type: file.content_type, src: file.preview_url })">
               <template v-else>
-                <span v-html="bridge.attachment_file_icon(file.file_name)"></span>
-                <span class="attachment-name"><span :title="file.file_name">{{ file.file_name }}</span><small>{{ bridge.attachment_size(file.size) }}<UploadPercent :id="file.id" v-slot="{ percent, phase, via_cloud }"><template v-if="via_cloud"> · {{ percent === null || percent < 100 ? t('正在通过云盘加速上传 {percent}%', { percent: percent ?? 0 }) : t('已通过云盘加速上传') }}</template><template v-else-if="file.cloud"> · {{ percent === null ? t('经云空间上传') : percent < 100 ? t('上传到云空间 {percent}%', { percent }) : t('已上传到云空间') }}</template><template v-else-if="percent !== null"> · {{ phase === 'compress' ? t('压缩中 {percent}%', { percent }) : percent < 100 ? t('上传中 {percent}%', { percent }) : t('已上传') }}</template></UploadPercent></small></span>
+                <div v-if="file.previewable" class="attachment-draft-preview" role="button" tabindex="0" :title="t('预览 {name}', { name: file.file_name })"
+                  @click="bridge.preview_draft_attachment(file.id)" @keydown.enter.prevent="bridge.preview_draft_attachment(file.id)" @keydown.space.prevent="bridge.preview_draft_attachment(file.id)">
+                  <span v-html="bridge.attachment_file_icon(file.file_name)"></span>
+                  <span class="attachment-name"><span :title="file.file_name">{{ file.file_name }}</span><small>{{ bridge.attachment_size(file.size) }}<UploadPercent :id="file.id" v-slot="{ percent, phase, via_cloud }"><template v-if="via_cloud"> · {{ percent === null || percent < 100 ? t('正在通过云盘加速上传 {percent}%', { percent: percent ?? 0 }) : t('已通过云盘加速上传') }}</template><template v-else-if="file.cloud"> · {{ percent === null ? t('经云空间上传') : percent < 100 ? t('上传到云空间 {percent}%', { percent }) : t('已上传到云空间') }}</template><template v-else-if="percent !== null"> · {{ phase === 'compress' ? t('压缩中 {percent}%', { percent }) : percent < 100 ? t('上传中 {percent}%', { percent }) : t('已上传') }}</template></UploadPercent></small></span>
+                </div>
+                <template v-else>
+                  <span v-html="bridge.attachment_file_icon(file.file_name)"></span>
+                  <span class="attachment-name"><span :title="file.file_name">{{ file.file_name }}</span><small>{{ bridge.attachment_size(file.size) }}<UploadPercent :id="file.id" v-slot="{ percent, phase, via_cloud }"><template v-if="via_cloud"> · {{ percent === null || percent < 100 ? t('正在通过云盘加速上传 {percent}%', { percent: percent ?? 0 }) : t('已通过云盘加速上传') }}</template><template v-else-if="file.cloud"> · {{ percent === null ? t('经云空间上传') : percent < 100 ? t('上传到云空间 {percent}%', { percent }) : t('已上传到云空间') }}</template><template v-else-if="percent !== null"> · {{ phase === 'compress' ? t('压缩中 {percent}%', { percent }) : percent < 100 ? t('上传中 {percent}%', { percent }) : t('已上传') }}</template></UploadPercent></small></span>
+                </template>
               </template>
               <AttachmentUploadRing v-if="file.preview_url" :id="file.id" />
               <UploadPercent v-else :id="file.id" v-slot="{ percent, phase }">
@@ -7057,7 +7128,7 @@ function copy_message(message) { act("copy", `${view.value.room_site}/r/${room.v
           <button type="button" class="channel-handover-dismiss" :aria-label="t('关闭提示')" :title="t('关闭提示')" @click="dismiss_handover_hint"><UIcon name="i-lucide-x" /></button>
         </span>
         <span v-else :title="recipient_hint || undefined">{{ recipient_hint }}</span>
-        <span v-if="near_length_limit" class="channel-draft-length is-near-limit">{{ text_length }} / {{ bridge.max_message_length }}</span>
+        <span v-if="near_length_limit" class="channel-draft-length" :class="over_length_limit ? 'is-over-limit' : 'is-near-limit'">{{ text_length }} / {{ bridge.max_message_length }}<button v-if="over_length_limit" type="button" class="channel-draft-attach-btn" @click="bridge.convert_draft_text_to_attachment(prompt?.textareaRef)">{{ t('转为附件') }}</button></span>
         <span class="channel-composer-quota"><AccountQuotas pill /></span>
       </div>
       <HandoverDialog v-model:open="handover_open" />

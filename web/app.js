@@ -656,6 +656,11 @@ const ROOM_TITLE_MAX_LENGTH = 80;
 const ROOM_GOAL_MAX_LENGTH = 1000;
 const SUBMISSION_ID_BYTES = 16;
 const MAX_MESSAGE_LENGTH = 32000;
+const PASTED_TEXT_ATTACHMENT_HEIGHT_FACTOR = 3;
+const PASTED_TEXT_ATTACHMENT_DEFAULT_ROWS = 12;
+const PASTED_TEXT_ATTACHMENT_MIN_LINES = PASTED_TEXT_ATTACHMENT_DEFAULT_ROWS * PASTED_TEXT_ATTACHMENT_HEIGHT_FACTOR;
+const PASTED_TEXT_ATTACHMENT_MIN_CHARS = 2100;
+const PASTED_TEXT_ATTACHMENT_FAST_CHARS = 12000;
 const MAX_SUMMARY_LENGTH = 1000;
 
 // Videos sent through the relay are shrunk from this size up; smaller ones cost little to carry as they are.
@@ -2178,9 +2183,13 @@ function announce_receipt(room, record) {
 
 /** Tell about rooms that destroyed themselves since the last read: present before, gone now, with a receipt. */
 function announce_auto_destroyed(previous, rooms, destructions) {
+  if (!previous?.length || !destructions?.length) return;
+  const next_ids = new Set(rooms.map(item => item.id));
+  const auto_ids = new Set(destructions.filter(item => item.automatic).map(item => item.room_id));
+  if (!auto_ids.size) return;
   for (const room of previous) {
-    if (rooms.some(item => item.id === room.id) || state.destroying.has(room.id)) continue;
-    if (destructions.some(item => item.room_id === room.id && item.automatic)) notify("warning", t('「{name}」已按自动销毁设置销毁。', { name: room.title }));
+    if (next_ids.has(room.id) || state.destroying.has(room.id)) continue;
+    if (auto_ids.has(room.id)) notify("warning", t('「{name}」已按自动销毁设置销毁。', { name: room.title }));
   }
 }
 
@@ -3298,18 +3307,16 @@ async function refresh_room({ room: read_room = true, quiet_history = false, che
     directory = await directory_read;
   }
   if (directory && rooms_read_seq === state.rooms_read_seq) {
-    const dir_sig = (exclude_open) => JSON.stringify([
-      state.attachment_limit_mib, state.object_storage, state.object_retention_days, state.object_threshold_mib,
-      state.destructions, state.quotas, state.order_waiting, state.quota_pins, state.can_set_quota_plan,
-      state.rooms.map(item => {
-        if (exclude_open && item.id === room_id) return { id: item.id, title: item.title, folder_id: item.folder_id, archived: item.archived, owner_read_until: item.owner_read_until };
-        const { _read_seq, ...rest } = item;
-        return rest;
-      }),
-    ]);
+    // Snapshot prior directory references inline (tests/test_ui.mjs extracts refresh_room verbatim) to avoid 3x full-directory JSON.stringify.
     const prev_room = state.room;
-    const prev_dir_sig = prev_room ? dir_sig(false) : "";
-    const prev_other_sig = prev_room ? dir_sig(true) : "";
+    const prev_rooms = state.rooms;
+    const prev_scalars = [
+      state.attachment_limit_mib, state.object_storage, state.object_retention_days, state.object_threshold_mib,
+      state.order_waiting, state.can_set_quota_plan,
+    ];
+    const prev_destructions = state.destructions;
+    const prev_quotas = state.quotas;
+    const prev_quota_pins = state.quota_pins;
     state.attachment_limit_mib = directory.attachment_limit_mib || 20; // Older sites enforce 20 MiB.
     state.object_storage = directory.object_storage_enabled === true;
     // 0 keeps files until someone deletes them; an older site without the field set no threshold below the limit.
@@ -3339,8 +3346,40 @@ async function refresh_room({ room: read_room = true, quiet_history = false, che
     settle_destructions();
     warn_expiring_rooms();
     render_rooms();
-    const dir_changed = !prev_room || prev_room !== state.room
-      || (reading ? prev_other_sig !== dir_sig(true) : prev_dir_sig !== dir_sig(false));
+    const same_value = (a, b) => a === b || (typeof a === "object" && typeof b === "object" && a !== null && b !== null && JSON.stringify(a) === JSON.stringify(b));
+    const same_room_row = (a, b) => {
+      if (a === b) return true;
+      if (!a || !b) return false;
+      if (reading && a.id === room_id && b.id === room_id) {
+        return a.title === b.title && a.folder_id === b.folder_id && a.archived === b.archived && a.owner_read_until === b.owner_read_until;
+      }
+      const ka = Object.keys(a), kb = Object.keys(b);
+      let ca = 0, cb = 0;
+      for (let i = 0; i < ka.length; i++) if (ka[i] !== "_read_seq") ca++;
+      for (let i = 0; i < kb.length; i++) if (kb[i] !== "_read_seq") cb++;
+      if (ca !== cb) return false;
+      for (let i = 0; i < ka.length; i++) {
+        const k = ka[i];
+        if (k === "_read_seq") continue;
+        if (!Object.hasOwn(b, k) || !same_value(a[k], b[k])) return false;
+      }
+      return true;
+    };
+    const next_scalars = [
+      state.attachment_limit_mib, state.object_storage, state.object_retention_days, state.object_threshold_mib,
+      state.order_waiting, state.can_set_quota_plan,
+    ];
+    let dir_changed = !prev_room || prev_room !== state.room
+      || prev_scalars.some((v, i) => v !== next_scalars[i])
+      || !same_value(prev_destructions, state.destructions)
+      || !same_value(prev_quotas, state.quotas)
+      || !same_value(prev_quota_pins, state.quota_pins)
+      || prev_rooms.length !== state.rooms.length;
+    if (!dir_changed) {
+      for (let i = 0; i < prev_rooms.length; i++) {
+        if (!same_room_row(prev_rooms[i], state.rooms[i])) { dir_changed = true; break; }
+      }
+    }
     if (dir_changed) publish_view(state.room ? { deferrable: true } : undefined);
     if (directory.last_room !== undefined && !state.room) state.last_room = directory.last_room;
     // A room being destroyed leaves on its own once it has dissolved; a refresh meanwhile does not switch away under it.
@@ -3489,8 +3528,8 @@ async function select_room(room_id) {
   state.launch.project_workflows = state.launch.room_models?.project_workflows || [];
   state.launch.project_roots = state.launch.room_models?.project_roots || [];
   if (state.launch.room_models && Date.now() - (state.launch.room_models.read_at || 0) >= ROOM_MODELS_FRESH_MS) {
-    state.launch.room_models.revision = "";
-    mark_launch_changed();
+    // Keep revision intact so load_room_models preserves its woken-member prefix for silent refresh.
+    state.launch.room_models.stale = true;
   }
   state.messages = [];
   state.message_history = null;
@@ -3567,7 +3606,13 @@ function select_tab(tab_name, { refresh = true } = {}) {
     tab.setAttribute("aria-selected", String(tab.dataset.tab === tab_name));
   });
   document.querySelectorAll("[data-panel]").forEach((panel) => { panel.hidden = panel.dataset.panel !== tab_name; });
-  if (tab_name === "discussion" && refresh) run_action(refresh_room);
+  if (tab_name === "discussion" && refresh) {
+    const fresh_here = state.connected && state.messages.length > 0
+      && state.room?.id
+      && state.message_history?.key === message_history_key(state.room.id, state.query)
+      && Date.now() - (live_updates.refreshed_at || 0) < 4000;
+    if (!fresh_here) run_action(refresh_room);
+  }
   publish_view();
 }
 
@@ -6509,6 +6554,182 @@ function preview_media_reference(item) {
   state.image_viewer?.([{ id: item.id, file_name: item.name, content_type: item.type, local_url: item.src }], 0);
 }
 
+/** Preview a composer draft (image in the viewer, text file in the preview pane) before sending. */
+function preview_draft_attachment(id) {
+  const item = state.attachment_drafts.find(entry => entry.id === id);
+  if (!item) return;
+  if (item.preview_url) {
+    preview_media_reference({ id: item.id, name: item.file.name, type: item.file.type, src: item.preview_url });
+    return;
+  }
+  if (!is_draft_text_previewable(item.file)) return;
+  state.text_preview?.({ room_id: state.room?.id || "draft", id: item.id, file_name: item.file.name,
+    content_type: item.file.type || "text/plain;charset=utf-8", size: item.file.size, created_at: "",
+    draft: true, local_file: item.file });
+}
+
+function is_draft_text_previewable(file) {
+  return Boolean(file && (is_text_attachment({ file_name: file.name || "" }) || String(file.type || "").startsWith("text/")));
+}
+
+/** Count lines without splitting the whole string into an array (safe for 200k+ char pastes). */
+function count_text_lines(text) {
+  if (!text) return 0;
+  let lines = 1;
+  for (let index = 0; index < text.length; index += 1) {
+    const code = text.charCodeAt(index);
+    if (code === 13) {
+      lines += 1;
+      if (text.charCodeAt(index + 1) === 10) index += 1;
+    } else if (code === 10) {
+      lines += 1;
+    }
+  }
+  return lines;
+}
+
+/** Measure whether `text` wrapped inside `editor` exceeds `multiplier` times the editor's max visible height. */
+function pasted_text_exceeds_height(text, editor, multiplier = PASTED_TEXT_ATTACHMENT_HEIGHT_FACTOR) {
+  if (!editor || typeof window === "undefined" || typeof document === "undefined"
+      || typeof window.getComputedStyle !== "function" || typeof document.createElement !== "function"
+      || !document.body || !(editor.clientWidth > 0)) {
+    return null;
+  }
+  const style = window.getComputedStyle(editor);
+  const pad_top = parseFloat(style.paddingTop) || 0;
+  const pad_bottom = parseFloat(style.paddingBottom) || 0;
+  const pad_left = parseFloat(style.paddingLeft) || 0;
+  const pad_right = parseFloat(style.paddingRight) || 0;
+  const line_height = parseFloat(style.lineHeight) || (parseFloat(style.fontSize) || 15) * 1.6;
+  const max_height = parseFloat(style.maxHeight);
+  const max_content_height = Number.isFinite(max_height) && max_height > 0
+    ? Math.max(line_height, max_height - pad_top - pad_bottom)
+    : line_height * PASTED_TEXT_ATTACHMENT_DEFAULT_ROWS;
+  const content_width = Math.max(1, editor.clientWidth - pad_left - pad_right);
+  const probe = document.createElement("div");
+  probe.setAttribute("aria-hidden", "true");
+  probe.style.cssText = `position:fixed;top:-99999px;left:-99999px;visibility:hidden;pointer-events:none;box-sizing:content-box;margin:0;padding:0;border:0;white-space:pre-wrap;overflow-wrap:break-word;width:${content_width}px;font:${style.font};font-family:${style.fontFamily};font-size:${style.fontSize};font-weight:${style.fontWeight};line-height:${style.lineHeight};letter-spacing:${style.letterSpacing};word-break:${style.wordBreak};tab-size:${style.tabSize || "8"};`;
+  probe.textContent = text;
+  document.body.appendChild(probe);
+  let height = 0;
+  try {
+    height = probe.scrollHeight;
+  } finally {
+    probe.remove();
+  }
+  return height > max_content_height * multiplier;
+}
+
+/** Decide whether a pasted plain-text block should become a `.txt` attachment instead of filling the composer. */
+function should_attach_pasted_text(text, existing_length = 0, max_length = MAX_MESSAGE_LENGTH, editor = null) {
+  if (!text) return false;
+  const chars = [...text].length;
+  if (existing_length + chars > max_length) return true;
+  if (count_text_lines(text) > PASTED_TEXT_ATTACHMENT_MIN_LINES) return true;
+  if (chars > PASTED_TEXT_ATTACHMENT_FAST_CHARS) return true;
+  const exceeds_height = pasted_text_exceeds_height(text, editor);
+  if (exceeds_height !== null) return exceeds_height;
+  return chars > PASTED_TEXT_ATTACHMENT_MIN_CHARS;
+}
+
+/** Pick the next unused localized filename (`粘贴文本-N.txt` / `pasted-text-N.txt`) among the current composer drafts. */
+function next_pasted_text_name(drafts = state.attachment_drafts) {
+  const used = new Set(drafts.map(item => item.file?.name || ""));
+  for (let index = 1; ; index += 1) {
+    const name = t("粘贴文本-{index}.txt", { index });
+    if (!used.has(name)) return name;
+  }
+}
+
+/** Build a UTF-8 `.txt` File for a pasted or converted draft block. */
+function create_pasted_text_file(text, drafts = state.attachment_drafts) {
+  return new File([text], next_pasted_text_name(drafts), { type: "text/plain;charset=utf-8" });
+}
+
+/** Undo an automatic paste-to-attachment conversion by putting the original text back in place of its placeholder. */
+function restore_pasted_text_draft(draft_id, original_text, target = null) {
+  const item = state.attachment_drafts.find(entry => entry.id === draft_id);
+  if (!item) return false;
+  const editor = target?.closest?.("textarea") || element("message-input");
+  const placeholder = item.placeholder || "";
+  const current = editor?.value ?? "";
+  const pattern = placeholder ? new RegExp(`${placeholder.replace(/[[\]]/g, "\\$&")} ?`) : null;
+  const next_without = pattern ? current.replace(new RegExp(pattern.source, "g"), "") : current;
+  if ([...next_without].length + [...original_text].length > MAX_MESSAGE_LENGTH) {
+    notify("warning", t("留言最多 {value1} 字，无法改回正文", { value1: MAX_MESSAGE_LENGTH }));
+    return false;
+  }
+  const at = placeholder ? current.indexOf(placeholder) : -1;
+  let restored = next_without;
+  let caret = restored.length;
+  if (at >= 0) {
+    const end = Math.min(current.length, at + placeholder.length + (current[at + placeholder.length] === " " ? 1 : 0));
+    restored = `${current.slice(0, at)}${original_text}${current.slice(end)}`;
+    caret = at + original_text.length;
+  } else {
+    const lead = next_without && !/\s$/.test(next_without) ? "\n" : "";
+    restored = `${next_without}${lead}${original_text}`;
+    caret = restored.length;
+  }
+  remove_attachment(draft_id);
+  if (editor && typeof editor.value === "string") {
+    editor.value = restored;
+    if (typeof editor.setSelectionRange === "function") editor.setSelectionRange(caret, caret);
+    editor.dispatchEvent?.(new Event("input", { bubbles: true }));
+  }
+  if (element("message-input") && element("message-input") !== editor) {
+    element("message-input").value = restored;
+  }
+  publish_view();
+  return true;
+}
+
+/** Convert the composer's current text (e.g., already over MAX_MESSAGE_LENGTH) into a `.txt` draft attachment. */
+function convert_draft_text_to_attachment(target = null) {
+  if (state.room?.archived) return false;
+  const editor = target?.closest?.("textarea") || element("message-input");
+  const raw = editor?.value ?? "";
+  if (!raw.trim()) return false;
+  if (state.attachment_drafts.length >= MAX_MESSAGE_ATTACHMENTS) {
+    notify("warning", t("每条消息最多 10 个附件"));
+    return false;
+  }
+  const preserved = state.attachment_drafts.map(item => item.placeholder).filter(label => label && raw.includes(label));
+  let body = raw;
+  for (const label of preserved) {
+    body = body.replace(new RegExp(`${label.replace(/[[\]]/g, "\\$&")} ?`, "g"), "");
+  }
+  const chars = [...body].length;
+  if (!body.trim()) return false;
+  const file = create_pasted_text_file(body);
+  const before = state.attachment_drafts.length;
+  if (editor && typeof editor.value === "string") {
+    editor.value = preserved.join(" ");
+    if (typeof editor.setSelectionRange === "function") editor.setSelectionRange(editor.value.length, editor.value.length);
+    editor.dispatchEvent?.(new Event("input", { bubbles: true }));
+  }
+  if (element("message-input") && element("message-input") !== editor) element("message-input").value = preserved.join(" ");
+  add_attachments([file], editor);
+  if (state.attachment_drafts.length <= before) {
+    if (editor && typeof editor.value === "string") {
+      editor.value = raw;
+      editor.dispatchEvent?.(new Event("input", { bubbles: true }));
+    }
+    if (element("message-input") && element("message-input") !== editor) element("message-input").value = raw;
+    return false;
+  }
+  const created = state.attachment_drafts.at(-1);
+  if (created) {
+    created.pasted_text = body;
+    const actions = [{ label: t("预览"), onClick: () => preview_draft_attachment(created.id) }];
+    if (chars <= MAX_MESSAGE_LENGTH) {
+      actions.push({ label: t("改为正文"), onClick: () => restore_pasted_text_draft(created.id, body, editor) });
+    }
+    notify("info", t("已将 {chars} 字转为附件 {name}", { chars, name: file.name }), { duration: 8000, actions });
+  }
+  return true;
+}
+
 /** Keep the selected draft files available until the media job has finished using them. */
 async function upload_composer_media_inputs(room_id, draft_ids) {
   const current = state.room?.id === room_id ? state.attachment_drafts : null;
@@ -6562,9 +6783,43 @@ function drop_attachments(event) {
 /** Paste screenshots without replacing normal clipboard text handling. */
 function paste_attachments(event) {
   const files = Array.from(event.clipboardData?.files || []);
-  if (!files.length) return;
+  if (files.length) {
+    event.preventDefault();
+    add_attachments(files, event.target);
+    return;
+  }
+  const text = event.clipboardData?.getData?.("text/plain") || "";
+  if (!text) return;
+  const editor = event.target?.closest?.("textarea");
+  if (!editor) return;
+  const start = Number.isInteger(editor.selectionStart) ? editor.selectionStart : editor.value.length;
+  const end = Number.isInteger(editor.selectionEnd) ? editor.selectionEnd : editor.value.length;
+  const selected_length = [...editor.value.slice(start, end)].length;
+  const existing_length = Math.max(0, [...editor.value].length - selected_length);
+  if (!should_attach_pasted_text(text, existing_length, MAX_MESSAGE_LENGTH, editor)) return;
+  const chars = [...text].length;
+  const lines = count_text_lines(text);
+  if (state.attachment_drafts.length >= MAX_MESSAGE_ATTACHMENTS) {
+    if (existing_length + chars <= MAX_MESSAGE_LENGTH) {
+      notify("warning", t("附件已满 10 个，已直接粘贴为正文"));
+      return;
+    }
+    event.preventDefault();
+    notify("warning", t("每条消息最多 10 个附件，且留言最多 {value1} 字；请先移除部分附件或精简内容", { value1: MAX_MESSAGE_LENGTH }));
+    return;
+  }
   event.preventDefault();
-  add_attachments(files, event.target);
+  const file = create_pasted_text_file(text);
+  const before = state.attachment_drafts.length;
+  add_attachments([file], editor);
+  if (state.attachment_drafts.length <= before) return;
+  const created = state.attachment_drafts.at(-1);
+  if (created) created.pasted_text = text;
+  const actions = created ? [{ label: t("预览"), onClick: () => preview_draft_attachment(created.id) }] : [];
+  if (created && existing_length + chars <= MAX_MESSAGE_LENGTH) {
+    actions.push({ label: t("改为正文"), onClick: () => restore_pasted_text_draft(created.id, text, editor) });
+  }
+  notify("info", t("已将粘贴的 {chars} 字（{lines} 行）转为附件 {name}", { chars, lines, name: file.name }), { duration: 8000, actions });
 }
 
 /** What a preview button carries, so the preview opens at once instead of first asking the site about the file. */
@@ -10043,8 +10298,17 @@ const DIRECT_ATTACHMENT_IMAGE = ".attachment-image > img[src]:not([data-relay-sr
 const DIRECT_ATTACHMENT_MEDIA = ".attachment-media :is(video, audio)[src]:not([data-relay-src])";
 const direct_attachment_hints = new WeakMap();
 const native_attachment_observer = typeof IntersectionObserver === "function" ? new IntersectionObserver(entries => {
-  for (const { target, isIntersecting } of entries) if (isIntersecting) sync_native_attachment_hint(target);
-}, { rootMargin: "0px" }) : null;
+  for (const { target, isIntersecting } of entries) {
+    if (isIntersecting) {
+      target.dataset.obsVisible = "1";
+      sync_direct_attachment_image(target);
+      sync_native_attachment_hint(target);
+    } else if (target.matches?.(DIRECT_ATTACHMENT_IMAGE) && target.loading === "lazy" && !target.complete) {
+      delete target.dataset.obsVisible;
+      target.parentElement?.removeAttribute("data-img-loading");
+    }
+  }
+}, { rootMargin: "200px" }) : null;
 
 function sync_native_attachment_hint(media) {
   if (files_by_blob()) return;
@@ -10074,22 +10338,24 @@ function sync_native_attachment_hint(media) {
   direct_attachment_hints.set(media, { source, finish });
 }
 
-/** Reflect the browser's state without showing a spinner for a decoded cache hit. */
+/** Reflect the browser's state without showing a spinner for a decoded cache hit or offscreen lazy images. */
 function sync_direct_attachment_image(image) {
   if (!image.matches?.(DIRECT_ATTACHMENT_IMAGE)) return;
   const box = image.parentElement;
-  box.toggleAttribute("data-img-loading", !image.complete);
+  const lazy_offscreen = native_attachment_observer && image.loading === "lazy" && !image.complete && image.dataset.obsVisible !== "1";
+  box.toggleAttribute("data-img-loading", !image.complete && !lazy_offscreen);
   if (image.complete && !image.naturalWidth) box.dataset.imgFailed = t("图片读取失败");
   else delete box.dataset.imgFailed;
 }
 
 /** Apply the initial state to new markup, and pick up non-bubbling image load and error events. */
 function watch_direct_attachment_images() {
+  const media_selector = DIRECT_ATTACHMENT_IMAGE + ", " + DIRECT_ATTACHMENT_MEDIA;
   const sync_tree = (node) => {
     if (node.nodeType !== Node.ELEMENT_NODE || !node.isConnected) return;
-    for (const media of [node, ...node.querySelectorAll(DIRECT_ATTACHMENT_IMAGE + ", " + DIRECT_ATTACHMENT_MEDIA)]) {
+    for (const media of [node, ...node.querySelectorAll(media_selector)]) {
       sync_direct_attachment_image(media);
-      if (!files_by_blob() && media.matches?.(DIRECT_ATTACHMENT_IMAGE + ", " + DIRECT_ATTACHMENT_MEDIA)) {
+      if (!files_by_blob() && media.matches?.(media_selector)) {
         if (native_attachment_observer) native_attachment_observer.observe(media);
         else sync_native_attachment_hint(media);
       }
@@ -10106,7 +10372,11 @@ function watch_direct_attachment_images() {
       for (const node of record.addedNodes) sync_tree(node);
       for (const node of record.removedNodes) {
         if (node.nodeType !== Node.ELEMENT_NODE || node.isConnected) continue;
-        for (const media of [node, ...node.querySelectorAll(DIRECT_ATTACHMENT_IMAGE + ", " + DIRECT_ATTACHMENT_MEDIA)]) {
+        // Skip unrelated sidebar/dialog/panel teardown when unmounting rooms or tabs.
+        if (!node.matches?.(media_selector) && !node.classList?.contains?.("channel-transcript") && !node.closest?.(".channel-transcript, .attachment-image, .attachment-media")) {
+          if (!node.querySelector?.(".attachment-image, .attachment-media")) continue;
+        }
+        for (const media of [node, ...node.querySelectorAll(media_selector)]) {
           native_attachment_observer?.unobserve(media);
           direct_attachment_hints.get(media)?.finish(false);
           direct_attachment_hints.delete(media);
@@ -11299,7 +11569,7 @@ async function load_room_models(force = false) {
   const executions = (room.free?.members || []).map(member => member.execution?.id || 0).join(",");
   const revision = `${woken.join(",")}:${executions}`;
   const previous = state.launch.room_models;
-  if (!force && previous?.room_id === room.id && previous.revision === revision
+  if (!force && previous?.room_id === room.id && !previous.stale && previous.revision === revision
     && (previous.loading || previous.participants)) return;
   // The last answer stays on screen while the new one is read.
   const same_room = previous?.room_id === room.id;
@@ -11308,7 +11578,7 @@ async function load_room_models(force = false) {
   const silent_refresh = !force && same_room && Boolean(previous?.participants) && !previous.error
     && previous.revision?.split(":")[0] === woken.join(",") && !preloaded;
   const previous_snapshot = silent_refresh ? JSON.stringify([room_models_fields(previous), previous.error || ""]) : "";
-  const current = { participants: null, project_directory: "", extra_directories: [], project_workflows: [], project_experts: [], project_roots: [], ...(same_room ? previous : {}), room_id: room.id, revision, loading: !silent_refresh, error: "" };
+  const current = { participants: null, project_directory: "", extra_directories: [], project_workflows: [], project_experts: [], project_roots: [], ...(same_room ? previous : {}), room_id: room.id, revision, stale: false, loading: !silent_refresh, error: "" };
   const inflight = !preloaded ? preloading_room_models.get(room.id) : null;
   const shared = inflight && inflight.generation === directory_source_generation && inflight.version === version ? inflight.promise : null;
   if (preloaded) Object.assign(current, room_models_fields(preloaded), { loading: false, workflow_known_empty: false });
@@ -14929,7 +15199,7 @@ function view_snapshot() {
     quota_plans: { ...state.quota_plans, ...Object.fromEntries([...quota_plan_writes].map(([account, write]) => [account, write.plan])) },
     connected: state.connected, reconnecting: state.reconnecting, rooms_loading: state.rooms_loading, observed_until: state.observed_until, resuming: state.resuming, backup_pending: Boolean(state.backup_pending), page: state.page, pages: state.pages, query: state.query,
     attachment_limit_mib: state.attachment_limit_mib, object_storage: state.object_storage, object_threshold_mib: state.object_threshold_mib || state.attachment_limit_mib,
-    attachment_drafts: state.attachment_drafts.map(item => ({ id: item.id, file_name: item.file.name, size: item.file.size, content_type: item.file.type, preview_url: item.preview_url, placeholder: item.placeholder || "", cloud: item.uploaded_storage?.storage === "object" || goes_to_object_storage(item.file) })),
+    attachment_drafts: state.attachment_drafts.map(item => ({ id: item.id, file_name: item.file.name, size: item.file.size, content_type: item.file.type, preview_url: item.preview_url, placeholder: item.placeholder || "", previewable: Boolean(item.preview_url || is_draft_text_previewable(item.file)), cloud: item.uploaded_storage?.storage === "object" || goes_to_object_storage(item.file) })),
     upload_status: state.upload_status, sending_message: send_queue.some(job => job.room_id === state.room?.id), sending_previews, sending_preview: sending_previews[0] || null, queueing_previews: room_queueing_previews(), queue_reading: state.queue_reading, queue_taking: [...state.queue_taking],
     failed_sends: state.failed_sends.filter(job => job.room_id === state.room?.id).map((failed) => ({ id: failed.id, ...failed.preview })),
     mention_only: state.mention_only, host_only: state.host_only, authors: state.authors, card_kinds: state.card_kinds, query_options: state.query_options,
@@ -16169,7 +16439,7 @@ window.discuss_view = { snapshot: view_snapshot, write_field: write_view_field, 
   save_quota_pins, save_quota_plan, refresh_account_quotas, launch_model_state, sort_model_items, load_launch_models, write_launch_model, save_launch_api_key, create_launch_project, remove_launch_projects, display_path, write_scheduler, save_scheduler_api_key, save_search_api_key, check_scheduler, write_named_followup, write_create_discussion, write_create_goal, write_create_chain_rounds, write_create_relay_rounds, check_launch_api, launch_summary, launch_can_set_access, supported_access, full_only_hint, restricted_access_hint, unverified_version_hint, pick_launch_directory, browse_local_directory, list_remote_directories, save_launch_projects, restore_launch_profile, reset_create_form, empty_discussion_message,
   start_drag: start_directory_drag, reconnect: reconnect_live_updates, stop_label, local_request: local_launch_request, apply_disabled_software, open_steward, show_steward_room, request_steward, ensure_steward_configured,
   attachment_markup, link_attachment_placeholders, attachment_download_link, attachment_size, attachment_file_icon, add_attachments, drop_attachments, paste_attachments, visible_attachment_drafts, set_text_preview: (open) => { state.text_preview = open; }, set_image_viewer: (open) => { state.image_viewer = open; }, attachment_cloud_block,
-  upload_composer_media_inputs, release_composer_media_inputs, snapshot_media_references, preview_media_reference, write_create_media,
+  upload_composer_media_inputs, release_composer_media_inputs, snapshot_media_references, preview_media_reference, preview_draft_attachment, convert_draft_text_to_attachment, write_create_media,
   save_attachment_to_cloud: (file) => copy_attachment_to_cloud(file.room_id, file.id, file.file_name), attachment_url, attachment_relay_fallback, can_cloud_load_attachment, attachment_thumbnail_url, attachment_range_reader, read_zip_directory,
   attachment_first_hint,
   attachment_preview_download_url, open_attachment_local,

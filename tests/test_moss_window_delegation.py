@@ -469,14 +469,12 @@ class MossWindowDelegationTests(unittest.TestCase):
         self.assert_task_access(group, source, execution, "full", 400)
         self.assert_task_access(group, source, execution, "write", 201)
 
-    def test_overwritten_recommendation_and_decision_requests_retain_their_origin(self):
-        for flow, kind, origin in (("recommend", "steward", "scheduled"), ("delegate", "steward_private", "report")):
-            with self.subTest(flow=flow):
-                group = self.create_group(chat_id=uuid.uuid4().hex)
-                source = self.relay_to_group(group, kind, origin, question_flow=flow)
-                execution = self.start_execution(*group[:2])
-                self.assert_task_access(group, source, execution, "full", 400)
-                self.assert_task_access(group, source, execution, "write", 201)
+    def test_overwritten_decision_request_retains_its_origin(self):
+        group = self.create_group(chat_id=uuid.uuid4().hex)
+        source = self.relay_to_group(group, "steward_private", "report", question_flow="delegate")
+        execution = self.start_execution(*group[:2])
+        self.assert_task_access(group, source, execution, "full", 400)
+        self.assert_task_access(group, source, execution, "write", 201)
 
     def test_private_and_main_steward_rooms_keep_messages_and_credentials_separate(self):
         rooms = {}

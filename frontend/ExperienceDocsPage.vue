@@ -9,9 +9,10 @@ import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, shallowRef
 import ExcerptEditCard from "./ExcerptEditCard.vue";
 import ExperienceDocsHistory from "./ExperienceDocsHistory.vue";
 import ExperienceMembers from "./ExperienceMembers.vue";
+import MemoryList from "./MemoryList.vue";
 import { line_diff } from "./experience-diff.js";
 import { hold_selection } from "./file-preview.js";
-import { memory_body, memory_expiry, numbered_lines, renewed_day, with_expiry } from "./experience-docs.js";
+import { MEMORY_DAYS, MEMORY_RENEW_DAYS, memory_body, memory_expiry, numbered_lines, renewed_day, short_expiry_day, with_expiry } from "./experience-docs.js";
 import { t } from "./i18n.js";
 import { is_moss_room } from "./moss.js";
 import { load_prompts } from "./system-prompts-store.js";
@@ -54,54 +55,100 @@ function took(result) {
 const draft = ref(null);
 // A save on its way: its text shows at once and goes back to the draft only if the write fails.
 const saving = ref(null);
-// Memory card editing & optimistic queue (each save commits immediately without touching any strategy draft).
-const expired_open = ref(false);
-const memory_edit = ref(null);
-const memory_pending = ref(null);
-let memory_queue = Promise.resolve();
-let memory_inflight = 0;
+// Independent host memory (host.jsonl, decoupled from strategy Git).
+const on_memory = computed(() => tab.value === "memory");
+const host_memory = shallowRef(null);
+const host_memory_loading = ref(false);
+const host_memory_highlight = ref("");
+let host_memory_seq = 0;
+function normalize_host_memory(result, error = "") {
+  if (!result || typeof result !== "object") {
+    return {
+      items: [], text: "", revision: "", expected_hash: "",
+      expired_ids: [], resident_ids: [], on_demand_ids: [],
+      resident_bytes: 0, bytes: 0, limit: 1024,
+      resident_text: "", migrated: false, error,
+    };
+  }
+  return {
+    items: Array.isArray(result.items) ? result.items : [],
+    text: result.text || "",
+    revision: result.revision || result.expected_hash || "",
+    expected_hash: result.expected_hash || result.revision || "",
+    expired_ids: Array.isArray(result.expired_ids) ? result.expired_ids : [],
+    resident_ids: Array.isArray(result.resident_ids) ? result.resident_ids : [],
+    on_demand_ids: Array.isArray(result.on_demand_ids) ? result.on_demand_ids : [],
+    resident_bytes: Number(result.resident_bytes) || 0,
+    bytes: Number(result.bytes) || 0,
+    limit: Number(result.limit) || 1024,
+    resident_text: result.resident_text || "",
+    migrated: Boolean(result.migrated),
+    error,
+  };
+}
+async function read_host_memory() {
+  const token = ++host_memory_seq;
+  host_memory_loading.value = true;
+  try {
+    // Call local_request("settings") directly so receive_experience never overwrites host_experience.documents.
+    const res = await bridge.local_request("settings", { experience: { action: "memory", operation: "view" } });
+    if (token !== host_memory_seq) return;
+    host_memory.value = normalize_host_memory(res?.host_experience);
+  } catch (error) {
+    if (token !== host_memory_seq) return;
+    host_memory.value = host_memory.value
+      ? { ...host_memory.value, error: error.message }
+      : normalize_host_memory(null, error.message);
+  } finally {
+    if (token === host_memory_seq) host_memory_loading.value = false;
+  }
+}
+async function mutate_host_memory(operation, fields = {}) {
+  const revision = host_memory.value?.revision || host_memory.value?.expected_hash || "";
+  if (!revision) {
+    await read_host_memory();
+    bridge.notify("warning", t("请先读取记忆后再试"));
+    return false;
+  }
+  const token = ++host_memory_seq;
+  try {
+    const res = await bridge.local_request("settings", {
+      experience: { action: "memory", operation, revision, ...fields },
+    });
+    if (token !== host_memory_seq) return false;
+    host_memory.value = normalize_host_memory(res?.host_experience);
+    const notice = operation === "delete" ? t("已删除这条记忆。")
+      : operation === "append" ? t("已新增记忆并生效。")
+        : operation === "renew" ? t("已续期至 {date} 并生效。", { date: fields.expires_at })
+          : t("已更新记忆并生效。");
+    bridge.notify("info", notice);
+    return true;
+  } catch (error) {
+    const status = Number(error?.http_status || error?.status || 0);
+    const message = String(error?.message || "");
+    if (status === 409 || error?.code === "memory_conflict" || /已变化|已被外部更新|conflict/i.test(message)) {
+      bridge.notify("warning", t("记忆已变化，已重新读取最新版本，请再试一次。"));
+      await read_host_memory();
+    } else {
+      bridge.notify("error", error.message);
+    }
+    return false;
+  }
+}
+const append_host_memory = payload => mutate_host_memory("append", payload);
+const edit_host_memory = payload => mutate_host_memory("edit", payload);
+const delete_host_memory = payload => mutate_host_memory("delete", payload);
+const renew_host_memory = payload => mutate_host_memory("renew", payload);
+watch(on_memory, active => { if (active) void read_host_memory(); }, { immediate: true });
 
-const text_of = name => {
-  if (name === "memory" && memory_pending.value !== null) return memory_pending.value;
-  return saving.value?.document === name ? saving.value.text : docs.value?.[name] || "";
-};
+const text_of = name => saving.value?.document === name ? saving.value.text : docs.value?.[name] || "";
 const committed_of = name => docs.value?.committed?.[name] ?? docs.value?.[name] ?? "";
 const changed = computed(() => new Set(saving.value?.document === "strategy" ? [] : docs.value?.changed_lines || []));
 // 版本's dot: an official update waits to be merged into this branch; only on 策略.
 const update_pending = computed(() => tab.value === "strategy" && Boolean(docs.value?.official_update?.pending));
 const ready = computed(() => Boolean(docs.value));
 const dirty_count = computed(() => docs.value?.dirty?.count || 0);
-const expired = computed(() => new Set(saving.value?.document === "memory" || memory_pending.value !== null ? [] : docs.value?.expired_lines || []));
-const today_day = () => {
-  const now = new Date();
-  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
-};
-const memory_items = computed(() => {
-  const raw_lines = text_of("memory") ? text_of("memory").split("\n") : [];
-  const today = today_day();
-  const counts = new Map();
-  return raw_lines.map((raw, index) => {
-    const trimmed = raw.trim();
-    if (!trimmed) return null;
-    const expiry = memory_expiry(raw);
-    const seen = counts.get(raw) || 0;
-    counts.set(raw, seen + 1);
-    const is_expired = memory_pending.value !== null
-      ? Boolean(expiry && expiry < today)
-      : expired.value.has(index + 1);
-    return {
-      key: `${raw}#${seen}`,
-      no: index + 1,
-      index,
-      raw,
-      body: memory_body(raw),
-      expiry,
-      expired: is_expired,
-    };
-  }).filter(Boolean);
-});
-const valid_memories = computed(() => memory_items.value.filter(item => !item.expired));
-const expired_memories = computed(() => memory_items.value.filter(item => item.expired));
+const expired = computed(() => new Set(saving.value?.document === "memory" ? [] : docs.value?.expired_lines || []));
 const draft_rows = computed(() => Math.max(18, (draft.value?.text.split("\n").length || 1) + 2));
 const lines = computed(() => numbered_lines(text_of(tab.value)).map(line => ({
   ...line,
@@ -210,14 +257,9 @@ const pending_lines = computed(() => new Set([...pending_runs.value.by_line.keys
 // A heading whose lines have uncommitted changes carries an orange dot.
 const member_outline = shallowRef([]);
 const outline = computed(() => {
+  if (on_memory.value) return [];
   if (on_members.value) return member_outline.value.map(item => ({ ...item, level: 2 }));
   if (!ready.value) return [];
-  if (tab.value === "memory") {
-    return [
-      { id: valid_memories.value.length ? "docs-memory-active" : "", label: t("有效 · {count}", { count: valid_memories.value.length }), level: 2, pending: false },
-      { id: expired_memories.value.length ? "docs-memory-expired" : "", label: t("已到期 · {count}", { count: expired_memories.value.length }), level: 2, pending: false },
-    ];
-  }
   const headings = lines.value.filter(line => line.heading >= 2 && line.heading <= 3);
   return headings.map((line, index) => {
     const end = headings[index + 1]?.no ?? lines.value.length + 2;
@@ -229,7 +271,6 @@ const outline = computed(() => {
 const page = ref(null);
 const current_section = ref("");
 function jump(id) {
-  if (id === "docs-memory-expired") expired_open.value = true;
   nextTick(() => {
     const target = id && document.getElementById(id);
     if (!target) return;
@@ -248,10 +289,14 @@ function spy() {
   current_section.value = found;
 }
 const TARGET_REF = /^v([1-9]\d*):(strategy|memory):([1-9]\d*)(?:-([1-9]\d*))?$/;
+const MEMORY_ID_REF = /^memory:(m[a-z0-9]+)$/;
 const target_lines = ref(null);
 let target_timer = 0, applied_target_seq = 0;
 function parse_target(id) {
-  const match = typeof id === "string" ? TARGET_REF.exec(id.trim()) : null;
+  const value = typeof id === "string" ? id.trim() : "";
+  const id_match = MEMORY_ID_REF.exec(value);
+  if (id_match) return { memory_id: id_match[1], tab: "memory" };
+  const match = TARGET_REF.exec(value);
   if (!match) return null;
   const start = Number(match[3]), end = Number(match[4] || match[3]);
   return { version: Number(match[1]), tab: match[2], start, end: Math.max(start, end) };
@@ -277,10 +322,19 @@ function map_target_range(parsed) {
 }
 async function apply_target() {
   const target = props.target;
-  if (!target?.id || !ready.value || target.seq === applied_target_seq) return;
+  if (!target?.id || target.seq === applied_target_seq) return;
   const parsed = parse_target(target.id);
+  if (!parsed) { applied_target_seq = target.seq; return; }
+  if (parsed.memory_id) {
+    applied_target_seq = target.seq;
+    draft.value = null;
+    tab.value = "memory";
+    host_memory_highlight.value = parsed.memory_id;
+    if (!host_memory.value) void read_host_memory();
+    return;
+  }
+  if (!ready.value) return;
   applied_target_seq = target.seq;
-  if (!parsed) return;
   draft.value = null;
   tab.value = parsed.tab;
   await nextTick();
@@ -547,19 +601,7 @@ function switch_branch(name) {
 const can_edit = computed(() => ready.value);
 function start_edit() {
   if (!can_edit.value || saving.value) return;
-  if (tab.value === "memory") { start_add_memory(); return; }
   draft.value = { document: tab.value, text: text_of(tab.value) };
-}
-function start_add_memory() {
-  if (!ready.value || !docs.value?.active) return;
-  memory_edit.value = { mode: "add", key: "", raw: "", index: -1, text: "", expiry: renewed_day() };
-}
-function start_edit_memory(item) {
-  if (!ready.value || !docs.value?.active) return;
-  memory_edit.value = { mode: "edit", key: item.key, raw: item.raw, index: item.index, text: item.body, expiry: item.expiry || renewed_day() };
-}
-function cancel_memory_edit() {
-  memory_edit.value = null;
 }
 
 /** Writes one document into the branch's workspace against the revision it was read at; a stale revision is refused, never retried. */
@@ -582,83 +624,6 @@ function save_draft() {
   draft.value = null;
   save(current.document, current.text, current);
 }
-function locate_memory_row(rows, target) {
-  const exact = rows.indexOf(target.raw);
-  if (exact >= 0) return exact;
-  if (target.index >= 0 && target.index < rows.length) return target.index;
-  return -1;
-}
-/**
- * Queue memory mutations so rapid clicks never collide on a stale revision.
- * Each write commits ONLY memory (leaving any uncommitted strategy draft untouched).
- */
-function commit_memory_change(mutate, notice, summary) {
-  if (!docs.value?.active) return;
-  const optimistic_rows = (text_of("memory") ? text_of("memory").split("\n") : []).filter(line => line.trim());
-  const next_optimistic = mutate([...optimistic_rows]).filter(line => line.trim()).join("\n");
-  memory_pending.value = next_optimistic;
-  memory_inflight += 1;
-  memory_queue = memory_queue.then(async () => {
-    try {
-      const current_docs = docs.value;
-      if (!current_docs?.active) return;
-      const base_rows = current_docs.memory ? current_docs.memory.split("\n") : [];
-      const next_text = mutate([...base_rows]).filter(line => line.trim()).join("\n");
-      if (next_text === current_docs.memory) {
-        if (notice) bridge.notify("info", notice);
-        return;
-      }
-      took(await bridge.manage_experience({
-        action: "document_save",
-        branch: current_docs.branch,
-        revision: current_docs.revision,
-        memory: next_text,
-        commit: true,
-        ...(summary ? { summary } : {}),
-      }));
-      if (notice) bridge.notify("info", notice);
-    } catch (error) {
-      bridge.notify("error", error.message);
-      await read();
-    } finally {
-      memory_inflight -= 1;
-      if (memory_inflight <= 0) {
-        memory_inflight = 0;
-        memory_pending.value = null;
-      }
-    }
-  });
-}
-function save_memory_edit() {
-  const current = memory_edit.value;
-  if (!current) return;
-  const clean_body = current.text.replace(/\s*\r?\n\s*/g, " ").trim();
-  if (!clean_body) {
-    bridge.notify("warning", t("请填写记忆内容。"));
-    return;
-  }
-  const line = with_expiry(clean_body, current.expiry || renewed_day());
-  memory_edit.value = null;
-  if (current.mode === "add") {
-    commit_memory_change(rows => [line, ...rows], t("已新增记忆并生效。"), t("新增记忆"));
-  } else {
-    commit_memory_change(rows => {
-      const pos = locate_memory_row(rows, current);
-      if (pos >= 0) rows[pos] = line;
-      return rows;
-    }, t("已更新记忆并生效。"), t("更新记忆"));
-  }
-}
-const renew = item => commit_memory_change(rows => {
-  const pos = locate_memory_row(rows, item);
-  if (pos >= 0) rows[pos] = with_expiry(rows[pos], renewed_day());
-  return rows;
-}, t("已续期 14 天并生效。"), t("续期记忆"));
-const remove = item => commit_memory_change(rows => {
-  const pos = locate_memory_row(rows, item);
-  if (pos >= 0) rows.splice(pos, 1);
-  return rows;
-}, t("已删除这条记忆。"), t("删除记忆"));
 /** 版本 (and the branch bar) open the version panel; with an official update waiting, on that update. */
 function open_history(entry = update_pending.value ? "__update" : "") {
   history_entry.value = entry;
@@ -701,19 +666,19 @@ const deleted_label = mark => mark.kind === "pending" ? t("未提交：删 {coun
 <template>
   <section ref="page" class="experience-page docs-page" :aria-label="t('经验')">
     <nav class="experience-nav docs-nav" :aria-label="t('经验')">
-      <UButton class="docs-outline-button" icon="i-lucide-list-tree" :label="t('大纲')" size="sm" color="neutral" variant="ghost" :disabled="!outline.length" @click="outline_open = true" />
+      <UButton v-if="!on_memory" class="docs-outline-button" icon="i-lucide-list-tree" :label="t('大纲')" size="sm" color="neutral" variant="ghost" :disabled="!outline.length" @click="outline_open = true" />
       <button v-for="name in TABS" :key="name" type="button" class="experience-nav-item" :aria-current="tab === name ? 'page' : undefined"
         :disabled="Boolean(draft)" @click="tab = name">{{ TAB_LABELS[name]() }}</button>
-      <div class="docs-tools">
+      <div v-if="!on_memory" class="docs-tools">
         <button type="button" class="docs-branch" :class="{ 'is-dirty': dirty_count && !on_members }" :disabled="on_members || !ready || Boolean(draft)"
           :title="on_members ? t('只用于策略和记忆') : branch_title" @click="open_history()">
           <UIcon name="i-lucide-git-branch" /><span>{{ branch_label }}</span>
         </button>
         <UButton class="docs-moss-button" icon="i-lucide-bot" :label="t('交给 MOSS')" :aria-label="t('交给 MOSS')" size="sm" color="neutral" variant="ghost" :disabled="!notes_tab || !annotations.length || !has_moss"
           :title="!has_moss ? t('配置 MOSS 后可用') : notes_tab && annotations.length ? t('把 {count} 条批注作为引用交给 MOSS', { count: annotations.length }) : t('在策略里选中文字写批注后可用')" @click="hand_to_moss" />
-        <UButton :icon="tab === 'memory' ? 'i-lucide-plus' : 'i-lucide-pencil'" :label="tab === 'memory' ? t('新增') : t('编辑')" size="sm" color="neutral" variant="ghost"
-          :disabled="on_members || !can_edit || Boolean(draft) || Boolean(saving) || (tab === 'memory' && (!docs?.active || Boolean(memory_edit)))"
-          :title="on_members ? t('只用于策略和记忆') : tab === 'memory' && !docs?.active ? t('先在策略保存第 1 版后可用') : undefined" @click="start_edit" />
+        <UButton icon="i-lucide-pencil" :label="t('编辑')" size="sm" color="neutral" variant="ghost"
+          :disabled="on_members || !can_edit || Boolean(draft) || Boolean(saving)"
+          :title="on_members ? t('只用于策略和记忆') : undefined" @click="start_edit" />
         <span class="docs-history-button">
           <UButton icon="i-lucide-history" :label="t('版本')" size="sm" color="neutral" variant="ghost" :disabled="on_members || !ready || Boolean(draft)"
             :title="on_members ? t('只用于策略和记忆') : update_pending ? t('有新版待合入') : undefined" @click="open_history()" />
@@ -728,8 +693,8 @@ const deleted_label = mark => mark.kind === "pending" ? t("未提交：删 {coun
             :disabled="!item.id" @click="outline_open = false; jump(item.id)"><span>{{ item.label }}</span><span v-if="item.noted" class="docs-note-dot" :title="t('有批注')" /><span v-if="item.pending" class="docs-pending-dot" :title="t('有未提交的改动')" /></button>
       </template>
     </USlideover>
-    <div class="docs-body">
-      <aside class="docs-outline" :aria-label="t('大纲')">
+    <div class="docs-body" :class="{ 'is-memory-tab': on_memory }">
+      <aside v-if="!on_memory" class="docs-outline" :aria-label="t('大纲')">
         <template v-if="outline.length">
           <button v-for="item in outline" :key="item.label + item.id" type="button" class="docs-outline-item" :class="[`is-level-${item.level}`, { 'is-current': item.id && item.id === current_section }]"
             :disabled="!item.id" @click="jump(item.id)"><span>{{ item.label }}</span><span v-if="item.noted" class="docs-note-dot" :title="t('有批注')" /><span v-if="item.pending" class="docs-pending-dot" :title="t('有未提交的改动')" /></button>
@@ -737,7 +702,20 @@ const deleted_label = mark => mark.kind === "pending" ? t("未提交：删 {coun
         <template v-else-if="!ready"><USkeleton v-for="index in 5" :key="index" class="h-4 w-3/4" /></template>
       </aside>
       <div class="docs-main">
-        <ExperienceMembers v-if="on_members" @outline="member_outline = $event" />
+        <MemoryList v-if="on_memory"
+          window-kind="host"
+          :memory="host_memory"
+          :loading="host_memory_loading"
+          :editable="true"
+          :default-expiry-days="30"
+          :highlight-id="host_memory_highlight"
+          :reload="read_host_memory"
+          :append="append_host_memory"
+          :edit="edit_host_memory"
+          :remove="delete_host_memory"
+          :renew="renew_host_memory"
+          @open-message="emit('open-message', $event)" />
+        <ExperienceMembers v-else-if="on_members" @outline="member_outline = $event" />
         <div v-else-if="!ready" class="experience-section" role="status" :aria-label="t('正在读取…')">
           <USkeleton v-for="index in 6" :key="index" class="h-5 w-full" />
         </div>
@@ -752,88 +730,6 @@ const deleted_label = mark => mark.kind === "pending" ? t("未提交：删 {coun
           <textarea v-model="draft.text" class="docs-field" :rows="draft_rows" spellcheck="false" :aria-label="TAB_LABELS[draft.document]()" />
           <p class="docs-hint docs-editor-foot">{{ docs.active ? t("保存只记在工作区，到“版本”里提交后主持人才收到。") : t("首次保存即作为第 1 版发给主持人。") }}</p>
         </form>
-        <div v-else-if="tab === 'memory'" class="memory-board">
-          <form v-if="memory_edit?.mode === 'add'" class="memory-card is-editing" @submit.prevent="save_memory_edit">
-            <textarea v-model="memory_edit.text" class="memory-edit-input" rows="2" autofocus :placeholder="t('写下一条需要主持人记住的观察或事实')" :aria-label="t('记忆内容')" />
-            <div class="memory-edit-foot">
-              <label class="memory-expiry-picker">
-                <span>{{ t("到期") }}</span>
-                <input v-model="memory_edit.expiry" type="date" :aria-label="t('到期日期')" />
-              </label>
-              <div class="docs-actions">
-                <UButton color="neutral" variant="ghost" size="xs" :label="t('取消')" @click="cancel_memory_edit" />
-                <UButton type="submit" size="xs" :label="t('保存')" />
-              </div>
-            </div>
-          </form>
-          <div v-if="!valid_memories.length && !expired_memories.length && memory_edit?.mode !== 'add'" class="experience-group experience-empty-card is-first">
-            <strong>{{ t("还没有记忆") }}</strong>
-            <p>{{ t("主持人记下的观察经你确认后出现在这里，到期后不再发给主持人。") }}</p>
-            <UButton v-if="docs?.active" class="mt-3" icon="i-lucide-plus" size="sm" :label="t('新增')" @click="start_add_memory" />
-          </div>
-          <div v-if="valid_memories.length" id="docs-memory-active" class="memory-list" :aria-label="t('有效记忆')">
-            <article v-for="item in valid_memories" :key="item.key" class="memory-card" :class="{ 'is-editing': memory_edit?.mode === 'edit' && memory_edit.key === item.key }">
-              <form v-if="memory_edit?.mode === 'edit' && memory_edit.key === item.key" @submit.prevent="save_memory_edit">
-                <textarea v-model="memory_edit.text" class="memory-edit-input" rows="2" autofocus :aria-label="t('记忆内容')" />
-                <div class="memory-edit-foot">
-                  <label class="memory-expiry-picker">
-                    <span>{{ t("到期") }}</span>
-                    <input v-model="memory_edit.expiry" type="date" :aria-label="t('到期日期')" />
-                  </label>
-                  <div class="docs-actions">
-                    <UButton color="neutral" variant="ghost" size="xs" :label="t('取消')" @click="cancel_memory_edit" />
-                    <UButton type="submit" size="xs" :label="t('保存')" />
-                  </div>
-                </div>
-              </form>
-              <template v-else>
-                <p class="memory-text">{{ item.body }}</p>
-                <footer class="memory-meta">
-                  <small v-if="item.expiry" class="docs-expiry">{{ t("至 {date}", { date: item.expiry }) }}</small>
-                  <span class="memory-actions">
-                    <UButton size="xs" color="neutral" variant="ghost" :label="t('编辑')" :disabled="!docs?.active" @click="start_edit_memory(item)" />
-                    <UButton size="xs" color="neutral" variant="ghost" :label="t('续期')" :title="t('延长 14 天')" :disabled="!docs?.active" @click="renew(item)" />
-                    <UButton size="xs" color="error" variant="ghost" :label="t('删除')" :disabled="!docs?.active" @click="remove(item)" />
-                  </span>
-                </footer>
-              </template>
-            </article>
-          </div>
-          <section v-if="expired_memories.length" id="docs-memory-expired" class="memory-expired-section">
-            <button type="button" class="memory-expired-toggle" :aria-expanded="expired_open" @click="expired_open = !expired_open">
-              <UIcon name="i-lucide-chevron-down" class="docs-line-chevron" :class="{ 'is-open': expired_open }" aria-hidden="true" />
-              <span>{{ t("已到期 · {count}", { count: expired_memories.length }) }}</span>
-            </button>
-            <div v-if="expired_open" class="memory-list">
-              <article v-for="item in expired_memories" :key="item.key" class="memory-card is-expired" :class="{ 'is-editing': memory_edit?.mode === 'edit' && memory_edit.key === item.key }">
-                <form v-if="memory_edit?.mode === 'edit' && memory_edit.key === item.key" @submit.prevent="save_memory_edit">
-                  <textarea v-model="memory_edit.text" class="memory-edit-input" rows="2" autofocus :aria-label="t('记忆内容')" />
-                  <div class="memory-edit-foot">
-                    <label class="memory-expiry-picker">
-                      <span>{{ t("到期") }}</span>
-                      <input v-model="memory_edit.expiry" type="date" :aria-label="t('到期日期')" />
-                    </label>
-                    <div class="docs-actions">
-                      <UButton color="neutral" variant="ghost" size="xs" :label="t('取消')" @click="cancel_memory_edit" />
-                      <UButton type="submit" size="xs" :label="t('保存')" />
-                    </div>
-                  </div>
-                </form>
-                <template v-else>
-                  <p class="memory-text">{{ item.body }}</p>
-                  <footer class="memory-meta">
-                    <small v-if="item.expiry" class="docs-expiry is-expired">{{ t("至 {date}", { date: item.expiry }) }}</small>
-                    <span class="memory-actions">
-                      <UButton size="xs" color="neutral" variant="ghost" :label="t('编辑')" :disabled="!docs?.active" @click="start_edit_memory(item)" />
-                      <UButton size="xs" color="neutral" variant="ghost" :label="t('续期')" :title="t('延长 14 天')" :disabled="!docs?.active" @click="renew(item)" />
-                      <UButton size="xs" color="error" variant="ghost" :label="t('删除')" :disabled="!docs?.active" @click="remove(item)" />
-                    </span>
-                  </footer>
-                </template>
-              </article>
-            </div>
-          </section>
-        </div>
         <div v-else-if="!lines.length && !rows.length" class="experience-group experience-empty-card is-first">
           <strong>{{ t("策略为空") }}</strong>
           <p>{{ t("点“编辑”写下你的策略。") }}</p>
@@ -852,10 +748,6 @@ const deleted_label = mark => mark.kind === "pending" ? t("未提交：删 {coun
                 <button v-for="mark in tab === 'strategy' ? note_marks.get(row.line.no) || [] : []" :key="mark.note.id" type="button" class="excerpt-mark docs-mark" :class="{ 'is-hover': hovered === mark.note.id }" @mouseenter="hovered = mark.note.id" @mouseleave="hovered = ''"
                   :title="t('批注 {number}：{note}', { number: mark.number, note: mark.note.note })" :aria-label="t('修改批注 {number}', { number: mark.number })" @click.stop="open_mark(mark.note, $event)">{{ mark.number }}</button>
               </span>
-              <span v-if="row.line.expired" class="docs-line-tools">
-                <UButton size="xs" color="neutral" variant="ghost" :label="t('续期')" :title="t('延长 14 天')" :disabled="Boolean(saving)" @click.stop="renew(row.line)" />
-                <UButton size="xs" color="neutral" variant="ghost" :label="t('删除')" :disabled="Boolean(saving)" @click.stop="remove(row.line)" />
-              </span>
               <UIcon v-if="row.hunks.length" name="i-lucide-chevron-down" class="docs-line-chevron" :class="{ 'is-open': row.hunks.some(mark => opened.has(mark.hunk.id)), 'is-pending': row.pending && !row.official }" aria-hidden="true" />
             </li>
             <li v-else class="docs-diff" :class="{ 'is-deleted': !row.hunk.added.length }" :aria-label="row.kind === 'pending' ? t('与上次提交的差异') : t('与官方的差异')">
@@ -872,7 +764,7 @@ const deleted_label = mark => mark.kind === "pending" ? t("未提交：删 {coun
           </template>
         </ol>
       </div>
-      <aside v-if="wide" ref="margin" class="docs-margin" :style="{ minHeight: `${margin_height}px` }" :aria-label="t('批注')">
+      <aside v-if="wide && !on_memory" ref="margin" class="docs-margin" :style="{ minHeight: `${margin_height}px` }" :aria-label="t('批注')">
         <template v-if="notes_tab">
           <article v-for="note in [...shown_notes, ...lost_notes]" :key="note.id" class="docs-margin-note" :class="{ 'is-hover': hovered === note.id, 'is-lost': !note.shown.length }"
             :data-id="note.id" :data-line="note.shown[0]?.start || ''" :style="{ top: `${margin_tops.get(note.id) ?? 0}px` }" @mouseenter="hovered = note.id" @mouseleave="hovered = ''">
@@ -964,8 +856,9 @@ const deleted_label = mark => mark.kind === "pending" ? t("未提交：删 {coun
 /* Outline and text side by side; the page centres the pair the way it centred the text alone. */
 .experience-page.docs-page { padding-inline: max(28px, calc((100% - 1400px) / 2)); }
 .docs-body { display: grid; grid-template-columns: 200px minmax(0, 1fr); gap: 24px; align-items: start; }
+.docs-body.is-memory-tab { grid-template-columns: minmax(0, 1fr); max-width: 880px; width: 100%; margin-inline: auto; }
 /* The notes margin: cards placed beside their lines (layout_margin), hovering one lights its lines and mark. */
-@media (min-width: 1280px) { .docs-body { grid-template-columns: 200px minmax(0, 1fr) 240px; } }
+@media (min-width: 1280px) { .docs-body:not(.is-memory-tab) { grid-template-columns: 200px minmax(0, 1fr) 240px; } }
 .docs-margin { position: relative; }
 .docs-margin-note { position: absolute; left: 0; right: 0; display: grid; gap: 4px; padding: 8px 10px; border: 1px solid var(--ui-border-muted); border-left: 3px solid var(--ui-primary);
   border-radius: 8px; background: var(--ui-bg-elevated, var(--ui-bg)); font-size: 13px; transition: top .15s ease, border-color .15s ease; }

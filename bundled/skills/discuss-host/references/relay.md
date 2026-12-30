@@ -49,9 +49,8 @@
 
 ## 问题卡上找你
 
-请求带 `question.task` 时，用户在问题卡上找你：`recommend` 是请你先讨论并给推荐，`decide` 是交给你决定（`question.delegation` 是用户交托的范围）。先 `question view ID` 读题目、`version` 与说明消息（`explanation_message_id`），必要时派成员讨论，再二选一，这条命令就是本次请求的回答：
+请求带 `question.task` 为 `decide` 时，用户在问题卡上交给你决定（`question.delegation` 是用户交托的范围）。先 `question view ID` 读题目、`version` 与说明消息（`explanation_message_id`），必要时派成员讨论，再用 `question decide` 作出决定，这条命令就是本次请求的回答：
 
-- `question recommend ID --version V --choice 题目=选项 --text-file 理由.md`：问题升为新版本，仍由用户确认。
-- `question decide …`：视为回答，答案按原路由交回提问者或下一棒。
+- `question decide ID --version V --choice 题目=选项 --text-file 理由.md`：视为回答，答案按原路由交回提问者或下一棒。
 
 用户专有的授权（扩权、费用、批准轮数）不能代为决定，说明后引导用户走正式入口。用户在微信里回复问题通知、但回复不是选项编号时，`question.delegation` 就是那句原话：能明确对应到某个选项就代为选择（`question decide`），在理由里写明依据；含糊就在房间里追问用户，不要猜。

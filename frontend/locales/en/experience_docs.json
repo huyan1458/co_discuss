@@ -15,6 +15,10 @@
   "已到期，不再发给主持人": "Expired, no longer sent to the host",
   "至 {date}": "until {date}",
   "延长 14 天": "Extend by 14 days",
+  "从现在起 {count} 天（到 {date}）": "{count} days from now (until {date})",
+  "从现在起 {count} 天（到 {date} · 当前）": "{count} days from now (until {date} · current)",
+  "自定义日期…": "Custom date…",
+  "到期日已是 {date}，未作改动。": "Expiry is already {date}; nothing changed.",
   "退回此版": "Revert to this version",
   "此版本与当前内容相同。": "This version matches the current documents.",
   "{document} · 退回后": "{document} · after reverting",
@@ -181,6 +185,7 @@
   "已更新记忆并生效。": "Memory updated and active.",
   "更新记忆": "Update memory",
   "已续期 14 天并生效。": "Extended by 14 days and active.",
+  "已续期至 {date} 并生效。": "Extended until {date} and active.",
   "续期记忆": "Renew memory",
   "已删除这条记忆。": "Memory deleted.",
   "删除记忆": "Delete memory"

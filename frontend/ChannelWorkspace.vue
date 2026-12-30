@@ -17,8 +17,8 @@ import RoomEmpty from "./RoomEmpty.vue";
 import ComposerModeSwitch from "./ComposerModeSwitch.vue";
 import DiscussionHistory from "./DiscussionHistory.vue";
 import RoomOverview from "./RoomOverview.vue";
-import MossMemoryDialog from "./MossMemoryDialog.vue";
-import { use_moss_room_settings } from "./moss-room-settings.js";
+import MemoryList from "./MemoryList.vue";
+import { clear_resume_room, clear_resume_step, memory_clear_flow_room, use_moss_room_settings } from "./moss-room-settings.js";
 import StewardSettings from "./StewardSettings.vue";
 import MossRail from "./MossRail.vue";
 import MossWindowList, { preload_moss_windows } from "./MossWindowList.vue";
@@ -95,7 +95,7 @@ function order_forget() { order_mode.session.forget(); window.discuss_order.open
 const SHARE_LOCKED = {
   private: { icon: "i-lucide-message-square", title: t("私聊"), text: t("在自己的房间里，可以单独和某个 AI 私聊，看它这次执行的每一步，不打扰其他成员。分享页不包含私聊。") },
   side_chat: { icon: "i-lucide-message-square-dashed", title: t("侧聊"), text: t("在自己的房间里，可以开启只读多轮侧聊追问，不打扰主任务。分享页不包含侧聊。") },
-  memory: { icon: "i-lucide-book-open", title: t("记忆"), text: t("在自己的房间里，这里查看和编辑当前 MOSS 窗口的长期记忆文档（MEMORY.md）。分享页不包含记忆内容。") },
+  memory: { icon: "i-lucide-book-open", title: t("记忆"), text: t("在自己的房间里，这里查看和编辑当前 MOSS 窗口的长期记忆。分享页不包含记忆内容。") },
   scheduler: { icon: "i-lucide-zap", title: t("智能调度记录"), text: t("在自己的房间里，这里按时间列出智能调度对每条消息的判断：选了什么、各选项的概率、模型看到的输入。分享页不包含这些记录。") },
   overview: { icon: "i-lucide-sliders-horizontal", title: t("房间设置"), text: t("在自己的房间里，这里管理成员、模型、强度、项目权限和主持人权限。分享页只能阅读。") },
   files: { icon: "i-lucide-files", title: t("项目文件"), text: t("在自己的房间里，这里浏览项目目录、预览成员改动过的文件。分享页不包含项目文件。") },
@@ -128,6 +128,8 @@ const moss_room_settings = use_moss_room_settings(bridge, () => room.value);
 provide("moss_room_settings", moss_room_settings);
 const moss_memory_editable = computed(() => Boolean(view.value.access?.can_manage) && !room.value?.archived && Boolean(moss_room_settings.state.settings));
 const visited_memory_rooms = reactive(new Set());
+const visited_private_rooms = reactive(new Set());
+const visited_overview_rooms = reactive(new Set());
 // Always remember the active MOSS window from the mounted workspace, even when the mobile sidebar drawer is closed.
 watch(() => steward_room.value ? room.value.id : "", (id) => { if (id) remember_moss_window(id); }, { immediate: true });
 // Register MOSS's connection scope before preloading so opening MOSS does not wipe its own preloaded snapshots.
@@ -597,6 +599,19 @@ watch([() => room.value?.id, () => view.value.tab], ([id, tab], [previous_id, pr
 function pane_of(tab) { return tab === view.value.tab ? "main" : tab === split_tab.value ? "side" : ""; }
 watch(() => [steward_room.value && !is_bot_window.value && !share.value, room.value?.id, pane_of("memory")], ([eligible, id, pane]) => {
   if (eligible && id && pane) visited_memory_rooms.add(id);
+}, { immediate: true });
+watch(() => [!share.value, room.value?.id, pane_of("private")], ([eligible, id, pane]) => {
+  if (eligible && id && pane) {
+    // Keep only the current room alive so switching rooms never retains stale private transcripts.
+    if (visited_private_rooms.size && !visited_private_rooms.has(id)) visited_private_rooms.clear();
+    visited_private_rooms.add(id);
+  }
+}, { immediate: true });
+watch(() => [room.value?.id, pane_of("overview")], ([id, pane]) => {
+  if (id && pane) {
+    if (visited_overview_rooms.size && !visited_overview_rooms.has(id)) visited_overview_rooms.clear();
+    visited_overview_rooms.add(id);
+  }
 }, { immediate: true });
 function pane_class(tab) { return split_tab.value ? `channel-split-pane is-${pane_of(tab) || "main"}` : ""; }
 /** Open an unused tab on the right without changing the main tab. */
@@ -1322,14 +1337,14 @@ function resize_nav_by_key(event) {
             <div class="channel-split-divider" role="separator" tabindex="0" aria-orientation="vertical" :aria-label="t('调整分屏宽度')" :aria-valuenow="Math.round(split_ratio * 100)" @pointerdown="start_split_resize" @pointermove="resize_split" @pointerup="finish_split_resize" @pointercancel="finish_split_resize" @keydown="resize_split_by_key"></div>
           </template>
           <div v-if="tab_drag_zone" class="channel-split-drop" :class="{ 'is-over': tab_drag.over }" :style="tab_drag_zone"><span>{{ t('松开以在右侧打开「{tab}」', { tab: tab_drag.label }) }}</span></div>
-        <ChannelDiscussion ref="discussion_view" :class="pane_class('discussion')" v-show="pane_of('discussion')" :room-return="room_return && room?.id === room_return.target ? room_return : null" @detail="open_detail" @edit="modal = 'edit'" @open-room-message="open_quoted_message" @return-room="return_to_room" @dismiss-room-return="room_return = null" />
+        <ChannelDiscussion ref="discussion_view" :class="[pane_class('discussion'), { 'is-pane-hidden': !pane_of('discussion') }]" :inert="!pane_of('discussion') || undefined" :aria-hidden="!pane_of('discussion') || undefined" :room-return="room_return && room?.id === room_return.target ? room_return : null" @detail="open_detail" @edit="modal = 'edit'" @open-room-message="open_quoted_message" @return-room="return_to_room" @dismiss-room-return="room_return = null" />
         <div v-if="share && SHARE_LOCKED[view.tab]" class="content-page channel-share-locked" role="tabpanel" :aria-label="SHARE_LOCKED[view.tab].title">
           <div class="channel-share-locked-sample" aria-hidden="true"><div v-for="row in SHARE_SAMPLE_ROWS" :key="row" class="channel-share-locked-row" :style="{ width: `${row}%` }"></div></div>
           <div class="channel-share-locked-note"><UIcon :name="SHARE_LOCKED[view.tab].icon" /><h2>{{ SHARE_LOCKED[view.tab].title }}</h2><p>{{ SHARE_LOCKED[view.tab].text }}</p>
             <UButton :to="share.home" target="_blank" rel="noopener noreferrer" icon="i-lucide-sparkles" :label="t('用自己的 AI 开一个房间')" color="primary" /></div>
         </div>
-        <div :class="pane_class('overview')" v-else-if="pane_of('overview')" v-keep-reading class="content-page merged-page" role="tabpanel" :aria-label="t('房间')">
-          <RoomOverview />
+        <div :class="[pane_class('overview'), { 'is-pane-hidden': !pane_of('overview') }]" v-else-if="pane_of('overview') || visited_overview_rooms.has(room.id)" :inert="!pane_of('overview') || undefined" :aria-hidden="!pane_of('overview') || undefined" v-keep-reading class="content-page merged-page" role="tabpanel" :aria-label="t('房间')">
+          <RoomOverview :key="room.id" />
           <TopicPanel v-if="!free_room" section="access" @open="modal = $event" @detail="open_detail" />
         </div>
         <div :class="pane_class('timeline')" v-if="pane_of('timeline')" v-keep-reading class="content-page merged-page" role="tabpanel" :aria-label="t('执行')">
@@ -1347,17 +1362,25 @@ function resize_nav_by_key(event) {
           <p v-else class="channel-files-unset" role="status">{{ t("当前未设置项目目录") }}</p>
         </div>
         <div :class="pane_class('memory')" v-if="steward_room && !is_bot_window && !share && (pane_of('memory') || visited_memory_rooms.has(room.id))" v-show="pane_of('memory')" class="content-page channel-memory-page" role="tabpanel" :aria-label="t('记忆')">
-          <MossMemoryDialog :key="`tab-mem-${room.id}`" embedded :active="Boolean(pane_of('memory')) && !middle_page"
-            :window-kind="room.system_kind" :window-title="moss_page_title"
-            :memory="moss_room_settings.state.memory" :loading="moss_room_settings.state.memory_loading"
+          <MemoryList :key="`tab-mem-${room.id}`"
+            paged
+            :window-kind="room.system_kind"
+            :memory="moss_room_settings.state.memory"
+            :loading="moss_room_settings.state.memory_loading"
             :editable="moss_memory_editable"
-            :save="moss_room_settings.save_memory" :reload="moss_room_settings.reload_memory" />
+            :clear-flow="memory_clear_flow_room === room.id"
+            :reload="moss_room_settings.reload_memory"
+            :append="moss_room_settings.append_memory"
+            :edit="moss_room_settings.edit_memory"
+            :remove="moss_room_settings.delete_memory"
+            :renew="moss_room_settings.renew_memory"
+            @return-clear="(payload) => { memory_clear_flow_room = ''; clear_resume_step = payload?.step === 2 ? 2 : 1; clear_resume_room = room.id; act('tab', 'overview'); }" />
         </div>
         <div :class="pane_class('scheduler')" v-if="pane_of('scheduler') && !share" v-keep-reading class="content-page merged-page">
           <SchedulerLog :key="room.id" @detail="open_detail" />
         </div>
-        <div :class="pane_class('private')" v-if="pane_of('private') && !share" v-keep-reading class="content-page private-page">
-          <PrivateChat :key="room.id" @click="open_message_ref($event, open_detail)" />
+        <div :class="[pane_class('private'), { 'is-pane-hidden': !pane_of('private') }]" v-if="!share && (pane_of('private') || visited_private_rooms.has(room.id))" :inert="!pane_of('private') || undefined" :aria-hidden="!pane_of('private') || undefined" v-keep-reading class="content-page private-page">
+          <PrivateChat :key="room.id" :active="Boolean(pane_of('private')) && !middle_page" @click="open_message_ref($event, open_detail)" />
         </div>
         <div :class="pane_class('side_chat')" v-if="pane_of('side_chat') && !share" v-keep-reading class="content-page private-page w-full min-w-0">
           <SideChat :key="room.id" />
@@ -1455,7 +1478,19 @@ function resize_nav_by_key(event) {
 
 <style scoped>
 .composer-card-anchor { position: relative; z-index: 1; min-width: 0; }
-.channel-memory-page { padding: 0; overflow: hidden; display: flex; flex-direction: column; min-height: 0; height: 100%; }
+:global(html[data-theme^="channel"] .content-page.channel-memory-page) {
+  padding: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  height: 100%;
+  scrollbar-gutter: auto;
+}
+:global(html[data-theme^="channel"] .content-page.channel-memory-page > *) {
+  max-width: none;
+  margin-inline: 0;
+}
 .steward-setup-page { display: grid; justify-items: center; gap: 10px; width: min(100%, 720px); margin-inline: auto; padding: clamp(20px, 6vh, 64px) 18px 24px; text-align: center; }
 .steward-setup-page > h2 { margin: 0; color: var(--ui-text-highlighted); font-size: 22px; font-weight: 650; }
 .steward-setup-page > p { max-width: 30em; margin: 0 0 6px; color: var(--ui-text-muted); font-size: 14px; line-height: 1.6; }

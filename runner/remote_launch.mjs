@@ -379,8 +379,8 @@ export function run_launch_command({ command, input, browser, device, member_cre
     const media = MEDIA_ROOM_COMMANDS.includes(command);
     const patch = command === 'room-patch';
     const hire = command === 'room-invite' && input?.service;
-    const structured_status = media || patch || hire || command === 'room-daemons' || ['room-handover', 'room-handover-unlock'].includes(command) || (command === 'settings' && input?.experience);
-    if (command === 'settings' && input?.experience && (!device || member_credential || process.env.DISCUSS_ACCESS_FILE ||
+    const structured_status = command === 'steward-memory' || media || patch || hire || command === 'room-daemons' || ['room-handover', 'room-handover-unlock'].includes(command) || (command === 'settings' && input?.experience);
+    if ((command === 'steward-memory' || command === 'settings' && input?.experience) && (!device || member_credential || process.env.DISCUSS_ACCESS_FILE ||
         Object.hasOwn(input, '_moss_owner') || Object.hasOwn(input, 'access_file') || Object.hasOwn(input, 'token')))
       return resolve({ status: 403, body: { code: 'owner_required', error: t('只有用户能管理经验。') } });
     const refuse_patch = () => ({ status: 403, body: { code: 'owner_required', error: t('应用或撤销补丁须使用房间控制凭据') } });
