@@ -2,6 +2,13 @@
 
 This changelog records major changes by npm package version. Entries before 0.5.0 cover selected milestones. The Chinese edition is available in `CHANGELOG.zh-CN.md`. The version number at the top left of the website links to the changelog.
 
+## 0.7.46 (2026-12-30 19:40)
+
+- Changed: Host and MOSS memories are now managed as individual entries with always-on or on-demand loading, search, renewal, and automatic migration.
+- Changed: Question cards no longer start new recommendations; answer directly, let the host decide, or skip (existing recommendations remain handled).
+- New: Added an enterprise ATS and referrals sub-workflow to the “Job Hunter” workflow.
+- Changed: Memory and rule expiry now supports quick day presets or custom date selection when renewing.
+
 ## 0.7.45 (2026-12-30 14:46)
 
 - Changed: The “Scheduling” tab is now shown only in MOSS group windows and hidden in main and direct-message windows.
