@@ -1021,7 +1021,7 @@ export function free_task_files(config, member, execution, binding, { session = 
   // The adapters build their command allow rules from extra_commands, so every command added to subcommands below
   // must be listed here too, or a restricted software refuses it (MOSS Direct messages could not run channel send).
   const steward_commands = config.steward || config.steward_private ? ['channel send', 'room dispatches',
-    ...(config.steward ? ['launch experience-moss'] : []), 'launch host-control create-room', 'launch host-control room-post',
+    ...(config.steward ? ['launch experience-moss','memory delete'] : []), 'launch host-control create-room', 'launch host-control room-post',
     'launch host-control windows', ...MEMORY_COMMANDS] : [];
   if (execution.restricted_group_report) steward_commands.splice(0, steward_commands.length, 'launch host-control room-post');
   // The expert this member plays keeps its own knowledge, which only it may write (its project access stays as set).

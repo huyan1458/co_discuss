@@ -5212,6 +5212,7 @@ const composer_dock = ref(null);
 // hint line, the browser's toolbars on a phone) changes nothing, where an exact copy moved the cards with every pixel.
 const COMPOSER_ROOM_STEP = 24;
 let composer_height = -1;
+let dock_overflowing = false;
 /** Measure the composer dock and keep the transcript's bottom clearance in sync; ignore hidden (0px) layouts. */
 function sync_composer_height(dock = composer_dock.value) {
   if (!dock || !dock.offsetHeight) return;
@@ -5219,10 +5220,13 @@ function sync_composer_height(dock = composer_dock.value) {
   const card = dock.querySelector(".question-card");
   const float = card ? Math.ceil(card.getBoundingClientRect().bottom - dock.getBoundingClientRect().top) : 0;
   dock.style.setProperty("--channel-float-height", `${float}px`);
-  // The keyboard just capped the dock below its content: open on the draft's end and the send key, not on the files above.
-  if (dock.scrollHeight > dock.clientHeight && dock.contains(document.activeElement)) {
+  // When the keyboard first caps the dock below its content, open on the draft's end and the send key instead of the
+  // files above; do not pull the dock back down once the user has scrolled it themselves.
+  const overflowing = dock.scrollHeight > dock.clientHeight + 1;
+  if (overflowing && !dock_overflowing && dock.contains(document.activeElement)) {
     dock.scrollTop = dock.scrollHeight;
   }
+  dock_overflowing = overflowing;
   const overflow_top = Math.min(0, parseFloat(getComputedStyle(dock).marginTop) || 0);
   const height = Math.ceil((dock.offsetHeight + overflow_top) / COMPOSER_ROOM_STEP) * COMPOSER_ROOM_STEP;
   if (height === composer_height) return;

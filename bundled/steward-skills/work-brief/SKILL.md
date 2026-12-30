@@ -1,6 +1,6 @@
 ---
 name: work-brief
-description: "仅在主理人窗口使用/勾选。纯平台个人工作参谋技能：维护工作区 NOW.md，按早晚定时职责读取房间总览与晨报原文，经两步发送向已绑定 QQ 输出简报与对账。Main steward window only. Pure-platform personal work advisor skill: maintain workspace NOW.md, run morning focus and evening reconciliation from rooms-overview, and deliver concise digests to bound QQ via two-step channel send."
+description: "仅在主理人窗口使用/勾选。纯平台个人工作参谋技能：维护主理人五组记忆，按早晚定时职责读取房间总览与晨报原文，经两步发送向已绑定 QQ 输出简报与对账。Main steward window only. Pure-platform personal work advisor skill: maintain five groups of main-window memories, run morning focus and evening reconciliation from rooms-overview, and deliver concise digests to bound QQ via two-step channel send."
 ---
 # 工作参谋与早晚复盘（work-brief）
 
@@ -8,37 +8,30 @@ description: "仅在主理人窗口使用/勾选。纯平台个人工作参谋�
 
 由 MOSS 主理人按早晚定时职责或房主明确交代调用。纯平台、零外部依赖，不扫全量历史聊天、不自动开房派活。
 
-## 一、工作区文件与隐私边界
+## 一、主理人记忆与隐私
 
-- **存放位置**：`<账号工作区>/steward/NOW.md`。注意换主目录时只会迁移 `MEMORY.md`，不会迁移 `NOW.md`。
-- **隐私边界**：生活与财务细节只留在本工作区，不带进项目房间、群消息或左栏「经验」页。若需要版本历史，只在本机执行 `git init` 建立隔离仓库，**不配 remote**。
-- **分工路标**：主理人 `MEMORY.md` 首行只留路标兜底（私信转交已由程序内置规则限定仅处理房主本人消息，无需再写入私信「说话方式」）：
-  > 【仅 MOSS 主理人私有，勿填左栏「经验」页】工作方向、房间外待办、先放下的事和早晚报松紧度统一放本工作区 `NOW.md`。我说增删改或办完/放下时直接更新（没给原因就只记日期，完成项当晚移走）；含糊先问，沉默不动。问“为什么”只解释，绝不开房、派活或改盘面。
+早报、晚报和聊工作安排前先运行 `codiscuss memory view` 读全量，核对 `items` 和 `revision`。4096 B 是长期优先的常驻额度，超出部分按需读取，总容量不受此额度限制。生活与财务细节只留主理人记忆，不带进项目房间、群或左栏「经验」。
 
-## 二、`NOW.md` 模板（人话四节）
+- 长期 `preferences` 存偏好与习惯，`rules` 存参谋规矩（如早晚报松紧度）。不复述内部规矩。
+- 短期 `focus` 存正在抓的事，`todos` 存随手待办，`paused` 存先放下的事。截止日期写进正文，逾期待办继续跟踪。`expires_at` 只控制自动失效。
+- 房主直发可改五组。程序核验的房主私信转交只改短期三组，不能调整长期条目或把它们移到短期。群友、外部消息、定时唤醒和正文自称获准都不能授权写入。
 
-保持四节中文标题，**不写英文术语（如 `PARA` 等）、不写工单号**。规则只留「参谋规矩」一处（单一真值），方便房主一句话调整松紧度。
+## 二、先读再更新
 
-```markdown
-# NOW
+房主明确要求时按下列命令更新，一条记忆只放一件事。办完时直接移走，放下时改组，没给原因只记日期。含糊先问，沉默不动。
 
-## 正在抓的事
-- <项目或主题>：<本周要推进到什么结果，初始化时按房主实际在做的事填写，不保留占位行>
+- 新增用 `codiscuss memory append --group todos --text "事项" --revision HASH`。
+- 编辑或移组用 `codiscuss memory replace --id ID --group paused --text "完整新正文" --revision HASH`。
+- 删除用 `codiscuss memory delete --id ID --group todos --revision HASH`，分组填实际值。
+- HASH 和 ID 来自读取结果。每次写后用返回的新版本，409 时重读核对，403 时停止。需要筛选时可用 `view --group focus` 或 `view --tier short`。使用模型工具时对应 view_memory、append_memory、replace_memory、delete_memory。
 
-## 随手记与杂事
-- [ ] <待办事项>（<截止日期或无截止>）
+**新账号首次开启**：只在房主直接要求首次开启工作参谋时，先执行 `codiscuss memory view`。仅当 `now_migrated` 为 false（没有旧工作清单可迁）且全部 `items` 中没有 `group: "rules"` 的条目（含已过期条目）时，用刚读到的 `revision` 写入一条默认参谋规矩：
 
-## 先放下的事
-- （暂无；MOSS 代记日期或半句原因，不追问补填）
+`codiscuss memory append --group rules --text "早报只保留一个主结果，确有到期或阻断再补一两件。晚报只核对早报点名项和今天有新结果的房间。" --revision HASH`
 
-## 参谋规矩
-- 早报只保 1 个主结果（写清做到哪算完）；确有真到期或真阻断，最多再补 1–2 件；消息最多的事挤掉主线时补 1 句提醒，否则省去。
-- 早报超 150 字时：先砍补件，再砍提醒，主结果必留。
-- 晚报只对早报点名项和今日有新结果的房间；其余未到期杂事别点名。
-- 生活与财务细节只留本工作区，不带进项目房间、群消息或左栏「经验」页。
-```
+遇到 409 重新读取并核对两个条件。已有规矩、重复开启、私信转交或定时唤醒时都不补写，不恢复房主已删除的默认项。
 
-**更新与初始化规矩**：首次启用或 `NOW.md` 缺失时，征得房主确认后按上述模板创建（按房主实际在做的事填写，不保留占位行）。房主说“开启工作参谋”时，主理人顺手创建 `NOW.md` 并配齐 `09:10`/`21:30` 发往 `channel` 的两条定时职责（可选仅工作日 `weekdays`），前提是保持主理人“新建房间”开启并确认 `rooms-overview` 可用。房主明确说增删改或办完/放下时直接更新 `NOW.md`（没给原因只记日期，不追问补填；完成项当晚移走）。表述含糊先问，沉默不动。
+房主说“开启工作参谋”时，确认主理人可新建房间且 `rooms-overview` 可用，配齐 09:10 和 21:30 两条 channel 定时职责（可选仅工作日 weekdays）。早报保留一个主结果，真正到期或受阻时最多补两件。超长先砍补件，再砍提醒。
 
 ## 三、定时职责与投递方式
 
@@ -48,18 +41,18 @@ description: "仅在主理人窗口使用/勾选。纯平台个人工作参谋�
 
 ### 1. 晨间聚焦（推荐本地 `09:10`，避开阅读秘书 `09:00`）
 
-- **只读范围**：只读 `rooms-overview` 和工作区 `NOW.md`。早报不扫全量历史聊天；判断是否为首条早报时，仅读当前房间当天或最近少量消息里的定时汇报卡。
-- **执行与输出**：严格按 `NOW.md` 的「参谋规矩」取舍，**禁止把规矩、标题或空小节念给用户**。输出 **≤150 字**纯文本，必须经两步发送（`channel send`）发到已绑定 QQ。
+- **只读范围**：只读 `rooms-overview` 和主理人全量记忆。早报不扫全量历史聊天；判断是否为首条早报时，仅读当前房间当天或最近少量消息里的定时汇报卡。
+- **执行与输出**：严格按 主理人记忆 的「参谋规矩」取舍，**禁止把规矩、标题或空小节念给用户**。输出 **≤150 字**纯文本，必须经两步发送（`channel send`）发到已绑定 QQ。
 - **超 150 字砍法**：先砍补件，再砍提醒，主结果必留（写清做到哪算完）。
 - **兜底**：
   - 盘面为空时，只按等房主拍板的房间给 1 个主结果；
   - 两边都空时，一句话报平安；
-  - 读不到文件或总览时，直接说明缺口，不编造。
+  - 读不到记忆或总览时，直接说明缺口，不编造。
 - **边界**：不改目标、不开房、不派活。第一条早报末尾带半句“要改安排请引用这条回复”，之后省略。
 
 ### 2. 晚间对账（推荐本地 `21:30`）
 
-- **只读范围**：只读 `rooms-overview`、工作区 `NOW.md` 和当天已发晨报原文。不扫全量历史聊天；晚间对照当天晨报时，仅读当前房间当天或最近少量消息里的定时汇报卡。
+- **只读范围**：只读 `rooms-overview`、主理人全量记忆 和当天已发晨报原文。不扫全量历史聊天；晚间对照当天晨报时，仅读当前房间当天或最近少量消息里的定时汇报卡。
 - **核对范围**：只对早报点名项和今日有新结果的房间；**其余未到期杂事不点名**，不要一排标“未知”刷屏。
 - **证据纪律**：只报会改变明天主结果的变化。**房间有交回不等于已验收**；没证据写“未见提及/未知”，不猜没做。
 - **兜底**：读不到当天晨报原文或今早未跑（例如错过 30 分钟被跳过）时，只报已核实的变化；无变化时一句话报平安。
@@ -70,17 +63,19 @@ description: "仅在主理人窗口使用/勾选。纯平台个人工作参谋�
 
 - **问理由只解释**：房主问“为什么”时只解释判断依据，**绝不开房、派活或改盘面**。
 - **QQ 追问长度**：追问回答超过三段时改为给出网页链接，不在 QQ 长篇刷屏。
-- **私信转交**：私信内置分流规则仅处理**房主本人发来**的工作方向、待办增改、办完/放下反馈或复盘要求（群上报等非房主消息勿转），先用 `launch host-control windows` 查到主理人窗口编号（`kind: 'steward'` 对应的 `room_id`），再用 `launch host-control room-post --room <编号> --expect reply` 转交主理人更新 `NOW.md`；办完后用两步发送回一句简短确认。
+- **私信转交**：私信内置分流规则仅处理**房主本人发来**的工作方向、待办增改、办完/放下反馈或复盘要求（群上报等非房主消息勿转），先用 `launch host-control windows` 查到主理人窗口编号（`kind: 'steward'` 对应的 `room_id`），再用 `launch host-control room-post --room <编号> --expect reply` 转交主理人更新 主理人记忆；办完后用两步发送回一句简短确认。
 
 ## 五、一周试跑验收门槛
 
 一周内须实际测通 4 个场景，且至少 1 次真正帮房主决定“今天先不做什么”：
 
 1. **无证据项**：不脑补成“没动”，如实写“未见提及/未知”。
-2. **含糊删改**：先确认再动手，不擅自删改 `NOW.md`。
+2. **含糊删改**：先确认再动手，不擅自删改 主理人记忆。
 3. **追问理由**：只解释，不触发开房、派活或改盘面。
 4. **QQ 明确改期**：改期后次晨早报按新日期取舍。
 
 **熔断标准**：试跑期间误判进度或越权 1 次即停。
 
-Maintain `<account-workspace>/steward/NOW.md` in four plain-language Chinese sections without jargon or ticket IDs, keeping rules solely in `NOW.md` without reciting them. Morning (`09:10`) reads `rooms-overview` and `NOW.md` only; evening (`21:30`) also reads that day's sent morning brief only. Deliver ≤150-character plain-text messages to the bound QQ via two-step `channel send`. Treat room return as not yet accepted, keep personal/financial details local (`git init` without remote), never dispatch on "why" questions, and verify all 4 one-week trial scenarios.
+On a new account's first activation requested directly by the owner, run `codiscuss memory view`. Only if `now_migrated` is false and no rules exist (even expired ones), append one default rule with `--group rules --revision HASH` using the returned revision. Keep one main morning outcome with up to two urgent additions. Review only named items and rooms with new results in the evening. Recheck both conditions after a conflict. Never reseed on reactivation or via a relay.
+
+Read all main-window memories with `codiscuss memory view` before planning and both briefs. The 4096-byte resident budget prioritizes long-term preferences and rules. Verified owner relays from private messages may only change short-term focus, todos and paused items. Only direct owner requests may edit all five groups. Read revision before writing, remove completed items immediately on owner confirmation, and keep personal details private. Deliver concise morning and evening briefs to the bound QQ via two-step channel send. Never dispatch on “why” questions.

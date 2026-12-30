@@ -9592,3 +9592,47 @@ test("sidebar workflow dot stays room-independent and checks dismissed care entr
   assert.ok(sidebar.includes("has_unseen_workflow_care(workflows_problem_entries.value, workflows_care_seen.value)"));
   assert.equal(sidebar.includes("workflows_problem_signature"), false);
 });
+
+test("keyboard-open composer lets textarea scroll chain and does not pull the dock back down", () => {
+  const css = readFileSync(new URL("../frontend/channel.css", import.meta.url), "utf8");
+  assert.match(css, /:root\[style\*="--keyboard-viewport-height"\] \.channel-conversation textarea\.channel-editor \{[^}]*overscroll-behavior-y:\s*auto;/);
+  assert.match(css, /:root\[style\*="--keyboard-viewport-height"\] \.channel-conversation textarea\.channel-editor \{[^}]*max-height:\s*min\(40dvh,\s*320px,\s*max\(88px,\s*calc\(var\(--keyboard-viewport-height\)\s*-\s*180px\)\)\);/);
+  assert.match(css, /\.channel-conversation textarea\.channel-editor \{ overflow-y: auto; overscroll-behavior-y: none; \}/);
+
+  const vue = readFileSync(new URL("../frontend/ChannelDiscussion.vue", import.meta.url), "utf8");
+  const start = vue.indexOf("const COMPOSER_ROOM_STEP = 24;");
+  const end = vue.indexOf("const dock_observer =", start);
+  const active = { id: "editor" };
+  const dock = {
+    offsetHeight: 220, clientHeight: 220, scrollHeight: 340, scrollTop: 0,
+    parentElement: { style: { setProperty() {} } },
+    style: { setProperty() {} },
+    querySelector: () => null,
+    contains: (node) => node === active,
+  };
+  const context = vm.createContext({
+    composer_dock: { value: dock },
+    document: { activeElement: active },
+    getComputedStyle: () => ({ marginTop: "0px" }),
+    transcript: { value: null },
+    follow_resized_transcript() {},
+  });
+  vm.runInContext(vue.slice(start, end), context);
+
+  // First transition into overflow jumps to the draft end / send key.
+  context.sync_composer_height(dock);
+  assert.equal(dock.scrollTop, 340);
+
+  // Once the user scrolls up while the dock stays overflowing, subsequent resizes must not yank them back down.
+  dock.scrollTop = 0;
+  dock.offsetHeight = 210; dock.clientHeight = 210;
+  context.sync_composer_height(dock);
+  assert.equal(dock.scrollTop, 0);
+
+  // After overflow clears and returns (e.g., keyboard reopened), jump to the bottom again.
+  dock.scrollHeight = 200;
+  context.sync_composer_height(dock);
+  dock.scrollHeight = 360;
+  context.sync_composer_height(dock);
+  assert.equal(dock.scrollTop, 360);
+});

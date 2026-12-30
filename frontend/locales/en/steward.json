@@ -525,5 +525,13 @@
   "还没有记忆。点击「新增」记下观察，或在房主确认提议后自动出现。": "No memories yet. Click “Add” to record an observation, or confirm a proposal card.",
   "还没有记忆。点击「新增」记录长期偏好或约定。": "No memories yet. Click “Add” to record long-term preferences or agreements.",
   "按需读取": "On demand",
-  "跳到来源消息 #{id}": "Jump to source message #{id}"
+  "跳到来源消息 #{id}": "Jump to source message #{id}",
+  "偏好与习惯": "Preferences & habits",
+  "参谋规矩": "Briefing rules",
+  "正在抓的事": "Current focus",
+  "随手待办": "Quick to-dos",
+  "先放下的事": "Paused",
+  "长期 · {count}": "Long-term · {count}",
+  "短期 · {count}": "Short-term · {count}",
+  "记忆分组": "Memory group"
 }
