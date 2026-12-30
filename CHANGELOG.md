@@ -2,6 +2,11 @@
 
 This changelog records major changes by npm package version. Entries before 0.5.0 cover selected milestones. The Chinese edition is available in `CHANGELOG.zh-CN.md`. The version number at the top left of the website links to the changelog.
 
+## 0.7.47 (2026-12-30 23:21)
+
+- Changed: The MOSS Steward “Memory” tab now organizes entries into five long-term and short-term groups with filtering and automatic backup migration of existing Work brief notes.
+- Changed: “Work brief and daily reviews” now reads and updates grouped Steward memory directly, and direct-message hand-offs can only update short-term groups.
+
 ## 0.7.46 (2026-12-30 19:40)
 
 - Changed: Host and MOSS memories are now managed as individual entries with always-on or on-demand loading, search, renewal, and automatic migration.
