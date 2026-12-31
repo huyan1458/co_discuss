@@ -2,6 +2,11 @@
 
 This changelog records major changes by npm package version. Entries before 0.5.0 cover selected milestones. The Chinese edition is available in `CHANGELOG.zh-CN.md`. The version number at the top left of the website links to the changelog.
 
+## 0.7.51 (2026-12-31 22:32)
+
+- Changed: MOSS Steward “Memory” now splits into “Work” and “Preferences & rules”, decoupling priority pinning from parent links with easy category switching.
+- Changed: Added per-room search caching and optimized scrolling, room/private-chat switches, dialogs, menus, and transcript card rendering for smoother performance.
+
 ## 0.7.50 (2026-12-31 12:45)
 
 - New: MOSS Steward “Memory” now adds keyword search, a centered add dialog, and single-level nesting of details under a “Direction”.
