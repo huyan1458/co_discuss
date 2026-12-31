@@ -2,6 +2,12 @@
 
 This changelog records major changes by npm package version. Entries before 0.5.0 cover selected milestones. The Chinese edition is available in `CHANGELOG.zh-CN.md`. The version number at the top left of the website links to the changelog.
 
+## 0.7.48 (2026-12-31 09:59)
+
+- Changed: Simplified MOSS Steward “Memory” to “Direction (pinned)” and “Details (on demand)”; pinned items load on every wake-up, and direct-message hand-offs edit only details.
+- New: Added an “Organize strategy” panel in Experience showing similar rules, misplaced lines, recently uncited rules, section density, and a copyable organize command.
+- Fixed: Fixed scheduling decision thumbs-up/down state flickering when switching feedback quickly.
+
 ## 0.7.47 (2026-12-30 23:21)
 
 - Changed: The MOSS Steward “Memory” tab now organizes entries into five long-term and short-term groups with filtering and automatic backup migration of existing Work brief notes.
