@@ -23,6 +23,7 @@ SNIPPET_LENGTH = 160
 REGEX_SECONDS = 4
 REGEX_SLOTS = BoundedSemaphore(2)
 WORD_CHAR = re.compile(r"\w")
+NON_BMP = re.compile(r"[\U00010000-\U0010ffff]")
 
 # Resolve the same request anchors for failed/retried work as the transcript does. Restrict
 # the layout lookup to executions that actually matched a progress note or a failure.
@@ -111,9 +112,13 @@ def snippet_ranges(text, spans):
     right = left + SNIPPET_LENGTH
     lead = "…" if left else ""
     body = text[left:right]
-    offsets = [len(lead)]
-    for character in body:
-        offsets.append(offsets[-1] + (2 if ord(character) > 0xFFFF else 1))
+    # A BMP-only snippet already uses one UTF-16 unit per Python character.
+    if NON_BMP.search(body):
+        offsets = [len(lead)]
+        for character in body:
+            offsets.append(offsets[-1] + (2 if ord(character) > 0xFFFF else 1))
+    else:
+        offsets = range(len(lead), len(lead) + len(body) + 1)
     ranges = [[offsets[first - left], offsets[min(end, right) - left]]]
     for start, end in spans:
         if start >= left + len(body):
@@ -177,7 +182,7 @@ def message_hits(connection, room, messages, positions, pattern):
             continue
         number = f"#{key}"
         text = row["hit"]
-        by_number = text is None and pattern.number_hit(number)
+        by_number = text is None and pattern is not None and pattern.number_hit(number)
         if text is not None or by_number:
             order, anchor = positions[key]
             yield (*order, 0, key), text if not by_number else number, by_number, {
@@ -282,15 +287,23 @@ def search_transcript(connection, scope, pattern, message_query, limit, newest=F
     room = scope["room"]
     messages = message_rows(connection, room, scope["cutoff"], message_query)
     roots, positions = timeline_positions(messages)
+
+    def fields():
+        yield from message_hits(connection, room, messages, positions, pattern)
+        yield from execution_hits(connection, scope, (messages, roots, positions))
+
+    return matching_fields(fields(), pattern, limit, newest, both_orders, lambda: member_display_names(connection, room))
+
+
+def matching_fields(fields, pattern, limit, newest, both_orders, display_names):
+    """Use exactly the same counting, ranking, clipping and highlighting for SQL and cached fields."""
     total = 0
 
     def counted_hits():
         nonlocal total
-        for hits in (message_hits(connection, room, messages, positions, pattern),
-                     execution_hits(connection, scope, (messages, roots, positions))):
-            for hit in hits:
-                total += 1
-                yield hit
+        for hit in fields:
+            total += 1
+            yield hit
 
     if both_orders:
         earliest, latest, total = collect_dual_hits(counted_hits(), limit)
@@ -299,7 +312,7 @@ def search_transcript(connection, scope, pattern, message_query, limit, newest=F
         primary = (nlargest(limit, counted_hits(), key=hit_time) if newest
                    else nsmallest(limit, counted_hits(), key=lambda item: item[0]))
         latest = primary if newest else []
-    names = member_display_names(connection, room) if primary else {}
+    names = display_names() if primary else {}
     cache = {}
     matches = format_hits(primary, pattern, names, cache)
     payload = {"matches": matches, "total": total, "truncated": total > limit}

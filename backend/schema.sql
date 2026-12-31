@@ -2743,3 +2743,232 @@ CREATE TABLE IF NOT EXISTS side_chat_messages (
 );
 CREATE INDEX IF NOT EXISTS side_chat_messages_chat ON side_chat_messages(side_chat_id, id);
 CREATE INDEX IF NOT EXISTS side_chat_messages_room_status ON side_chat_messages(room_id, status);
+
+-- BEGIN ROOM SEARCH CACHE
+-- Only a change token is durable. Random generations also distinguish recreated room IDs.
+CREATE TABLE IF NOT EXISTS room_search_versions (
+    room_id TEXT PRIMARY KEY REFERENCES rooms(id) ON DELETE CASCADE,
+    version BLOB NOT NULL
+);
+INSERT OR IGNORE INTO room_search_versions SELECT id,randomblob(16) FROM rooms;
+CREATE TRIGGER IF NOT EXISTS search_rooms_insert AFTER INSERT ON rooms BEGIN
+    INSERT INTO room_search_versions VALUES (NEW.id,randomblob(16));
+END;
+
+-- Message fields, timeline positions, authors and execution results. Lease-only renewals
+-- and changes to unrelated execution state do not affect the searchable projection.
+CREATE TRIGGER IF NOT EXISTS search_messages_insert AFTER INSERT ON messages BEGIN
+    UPDATE room_search_versions SET version=randomblob(16) WHERE room_id IN (NEW.room_id);
+END;
+CREATE TRIGGER IF NOT EXISTS search_messages_update AFTER UPDATE ON messages BEGIN
+    UPDATE room_search_versions SET version=randomblob(16) WHERE room_id IN (OLD.room_id,NEW.room_id);
+END;
+CREATE TRIGGER IF NOT EXISTS search_messages_delete AFTER DELETE ON messages BEGIN
+    UPDATE room_search_versions SET version=randomblob(16) WHERE room_id IN (OLD.room_id);
+END;
+CREATE TRIGGER IF NOT EXISTS search_attachments_insert AFTER INSERT ON attachments BEGIN
+    UPDATE room_search_versions SET version=randomblob(16) WHERE room_id IN (NEW.room_id);
+END;
+CREATE TRIGGER IF NOT EXISTS search_attachments_update AFTER UPDATE ON attachments BEGIN
+    UPDATE room_search_versions SET version=randomblob(16) WHERE room_id IN (OLD.room_id,NEW.room_id);
+END;
+CREATE TRIGGER IF NOT EXISTS search_attachments_delete AFTER DELETE ON attachments BEGIN
+    UPDATE room_search_versions SET version=randomblob(16) WHERE room_id IN (OLD.room_id);
+END;
+CREATE TRIGGER IF NOT EXISTS search_member_executions_insert AFTER INSERT ON member_executions BEGIN
+    UPDATE room_search_versions SET version=randomblob(16) WHERE room_id IN (NEW.room_id);
+END;
+CREATE TRIGGER IF NOT EXISTS search_member_executions_update AFTER UPDATE OF id,room_id,member_id,status,result,created_at,finished_at ON member_executions BEGIN
+    UPDATE room_search_versions SET version=randomblob(16) WHERE room_id IN (OLD.room_id,NEW.room_id);
+END;
+CREATE TRIGGER IF NOT EXISTS search_member_executions_delete AFTER DELETE ON member_executions BEGIN
+    UPDATE room_search_versions SET version=randomblob(16) WHERE room_id IN (OLD.room_id);
+END;
+CREATE TRIGGER IF NOT EXISTS search_room_members_insert AFTER INSERT ON room_members BEGIN
+    UPDATE room_search_versions SET version=randomblob(16) WHERE room_id IN (NEW.room_id);
+END;
+CREATE TRIGGER IF NOT EXISTS search_room_members_update AFTER UPDATE OF id,room_id,name,status ON room_members BEGIN
+    UPDATE room_search_versions SET version=randomblob(16) WHERE room_id IN (OLD.room_id,NEW.room_id);
+END;
+CREATE TRIGGER IF NOT EXISTS search_room_members_delete AFTER DELETE ON room_members BEGIN
+    UPDATE room_search_versions SET version=randomblob(16) WHERE room_id IN (OLD.room_id);
+END;
+CREATE TRIGGER IF NOT EXISTS search_member_labels_insert AFTER INSERT ON member_labels BEGIN
+    UPDATE room_search_versions SET version=randomblob(16) WHERE room_id IN (NEW.room_id);
+END;
+CREATE TRIGGER IF NOT EXISTS search_member_labels_update AFTER UPDATE ON member_labels BEGIN
+    UPDATE room_search_versions SET version=randomblob(16) WHERE room_id IN (OLD.room_id,NEW.room_id);
+END;
+CREATE TRIGGER IF NOT EXISTS search_member_labels_delete AFTER DELETE ON member_labels BEGIN
+    UPDATE room_search_versions SET version=randomblob(16) WHERE room_id IN (OLD.room_id);
+END;
+CREATE TRIGGER IF NOT EXISTS search_member_requests_insert AFTER INSERT ON member_requests BEGIN
+    UPDATE room_search_versions SET version=randomblob(16) WHERE room_id IN (
+        SELECT NEW.room_id UNION SELECT room_id FROM member_executions WHERE id=NEW.execution_id
+        UNION SELECT room_id FROM messages WHERE id=NEW.message_id);
+END;
+CREATE TRIGGER IF NOT EXISTS search_member_requests_update AFTER UPDATE ON member_requests BEGIN
+    UPDATE room_search_versions SET version=randomblob(16) WHERE room_id IN (
+        SELECT OLD.room_id UNION SELECT NEW.room_id
+        UNION SELECT room_id FROM member_executions WHERE id IN (OLD.execution_id,NEW.execution_id)
+        UNION SELECT room_id FROM messages WHERE id IN (OLD.message_id,NEW.message_id));
+END;
+CREATE TRIGGER IF NOT EXISTS search_member_requests_delete AFTER DELETE ON member_requests BEGIN
+    UPDATE room_search_versions SET version=randomblob(16) WHERE room_id IN (
+        SELECT OLD.room_id UNION SELECT room_id FROM member_executions WHERE id=OLD.execution_id
+        UNION SELECT room_id FROM messages WHERE id=OLD.message_id);
+END;
+CREATE TRIGGER IF NOT EXISTS search_free_host_wakes_insert AFTER INSERT ON free_host_wakes BEGIN
+    UPDATE room_search_versions SET version=randomblob(16) WHERE room_id IN (NEW.room_id);
+END;
+CREATE TRIGGER IF NOT EXISTS search_free_host_wakes_update AFTER UPDATE ON free_host_wakes BEGIN
+    UPDATE room_search_versions SET version=randomblob(16) WHERE room_id IN (OLD.room_id,NEW.room_id);
+END;
+CREATE TRIGGER IF NOT EXISTS search_free_host_wakes_delete AFTER DELETE ON free_host_wakes BEGIN
+    UPDATE room_search_versions SET version=randomblob(16) WHERE room_id IN (OLD.room_id);
+END;
+CREATE TRIGGER IF NOT EXISTS search_free_sequences_insert AFTER INSERT ON free_sequences BEGIN
+    UPDATE room_search_versions SET version=randomblob(16) WHERE room_id IN (NEW.room_id);
+END;
+CREATE TRIGGER IF NOT EXISTS search_free_sequences_update AFTER UPDATE ON free_sequences BEGIN
+    UPDATE room_search_versions SET version=randomblob(16) WHERE room_id IN (OLD.room_id,NEW.room_id);
+END;
+CREATE TRIGGER IF NOT EXISTS search_free_sequences_delete AFTER DELETE ON free_sequences BEGIN
+    UPDATE room_search_versions SET version=randomblob(16) WHERE room_id IN (OLD.room_id);
+END;
+CREATE TRIGGER IF NOT EXISTS search_execution_interjections_insert AFTER INSERT ON execution_interjections BEGIN
+    UPDATE room_search_versions SET version=randomblob(16) WHERE room_id IN (NEW.room_id);
+END;
+CREATE TRIGGER IF NOT EXISTS search_execution_interjections_update AFTER UPDATE ON execution_interjections BEGIN
+    UPDATE room_search_versions SET version=randomblob(16) WHERE room_id IN (OLD.room_id,NEW.room_id);
+END;
+CREATE TRIGGER IF NOT EXISTS search_execution_interjections_delete AFTER DELETE ON execution_interjections BEGIN
+    UPDATE room_search_versions SET version=randomblob(16) WHERE room_id IN (OLD.room_id);
+END;
+
+-- These joins use global IDs. Cover both the declared room and the actual parent,
+-- including the old and new sides of a move.
+CREATE TRIGGER IF NOT EXISTS search_execution_notes_insert AFTER INSERT ON execution_notes BEGIN
+    UPDATE room_search_versions SET version=randomblob(16) WHERE room_id IN (SELECT NEW.room_id UNION SELECT room_id FROM member_executions WHERE id IN (NEW.execution_id));
+END;
+CREATE TRIGGER IF NOT EXISTS search_execution_notes_update AFTER UPDATE ON execution_notes BEGIN
+    UPDATE room_search_versions SET version=randomblob(16) WHERE room_id IN (SELECT OLD.room_id UNION SELECT NEW.room_id UNION SELECT room_id FROM member_executions WHERE id IN (OLD.execution_id,NEW.execution_id));
+END;
+CREATE TRIGGER IF NOT EXISTS search_execution_notes_delete AFTER DELETE ON execution_notes BEGIN
+    UPDATE room_search_versions SET version=randomblob(16) WHERE room_id IN (SELECT OLD.room_id UNION SELECT room_id FROM member_executions WHERE id IN (OLD.execution_id));
+END;
+CREATE TRIGGER IF NOT EXISTS search_execution_capabilities_insert AFTER INSERT ON execution_capabilities BEGIN
+    UPDATE room_search_versions SET version=randomblob(16) WHERE room_id IN (SELECT NEW.room_id UNION SELECT room_id FROM member_executions WHERE id IN (NEW.execution_id));
+END;
+CREATE TRIGGER IF NOT EXISTS search_execution_capabilities_update AFTER UPDATE ON execution_capabilities BEGIN
+    UPDATE room_search_versions SET version=randomblob(16) WHERE room_id IN (SELECT OLD.room_id UNION SELECT NEW.room_id UNION SELECT room_id FROM member_executions WHERE id IN (OLD.execution_id,NEW.execution_id));
+END;
+CREATE TRIGGER IF NOT EXISTS search_execution_capabilities_delete AFTER DELETE ON execution_capabilities BEGIN
+    UPDATE room_search_versions SET version=randomblob(16) WHERE room_id IN (SELECT OLD.room_id UNION SELECT room_id FROM member_executions WHERE id IN (OLD.execution_id));
+END;
+CREATE TRIGGER IF NOT EXISTS search_external_message_sources_insert AFTER INSERT ON external_message_sources BEGIN
+    UPDATE room_search_versions SET version=randomblob(16) WHERE room_id IN (SELECT NEW.room_id UNION SELECT room_id FROM messages WHERE id IN (NEW.message_id));
+END;
+CREATE TRIGGER IF NOT EXISTS search_external_message_sources_update AFTER UPDATE ON external_message_sources BEGIN
+    UPDATE room_search_versions SET version=randomblob(16) WHERE room_id IN (SELECT OLD.room_id UNION SELECT NEW.room_id UNION SELECT room_id FROM messages WHERE id IN (OLD.message_id,NEW.message_id));
+END;
+CREATE TRIGGER IF NOT EXISTS search_external_message_sources_delete AFTER DELETE ON external_message_sources BEGIN
+    UPDATE room_search_versions SET version=randomblob(16) WHERE room_id IN (SELECT OLD.room_id UNION SELECT room_id FROM messages WHERE id IN (OLD.message_id));
+END;
+CREATE TRIGGER IF NOT EXISTS search_review_plans_insert AFTER INSERT ON review_plans BEGIN
+    UPDATE room_search_versions SET version=randomblob(16) WHERE room_id IN (SELECT NEW.room_id UNION SELECT room_id FROM messages WHERE id IN (NEW.review_batch_id));
+END;
+CREATE TRIGGER IF NOT EXISTS search_review_plans_update AFTER UPDATE ON review_plans BEGIN
+    UPDATE room_search_versions SET version=randomblob(16) WHERE room_id IN (SELECT OLD.room_id UNION SELECT NEW.room_id UNION SELECT room_id FROM messages WHERE id IN (OLD.review_batch_id,NEW.review_batch_id));
+END;
+CREATE TRIGGER IF NOT EXISTS search_review_plans_delete AFTER DELETE ON review_plans BEGIN
+    UPDATE room_search_versions SET version=randomblob(16) WHERE room_id IN (SELECT OLD.room_id UNION SELECT room_id FROM messages WHERE id IN (OLD.review_batch_id));
+END;
+CREATE TRIGGER IF NOT EXISTS search_free_queue_insert AFTER INSERT ON free_queue BEGIN
+    UPDATE room_search_versions SET version=randomblob(16) WHERE room_id IN (SELECT NEW.room_id UNION SELECT room_id FROM messages WHERE id IN (NEW.message_id));
+END;
+CREATE TRIGGER IF NOT EXISTS search_free_queue_update AFTER UPDATE ON free_queue BEGIN
+    UPDATE room_search_versions SET version=randomblob(16) WHERE room_id IN (SELECT OLD.room_id UNION SELECT NEW.room_id UNION SELECT room_id FROM messages WHERE id IN (OLD.message_id,NEW.message_id));
+END;
+CREATE TRIGGER IF NOT EXISTS search_free_queue_delete AFTER DELETE ON free_queue BEGIN
+    UPDATE room_search_versions SET version=randomblob(16) WHERE room_id IN (SELECT OLD.room_id UNION SELECT room_id FROM messages WHERE id IN (OLD.message_id));
+END;
+CREATE TRIGGER IF NOT EXISTS search_free_relay_steps_insert AFTER INSERT ON free_relay_steps BEGIN
+    UPDATE room_search_versions SET version=randomblob(16) WHERE room_id IN (SELECT NEW.room_id UNION SELECT room_id FROM messages WHERE id IN (NEW.batch_id));
+END;
+CREATE TRIGGER IF NOT EXISTS search_free_relay_steps_update AFTER UPDATE ON free_relay_steps BEGIN
+    UPDATE room_search_versions SET version=randomblob(16) WHERE room_id IN (SELECT OLD.room_id UNION SELECT NEW.room_id UNION SELECT room_id FROM messages WHERE id IN (OLD.batch_id,NEW.batch_id));
+END;
+CREATE TRIGGER IF NOT EXISTS search_free_relay_steps_delete AFTER DELETE ON free_relay_steps BEGIN
+    UPDATE room_search_versions SET version=randomblob(16) WHERE room_id IN (SELECT OLD.room_id UNION SELECT room_id FROM messages WHERE id IN (OLD.batch_id));
+END;
+
+-- Child-only rows. An unresolved owner invalidates all rooms, except on cascaded
+-- deletes where the parent has already disappeared and its own trigger covers it.
+CREATE TRIGGER IF NOT EXISTS search_message_withdrawals_insert AFTER INSERT ON message_withdrawals BEGIN
+    UPDATE room_search_versions SET version=randomblob(16) WHERE room_id IN (SELECT room_id FROM messages WHERE id IN (NEW.message_id));
+    UPDATE room_search_versions SET version=randomblob(16) WHERE NOT EXISTS (SELECT 1 FROM messages WHERE id=NEW.message_id);
+END;
+CREATE TRIGGER IF NOT EXISTS search_message_withdrawals_update AFTER UPDATE ON message_withdrawals BEGIN
+    UPDATE room_search_versions SET version=randomblob(16) WHERE room_id IN (SELECT room_id FROM messages WHERE id IN (OLD.message_id,NEW.message_id));
+    UPDATE room_search_versions SET version=randomblob(16) WHERE NOT EXISTS (SELECT 1 FROM messages WHERE id=OLD.message_id) OR NOT EXISTS (SELECT 1 FROM messages WHERE id=NEW.message_id);
+END;
+CREATE TRIGGER IF NOT EXISTS search_message_withdrawals_delete AFTER DELETE ON message_withdrawals BEGIN
+    UPDATE room_search_versions SET version=randomblob(16) WHERE room_id IN (SELECT room_id FROM messages WHERE id IN (OLD.message_id));
+END;
+CREATE TRIGGER IF NOT EXISTS search_task_message_sources_insert AFTER INSERT ON task_message_sources BEGIN
+    UPDATE room_search_versions SET version=randomblob(16) WHERE room_id IN (SELECT room_id FROM messages WHERE id IN (NEW.message_id));
+    UPDATE room_search_versions SET version=randomblob(16) WHERE NOT EXISTS (SELECT 1 FROM messages WHERE id=NEW.message_id);
+END;
+CREATE TRIGGER IF NOT EXISTS search_task_message_sources_update AFTER UPDATE ON task_message_sources BEGIN
+    UPDATE room_search_versions SET version=randomblob(16) WHERE room_id IN (SELECT room_id FROM messages WHERE id IN (OLD.message_id,NEW.message_id));
+    UPDATE room_search_versions SET version=randomblob(16) WHERE NOT EXISTS (SELECT 1 FROM messages WHERE id=OLD.message_id) OR NOT EXISTS (SELECT 1 FROM messages WHERE id=NEW.message_id);
+END;
+CREATE TRIGGER IF NOT EXISTS search_task_message_sources_delete AFTER DELETE ON task_message_sources BEGIN
+    UPDATE room_search_versions SET version=randomblob(16) WHERE room_id IN (SELECT room_id FROM messages WHERE id IN (OLD.message_id));
+END;
+CREATE TRIGGER IF NOT EXISTS search_message_recipient_orders_insert AFTER INSERT ON message_recipient_orders BEGIN
+    UPDATE room_search_versions SET version=randomblob(16) WHERE room_id IN (SELECT room_id FROM messages WHERE id IN (NEW.message_id));
+    UPDATE room_search_versions SET version=randomblob(16) WHERE NOT EXISTS (SELECT 1 FROM messages WHERE id=NEW.message_id);
+END;
+CREATE TRIGGER IF NOT EXISTS search_message_recipient_orders_update AFTER UPDATE ON message_recipient_orders BEGIN
+    UPDATE room_search_versions SET version=randomblob(16) WHERE room_id IN (SELECT room_id FROM messages WHERE id IN (OLD.message_id,NEW.message_id));
+    UPDATE room_search_versions SET version=randomblob(16) WHERE NOT EXISTS (SELECT 1 FROM messages WHERE id=OLD.message_id) OR NOT EXISTS (SELECT 1 FROM messages WHERE id=NEW.message_id);
+END;
+CREATE TRIGGER IF NOT EXISTS search_message_recipient_orders_delete AFTER DELETE ON message_recipient_orders BEGIN
+    UPDATE room_search_versions SET version=randomblob(16) WHERE room_id IN (SELECT room_id FROM messages WHERE id IN (OLD.message_id));
+END;
+CREATE TRIGGER IF NOT EXISTS search_request_layout_insert AFTER INSERT ON request_layout BEGIN
+    UPDATE room_search_versions SET version=randomblob(16) WHERE room_id IN (SELECT room_id FROM member_requests WHERE id IN (NEW.request_id));
+    UPDATE room_search_versions SET version=randomblob(16) WHERE NOT EXISTS (SELECT 1 FROM member_requests WHERE id=NEW.request_id);
+END;
+CREATE TRIGGER IF NOT EXISTS search_request_layout_update AFTER UPDATE ON request_layout BEGIN
+    UPDATE room_search_versions SET version=randomblob(16) WHERE room_id IN (SELECT room_id FROM member_requests WHERE id IN (OLD.request_id,NEW.request_id));
+    UPDATE room_search_versions SET version=randomblob(16) WHERE NOT EXISTS (SELECT 1 FROM member_requests WHERE id=OLD.request_id) OR NOT EXISTS (SELECT 1 FROM member_requests WHERE id=NEW.request_id);
+END;
+CREATE TRIGGER IF NOT EXISTS search_request_layout_delete AFTER DELETE ON request_layout BEGIN
+    UPDATE room_search_versions SET version=randomblob(16) WHERE room_id IN (SELECT room_id FROM member_requests WHERE id IN (OLD.request_id));
+END;
+CREATE TRIGGER IF NOT EXISTS search_restarted_message_parents_insert AFTER INSERT ON restarted_message_parents BEGIN
+    UPDATE room_search_versions SET version=randomblob(16) WHERE room_id IN (SELECT room_id FROM member_requests WHERE id IN (NEW.request_id));
+    UPDATE room_search_versions SET version=randomblob(16) WHERE NOT EXISTS (SELECT 1 FROM member_requests WHERE id=NEW.request_id);
+END;
+CREATE TRIGGER IF NOT EXISTS search_restarted_message_parents_update AFTER UPDATE ON restarted_message_parents BEGIN
+    UPDATE room_search_versions SET version=randomblob(16) WHERE room_id IN (SELECT room_id FROM member_requests WHERE id IN (OLD.request_id,NEW.request_id));
+    UPDATE room_search_versions SET version=randomblob(16) WHERE NOT EXISTS (SELECT 1 FROM member_requests WHERE id=OLD.request_id) OR NOT EXISTS (SELECT 1 FROM member_requests WHERE id=NEW.request_id);
+END;
+CREATE TRIGGER IF NOT EXISTS search_restarted_message_parents_delete AFTER DELETE ON restarted_message_parents BEGIN
+    UPDATE room_search_versions SET version=randomblob(16) WHERE room_id IN (SELECT room_id FROM member_requests WHERE id IN (OLD.request_id));
+END;
+CREATE TRIGGER IF NOT EXISTS search_retried_requests_insert AFTER INSERT ON retried_requests BEGIN
+    UPDATE room_search_versions SET version=randomblob(16) WHERE room_id IN (SELECT room_id FROM member_executions WHERE id IN (NEW.execution_id) UNION SELECT room_id FROM member_requests WHERE id IN (NEW.request_id));
+    UPDATE room_search_versions SET version=randomblob(16) WHERE NOT EXISTS (SELECT 1 FROM member_executions WHERE id=NEW.execution_id);
+END;
+CREATE TRIGGER IF NOT EXISTS search_retried_requests_update AFTER UPDATE ON retried_requests BEGIN
+    UPDATE room_search_versions SET version=randomblob(16) WHERE room_id IN (SELECT room_id FROM member_executions WHERE id IN (OLD.execution_id,NEW.execution_id) UNION SELECT room_id FROM member_requests WHERE id IN (OLD.request_id,NEW.request_id));
+    UPDATE room_search_versions SET version=randomblob(16) WHERE NOT EXISTS (SELECT 1 FROM member_executions WHERE id=OLD.execution_id) OR NOT EXISTS (SELECT 1 FROM member_executions WHERE id=NEW.execution_id);
+END;
+CREATE TRIGGER IF NOT EXISTS search_retried_requests_delete AFTER DELETE ON retried_requests BEGIN
+    UPDATE room_search_versions SET version=randomblob(16) WHERE room_id IN (SELECT room_id FROM member_executions WHERE id IN (OLD.execution_id) UNION SELECT room_id FROM member_requests WHERE id IN (OLD.request_id));
+END;
+-- END ROOM SEARCH CACHE

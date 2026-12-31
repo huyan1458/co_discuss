@@ -979,6 +979,7 @@ button.channel-topic-bounds:hover { color: var(--ui-text-toned); text-decoration
 @media (hover: hover) and (pointer: fine) {
   .channel-message-toolbar { opacity: 0; pointer-events: none; transition: opacity .12s; }
   /* Direct child combinators (`>`) let Blink invalidate only the header action column on `:hover` instead of walking the card's entire Markdown body subtree. */
+  .channel-message:is(:hover, :focus-within) > .channel-message-actions > .channel-message-stack > .channel-message-toolbar,
   .channel-message:hover > .channel-message-header > .channel-message-actions > .channel-message-stack > .channel-message-toolbar,
   .channel-message:focus-within > .channel-message-header > .channel-message-actions > .channel-message-stack > .channel-message-toolbar,
   .channel-message-toolbar:has([data-state="open"]),

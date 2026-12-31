@@ -79,6 +79,7 @@ from .free_room import checked_sequence, continue_sequence, sequence_view
 from .windows_thumbnail import encode_preview
 from . import cloud_drive, cloud_shares, moss_delegation, moss_results, moss_window_messages, observer, questions, service_rooms
 from .room_search import run_search
+from .room_search_cache import EncodedSearch, SearchCache
 from .runner_room_revision import add_triggers, fingerprint as runner_room_fingerprint, install as install_runner_room_revision
 from .visual_fences import FENCE, QUOTE, fold_message_visuals
 from .identity import MAX_ROOM_AGENTS, PARTICIPANTS, default_label, default_label_text, is_ai, is_participant
@@ -337,6 +338,7 @@ ASSETS.update({"/katex/" + file.relative_to(PREVIEW_ROOT / "katex").as_posix():
                 {".css": "text/css", ".woff2": "font/woff2"}.get(file.suffix, "text/plain"))
                for file in (PREVIEW_ROOT / "katex").rglob("*") if file.is_file()})
 SCHEMA = (Path(__file__).resolve().parent / "schema.sql").read_text(encoding="utf-8")
+BASE_SCHEMA, SEARCH_SCHEMA, SCHEMA_TAIL = re.split(r"^-- (?:BEGIN|END) ROOM SEARCH CACHE$", SCHEMA, flags=re.M)
 LEGACY_DISCUSSION_SQL = (Path(__file__).resolve().parent / "migrations" / "drop_legacy_discussion.sql").read_text(encoding="utf-8")
 # Room event log of write requests: each string field keeps this many characters and the whole payload this many,
 # and fields whose names look like credentials are replaced, so the log never holds a secret.
@@ -1024,7 +1026,7 @@ def init_database(database, seed=True):
                 connection.execute("ALTER TABLE private_chats ADD COLUMN kind TEXT NOT NULL DEFAULT 'message' CHECK(kind IN ('message','compact'))")
             moss_results.migrate_delegations(connection)
             # Replaying the schema also installs proposal snapshot revision triggers on existing databases.
-            connection.executescript(SCHEMA + cloud_shares.SCHEMA)
+            connection.executescript("BEGIN IMMEDIATE;\n" + BASE_SCHEMA + SCHEMA_TAIL + cloud_shares.SCHEMA + "\nCOMMIT;")
             ensure_execution_usage_columns(connection)
             migrate_external_reads(connection)
             connection.execute("""CREATE TABLE IF NOT EXISTS message_no_wake (
@@ -1139,6 +1141,13 @@ def init_database(database, seed=True):
             if seed and is_new:
                 seed_demo(connection)
         migrate_relay_sends(connection)
+        # Legacy migrations may replace tables (including execution_capabilities).
+        # Install optional search metadata atomically after all those rebuilds.
+        try:
+            connection.executescript("BEGIN IMMEDIATE;\n" + SEARCH_SCHEMA + "\nCOMMIT;")
+        except sqlite3.Error:
+            connection.rollback()
+            logging.exception("Search cache schema unavailable, retaining SQL search")
         if not is_new:
             try:
                 if reclaim_database_space(connection):
@@ -3108,6 +3117,7 @@ def destroy_expired_rooms(server):
                 connection.rollback()
                 logging.exception("Automatic destruction failed: %s", room_id)
                 continue
+            server.hub.search_cache.forget(room_id)
             finish_destruction_files(server.database, room_id)
             server.hub.notify_update(room_id)
 
@@ -7476,6 +7486,15 @@ def scheduler_decision_page(connection, room_id, token, before=None, limit=DECIS
     return {"decisions": decisions, "has_more": len(rows) > limit}
 
 
+def search_directory(connection, *, include_group_windows, exclude_steward):
+    """Project just the directory fields used for search, in list_rooms order."""
+    rows = connection.execute("""SELECT r.id,r.title,d.archived,d.system_kind FROM rooms r
+        JOIN room_directory d ON d.room_id=r.id ORDER BY d.position,r.created_at,r.id""")
+    hidden = (moss_window_messages.GROUP_KIND, "steward_private", bot_mcp.KIND)
+    return [{"id": room, "title": title, "archived": bool(archived)} for room, title, archived, kind in rows
+            if (include_group_windows or kind not in hidden) and (not exclude_steward or kind != "steward")]
+
+
 def search_scope(connection, room_id, token, cutoff):
     """Share the transcript and execution reading boundary between both search entry points."""
     reader = None
@@ -8182,6 +8201,7 @@ class DiscussionServer(ThreadingHTTPServer):
         self.hub = hub or self
         if hub is None:
             self.http_read_connections = HttpReadConnections(self.database)
+            self.search_cache = SearchCache(self.database, MESSAGE_QUERY, SEARCH_SCHEMA)
             self.attachment_imports = collections.OrderedDict()
             self.attachment_import_lock = threading.Lock()
             self.attachment_import_workers = ThreadPoolExecutor(max_workers=2, thread_name_prefix="attachment-import")
@@ -8277,6 +8297,7 @@ class DiscussionServer(ThreadingHTTPServer):
             self.updates_closed = True
             self.hub.updates.notify_all()
         if self.hub is self:
+            self.search_cache.close()
             self.http_read_connections.close()
             self.cloud_copies.workers.shutdown(wait=False, cancel_futures=True)
             self.attachment_import_workers.shutdown(wait=False, cancel_futures=True)
@@ -8349,7 +8370,7 @@ class DiscussionHandler(BaseHTTPRequestHandler):
         if status == 304:
             data = b""
         else:
-            if content_type == "application/json":
+            if content_type == "application/json" and not isinstance(body, EncodedSearch):
                 body = json.dumps(body, ensure_ascii=False)
             data = body.encode("utf-8") if isinstance(body, str) else body
         # Older pages are validated only after authorization, projection and attachment decoration.
@@ -10095,9 +10116,9 @@ class DiscussionHandler(BaseHTTPRequestHandler):
             return self.locate_message(connection, int(params["message"]))
         elif params.get("q"):
             manager = self.bridged or self.admin_session(connection)
-            rooms = self.readable_only(connection, list_rooms(
+            rooms = self.readable_only(connection, search_directory(
                 connection, include_group_windows=self.can_list_group_windows(manager),
-                exclude_steward=self.private_window_credential(connection))["rooms"])
+                exclude_steward=self.private_window_credential(connection)))
         else:
             rooms = []
         scopes = []
@@ -10108,14 +10129,20 @@ class DiscussionHandler(BaseHTTPRequestHandler):
             cutoff = session_message_access(connection, target, params if room_id else {}, token)
             summary = {"room_id": target, **{key: room[key] for key in ("title", "archived") if key in room}}
             scopes.append((summary, search_scope(connection, target, token, cutoff)))
+        try:
+            result = self.server.hub.search_cache.lookup(connection, scopes, params, room_id is None)
+            if result is not None:
+                return result
+        except Exception:
+            logging.exception("Room search cache unavailable, retrying with SQL")
         return run_search(connection, self.server.database, scopes, (params, MESSAGE_QUERY, room_id is None))
 
     def locate_message(self, connection, message_id):
         """Name the room holding a `#123` quoted elsewhere, only among the rooms this caller's search may list."""
         row = connection.execute("SELECT room_id FROM messages WHERE id=?", (message_id,)).fetchone()
         manager = self.bridged or self.admin_session(connection)
-        rooms = list_rooms(connection, include_group_windows=self.can_list_group_windows(manager),
-                            exclude_steward=self.private_window_credential(connection))["rooms"] if row else []
+        rooms = search_directory(connection, include_group_windows=self.can_list_group_windows(manager),
+                                 exclude_steward=self.private_window_credential(connection)) if row else []
         rooms = self.readable_only(connection, rooms)
         room = next((room for room in rooms if room["id"] == row["room_id"]), None)
         if room is None:
@@ -11270,6 +11297,7 @@ class DiscussionHandler(BaseHTTPRequestHandler):
                 moss_results.reconcile_delegations(connection, room_id)
             connection.commit()
             if parts[3] == "delete":
+                self.server.hub.search_cache.forget(room_id)
                 finish_destruction_files(self.server.database, room_id)
                 self.server.destruction_wake.set()
                 result["destruction"] = destruction_view(connection, room_id)

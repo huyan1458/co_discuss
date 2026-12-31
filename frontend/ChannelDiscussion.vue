@@ -66,7 +66,7 @@ import MemberTextDialog from "./MemberTextDialog.vue";
 import { room_image_mode } from "./use-discussion.js";
 import { cached_media_settings, read_media_settings } from "./ImageService.vue";
 import TokenUsage from "./TokenUsage.vue";
-import { computed, inject, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from "vue";
+import { computed, h, inject, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from "vue";
 import ScheduleCard from "./ScheduleCard.vue";
 import SchedulerDecision from "./SchedulerDecision.vue";
 function open_experience(id) { document.dispatchEvent(new CustomEvent("discuss:experience", { detail: { id } })); }
@@ -3509,6 +3509,21 @@ const settled_window = stable_computed(() => {
     : Math.min(focus, Math.max(focus - Math.floor(WINDOW_MAX_ROWS / 2), visible_end - WINDOW_MAX_ROWS));
   let start = Math.max(0, row_at(offsets, top - margin), earliest);
   let end = Math.min(count, Math.max(start + 1, row_at(offsets, bottom + margin) + 1), start + WINDOW_MAX_ROWS);
+  // Keep the spacer offsets frozen during a gesture. Newly measured long answers can already
+  // cover the overscan, even when the frozen offsets still count each of them as 200px.
+  // Count only measurements from this gesture, excluding the partially visible focal row.
+  if (focus != null && SCROLL_ANCHORING && reader_scrolling.value && !row_heights_stale && row_measurements.size) {
+    const rows = transcript_messages.value;
+    let above = 0, below = 0;
+    for (let i = focus - 1; i > start; i--) {
+      above += row_measurements.get(rows[i].id) ?? 0;
+      if (above >= margin) { start = i; break; }
+    }
+    for (let i = focus + 1; i < end - 1; i++) {
+      below += row_measurements.get(rows[i].id) ?? 0;
+      if (below >= height + margin) { end = i + 1; break; }
+    }
+  }
   const min_rows = Math.min(count, WINDOW_MIN_ROWS);
   if (end - start < min_rows) {
     if (focus == null) {
@@ -5940,6 +5955,17 @@ const KEY_TIP_UI = { content: "channel-key-tip" };
 // Replace Nuxt UI's default `group/message` root class: none of our slots use `group-hover/message:*`, and Tailwind's
 // `.group-hover\/message\:opacity-100:is(:where(.group\/message):hover *)` rule otherwise marks every descendant invalid on hover.
 const CHAT_MESSAGE_UI = { root: () => "relative w-full scroll-mt-4 sm:scroll-mt-6", header: "channel-message-header", container: "channel-message-container", body: "channel-message-body" };
+// Saved messages always have a toolbar and one body, without a leading column or file slots.
+// Run both slots in their own render effect (outside MemoBlock's dependency comparison).
+function SavedMessage(attrs, { slots }) {
+  return h("article", attrs, [
+    ...slots.header(),
+    h("div", { "data-slot": "body", class: "flow-root w-full channel-message-body" }, slots.body()),
+  ]);
+}
+SavedMessage.inheritAttrs = false;
+// Match the neutral xs link button, including its keyboard focus ring.
+const CARD_LINK = "rounded-md font-medium inline-flex items-center transition-colors px-2 py-1 text-xs gap-1 text-muted hover:text-default active:text-default outline-inverted/25 focus-visible:outline-3";
 const armed_cards = reactive(new Set());
 const menu_open_id = ref(0);
 watch(current_room_id, () => { menu_open_id.value = 0; }, { flush: "sync" });
@@ -6049,7 +6075,7 @@ function message_card(message, menu_open = menu_open_id.value === message.id) {
   line.badges.push(...dispatch_badges(message.id));
   card.deps = [display_timezone(), ...Object.values(card), ...line.badges.map((badge) => badge.label), line.edge];
   card.line = line;
-  card.actions = message_actions(message);
+  if (card.armed) card.actions = message_actions(message);
   card.report_rows = card.reports.map((report) => ({
     report,
     completed: report.status === "completed",
@@ -7046,7 +7072,7 @@ function copy_message(message) { act("copy", `${view.value.room_site}/r/${room.v
         <!-- Each card keeps its own render cache and reads only its card object; a room refresh re-renders only the cards whose inputs changed. -->
         <template v-for="card in [cached_card(message)]" :key="message.id">
         <MemoBlock :deps="card.deps">
-        <UChatMessage :id="String(message.id)" :data-message-id="message.id" :data-author="message.relay_room ? 'relay' : message_identity(message)?.style" tabindex="-1" :role="!message.relay_room && message.author === '用户' ? 'user' : 'assistant'" :parts="[]" side="left" variant="naked" color="neutral" class="channel-message" :class="[card.line.edge, { 'channel-interjection': message.interjection_parent_id, 'channel-relay-message': message.relay_room, 'has-visual': Boolean(card.visuals?.length) }]" :ui="CHAT_MESSAGE_UI">
+        <SavedMessage data-slot="root" :data-message-id="message.id" :data-author="message.relay_room ? 'relay' : message_identity(message)?.style" tabindex="-1" :data-role="!message.relay_room && message.author === '用户' ? 'user' : 'assistant'" class="channel-message" :class="[CHAT_MESSAGE_UI.root(), card.line.edge, { 'channel-interjection': message.interjection_parent_id, 'channel-relay-message': message.relay_room, 'has-visual': Boolean(card.visuals?.length) }]">
           <template #body>
             <div class="channel-message-byline">
               <UAvatar :src="message_identity(message)?.icon" :icon="message.relay_room && !message_identity(message)?.icon ? 'i-lucide-link' : message_identity(message)?.bot_icon || undefined" :text="message_identity(message)?.initials || '?'" :alt="card.speaker_name" size="md" class="channel-avatar" :class="message_identity(message)?.style" />
@@ -7054,7 +7080,7 @@ function copy_message(message) { act("copy", `${view.value.room_site}/r/${room.v
                 <div class="channel-message-author"><strong>{{ card.speaker_name }}</strong><UBadge v-if="message.external?.owner" size="xs" color="neutral" variant="soft" class="channel-source channel-window-mark" :title="t('你绑定的账号在群里的发言')">{{ t('房主') }}</UBadge><UBadge v-else-if="is_group_window && !message.external && !message.relay_room && message.author === '用户'" size="xs" color="neutral" variant="soft" class="channel-source channel-window-mark" :title="t('房主直接在网页下达的指令，不是群聊发言')">{{ t('房主指令') }}</UBadge><UBadge v-if="message.silent && !card.channel_out" size="xs" color="neutral" variant="soft" class="channel-source channel-window-mark" :title="t('这条回答没有经两步发送，只留在这里，没有发到群里')">{{ t('未发往群') }}</UBadge><UBadge v-if="card.channel_out" size="xs" color="neutral" variant="soft" class="channel-source channel-window-mark" :title="card.channel_out_title">{{ card.channel_out }}</UBadge><UBadge v-if="card.scheduled_duty" size="xs" color="neutral" variant="soft" class="channel-source" :title="t('职责：{text}', { text: card.scheduled_duty })">{{ t('定时汇报') }}</UBadge><UBadge v-if="message.interjection_parent_id && !message.interjection_restarted" size="xs" color="neutral" variant="soft" class="channel-source">{{ card.interjection_text }}</UBadge><span class="channel-message-round">{{ card.round_label }}</span><UBadge v-for="badge in card.line.badges.filter((item) => !item.goes)" :key="badge.key" size="xs" color="neutral" variant="soft" class="channel-source channel-line-badge" :title="badge.title">{{ badge.label }}</UBadge><UBadge v-if="!QUIET_SOURCES.has(message.source)" size="xs" color="neutral" variant="soft" class="channel-source">{{ bridge.sources[message.source] }}</UBadge><UBadge v-if="message.kind === 'receipt'" size="xs" color="neutral" variant="soft" class="channel-source">{{ t('运行回执') }}</UBadge><UBadge v-if="message.proactive" size="xs" color="neutral" variant="soft" class="channel-source" :title="t('成员在自己的窗口里应用户要求主动发言，不是在回答房间的请求')">{{ t('主动发言') }}</UBadge><UBadge v-if="message.observation" size="xs" color="neutral" variant="soft" class="channel-source" :title="t('旁观席成员的意见：它只读审视决策与改动，不派活')">{{ t('旁观意见') }}</UBadge><UBadge v-if="message.relay_room" :disabled="message.relay_title == null" as="button" type="button" size="xs" color="neutral" variant="soft" class="channel-source channel-relay-source" :title="t('另一房间的主持人经房主凭据在本房间发言；点击打开该房间')" @click="message.relay_title !== null && act('room', message.relay_room)">{{ card.relay_label }}</UBadge><UBadge v-if="message.relay_room && is_group_window" size="xs" color="neutral" variant="soft" class="channel-source" :title="message.relay?.speak ? t('上级窗口要求 MOSS 把回答发到群里') : t('只办事并回报上级窗口，回答不发到群里')">{{ relay_mode(message.relay?.speak) }}</UBadge><UBadge v-if="message.submitted_by && message.submitted_by !== message.author && !(message.source === 'proxy' && message.submitted_by === '用户') && !message.author?.startsWith('guest:')" size="xs" color="neutral" variant="soft" class="channel-source">{{ t('{value1} 代发', { value1: card.submitted_by_name }) }}</UBadge><UBadge v-if="message.source === 'auto'" size="xs" color="neutral" variant="soft" class="channel-source" :title="t('成员结束时没有提交回答，本机服务把它最后一段回复收录为本次回答')">{{ t('自动收录') }}</UBadge><UBadge v-for="badge in card.line.badges.filter((item) => item.goes)" :key="badge.key" size="xs" color="neutral" variant="soft" class="channel-source channel-line-badge" :title="badge.title">{{ badge.label }}</UBadge><UBadge v-if="card.waits" size="xs" color="neutral" variant="soft" class="channel-source" :title="card.speaking_expert ? t('{value1} 说完后交给主持人处理', { value1: bridge.display_name(card.speaking_expert) }) : t('等待主持人处理')">{{ t('待主持人处理') }}</UBadge></div>
                 <span v-if="card.model || card.effort" class="channel-message-provenance channel-message-model" :title="[card.model, card.effort].filter(Boolean).join(' · ')"><bdi v-if="card.model" class="channel-model-id">{{ card.model }}</bdi><span v-if="card.effort" class="channel-model-effort">{{ card.model ? ` · ${card.effort}` : card.effort }}</span></span>
               </div>
-              <div class="channel-message-provenance channel-message-facts"><RequestStatus v-if="card.badges?.length" :badges="card.badges" @locate="(id) => locate({ id })" /><time :title="format_datetime(message.created_at)">{{ short_clock_time(message.created_at) }}</time><UButton :label="`#${message.id}`" color="neutral" variant="link" size="xs" :aria-label="t('查看原文 #{value1}', { value1: message.id })" class="channel-message-id" @click="emit('detail', message.id)" /></div>
+              <div class="channel-message-provenance channel-message-facts"><RequestStatus v-if="card.badges?.length" :badges="card.badges" @locate="(id) => locate({ id })" /><time :title="format_datetime(message.created_at)">{{ short_clock_time(message.created_at) }}</time><button type="button" data-slot="base" :class="CARD_LINK" :aria-label="t('查看原文 #{value1}', { value1: message.id })" class="channel-message-id" @click="emit('detail', message.id)"><span data-slot="label" class="truncate">#{{ message.id }}</span></button></div>
             </div>
             <UButton v-if="message.reply_to" :label="t('回复 #{value1}', { value1: message.reply_to })" icon="i-lucide-corner-up-left" variant="link" color="neutral" size="xs" class="channel-message-reference" :aria-label="t('回复 #{value1} 查看原文', { value1: message.reply_to })" @click="emit('detail', message.reply_to)" />
             <details v-if="card.experience_reference.length" class="channel-experience-reference">
@@ -7076,7 +7102,10 @@ function copy_message(message) { act("copy", `${view.value.room_site}/r/${room.v
               <MessageVisualBody v-if="card.visuals?.length" :markup="card.body_html" :blocks="card.visuals" :message="message" />
               <div v-else :id="`channel-answer-${message.id}`" class="channel-message-text markdown-body" v-html="card.body_html"></div>
               <button v-for="mark in card.marks" :key="mark.id" type="button" class="excerpt-mark" :style="{ left: `${mark.left}px`, top: `${mark.top}px` }" :title="t('注释 {value1}：点击修改批注', { value1: mark.number })" :aria-label="t('修改注释 {value1} 的批注', { value1: mark.number })" @click="open_mark(mark.id)">{{ mark.number }}</button>
-              <UButton v-if="card.preview.truncated" :label="card.expanded ? t('收起') : t('展开全文')" :trailing-icon="card.expanded ? 'i-lucide-chevron-up' : 'i-lucide-chevron-down'" variant="link" color="neutral" size="xs" class="channel-answer-toggle" :aria-label="`${card.expanded ? t('收起回答') : t('展开完整回答')} #${message.id}`" :aria-expanded="card.expanded" :aria-controls="`channel-answer-${message.id}`" @click="toggle_answer(message, $event)" />
+              <button v-if="card.preview.truncated" type="button" data-slot="base" :class="CARD_LINK" class="channel-answer-toggle" :aria-label="`${card.expanded ? t('收起回答') : t('展开完整回答')} #${message.id}`" :aria-expanded="card.expanded" :aria-controls="`channel-answer-${message.id}`" @click="toggle_answer(message, $event)">
+                <span data-slot="label" class="truncate">{{ card.expanded ? t('收起') : t('展开全文') }}</span>
+                <UIcon :name="card.expanded ? 'i-lucide-chevron-up' : 'i-lucide-chevron-down'" data-slot="trailingIcon" class="shrink-0 size-4" aria-hidden="true" />
+              </button>
             </div>
             <form v-if="card.editing" class="channel-edit" :aria-label="t('回退到消息 #{value1} 之前', { value1: message.id })" tabindex="-1" @keydown.esc.prevent="cancel_edit" @submit.prevent="submit_edit">
               <p class="channel-edit-note" :class="{ 'is-error': card.editing_error }" role="status">{{ card.editing_error || (card.editing_plan ? rewind_summary(card.editing_plan, editing.restore_files) : t('正在读取回退范围…')) }}</p>
@@ -7174,17 +7203,17 @@ function copy_message(message) { act("copy", `${view.value.room_site}/r/${room.v
             <!-- Inside its own card: between two cards it read as belonging to the next one. -->
             <div v-if="card.locate" class="channel-locate"><UButton :label="t('在原文中定位')" icon="i-lucide-locate" size="xs" color="neutral" variant="link" @click="locate(message)" /></div>
           </template>
-          <template #header><div class="channel-message-actions"><div class="channel-message-stack"><div class="channel-message-toolbar">
+          <template #header><div data-slot="header" class="channel-message-actions"><div class="channel-message-stack"><div class="channel-message-toolbar">
             <!-- "…" heads the column on desktop (order: -1) and closes the row on touch/narrow screens; retract closes the desktop column (order: 1). -->
-            <button v-if="message.text && !message.withdrawn" type="button" class="channel-toolbar-key" :title="t('复制正文')" :aria-label="t('复制正文')" @click="act('copy', message.text)"><UIcon name="i-lucide-copy" aria-hidden="true" /></button>
-            <button v-if="!is_share" type="button" class="channel-toolbar-key" :title="t('回复')" :aria-label="t('回复 #{value1}', { value1: message.id })" @click="reply_to(message)"><UIcon name="i-lucide-corner-up-left" aria-hidden="true" /></button>
-            <button v-if="card.can_branch && message.author !== '用户'" type="button" class="channel-toolbar-key" :title="t('从这里分支')" :aria-label="t('从这里分支')" @click="act('fork_room', message.id)"><UIcon name="i-lucide-git-branch" aria-hidden="true" /></button>
+            <button v-if="message.text && !message.withdrawn" type="button" class="channel-toolbar-key" :title="t('复制正文')" :aria-label="t('复制正文')" @click="act('copy', message.text)"><svg aria-hidden="true" role="img" class="iconify iconify--lucide" width="1em" height="1em" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2"><rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></g></svg></button>
+            <button v-if="!is_share" type="button" class="channel-toolbar-key" :title="t('回复')" :aria-label="t('回复 #{value1}', { value1: message.id })" @click="reply_to(message)"><svg aria-hidden="true" role="img" class="iconify iconify--lucide" width="1em" height="1em" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2"><path d="M20 20v-7a4 4 0 0 0-4-4H4"/><path d="M9 14L4 9l5-5"/></g></svg></button>
+            <button v-if="card.can_branch && message.author !== '用户'" type="button" class="channel-toolbar-key" :title="t('从这里分支')" :aria-label="t('从这里分支')" @click="act('fork_room', message.id)"><svg aria-hidden="true" role="img" class="iconify iconify--lucide" width="1em" height="1em" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2"><path d="M15 6a9 9 0 0 0-9 9V3"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/></g></svg></button>
             <button v-if="card.can_take_back && !card.editing" type="button" class="channel-toolbar-key" :title="t('从这里回退')" :aria-label="t('从消息 #{value1} 回退', { value1: message.id })" aria-expanded="false" @click="start_edit(message)"><UIcon name="i-lucide-history" aria-hidden="true" /></button>
             <button v-if="card.can_retract && !card.editing" type="button" class="channel-toolbar-key channel-retract-key" :disabled="card.retracting" :title="t('撤回')" :aria-label="t('撤回 #{value1}', { value1: message.id })" @click="retract(message.id)"><UIcon :name="card.retracting ? 'i-lucide-loader-circle' : 'i-lucide-undo-2'" :class="{ 'animate-spin': card.retracting }" aria-hidden="true" /></button>
-            <UDropdownMenu v-if="card.armed" :open="card.menu_open" :items="card.actions" :content="{ align: narrow ? 'end' : 'start', sideOffset: 5, onCloseAutoFocus: menu_close_focus }" :ui="{ content: 'channel-menu channel-card-menu' }" @update:open="(open) => menu_open_id = open ? message.id : 0"><button type="button" class="channel-toolbar-key channel-more-key" :aria-label="t('消息 #{value1} 的更多操作', { value1: message.id })"><UIcon name="i-lucide-ellipsis" aria-hidden="true" /></button><template #content-top><CardMenuShield /></template></UDropdownMenu>
-            <button v-else type="button" class="channel-toolbar-key channel-more-key" :aria-label="t('消息 #{value1} 的更多操作', { value1: message.id })" aria-haspopup="menu" @click="open_card_menu(message.id)"><UIcon name="i-lucide-ellipsis" aria-hidden="true" /></button>
+            <UDropdownMenu v-if="card.armed" :open="card.menu_open" :items="card.actions" :content="{ align: narrow ? 'end' : 'start', sideOffset: 5, onCloseAutoFocus: menu_close_focus }" :ui="{ content: 'channel-menu channel-card-menu' }" @update:open="(open) => menu_open_id = open ? message.id : 0"><button type="button" class="channel-toolbar-key channel-more-key" :aria-label="t('消息 #{value1} 的更多操作', { value1: message.id })"><svg aria-hidden="true" role="img" class="iconify iconify--lucide" width="1em" height="1em" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2"><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/></g></svg></button><template #content-top><CardMenuShield /></template></UDropdownMenu>
+            <button v-else type="button" class="channel-toolbar-key channel-more-key" :aria-label="t('消息 #{value1} 的更多操作', { value1: message.id })" aria-haspopup="menu" @click="open_card_menu(message.id)"><svg aria-hidden="true" role="img" class="iconify iconify--lucide" width="1em" height="1em" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2"><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/></g></svg></button>
           </div></div></div></template>
-        </UChatMessage>
+        </SavedMessage>
         </MemoBlock>
         <!-- Cards without a body of their own carry it right below, ahead of the scheduler's cards. -->
         <div v-if="view_source_filter && !plain_card(message)" class="channel-locate is-outside"><UButton :label="t('在原文中定位')" icon="i-lucide-locate" size="xs" color="neutral" variant="link" @click="locate(message)" /></div>

@@ -1286,6 +1286,200 @@ class DiscussionTests(unittest.TestCase):
         self.assertEqual(status, 400)
         self.assertIn("unterminated character set", error["error"])
 
+    def warm_search(self, path="/api/search?q=needle"):
+        """Wait behind the single builder, then exercise a populated snapshot."""
+        if self.external:
+            self.skipTest("requires local SQLite search snapshots")
+        cache = self.server.search_cache
+        self.assertEqual(self.request(path)[0], 200)
+        cache.worker.submit(lambda: None).result(10)
+        self.assertIn(self.room["id"], cache.entries)
+        return self.request(path)[1]
+
+    def test_search_cache_literal_equivalence_and_regex_isolation(self):
+        """Check warm hits against the SQL oracle, including UTF-16, short terms and exact IDs."""
+        if self.external:
+            self.skipTest("requires local SQLite search snapshots")
+        room = self.room["id"]
+        with closing(connect_db(self.database)) as db, db:
+            key = db.execute("""INSERT INTO messages(room_id,author,text,source,submission_id,created_at)
+                VALUES(?,'Codex',?,'cli','cache-literal','2026-10-24T00:00:00Z')""",
+                (room, "🐈 abİ abı İß ſK Σς\x00尾搜索 ABC 末")).lastrowid
+        self.warm_search()
+        self.assertEqual(self.request(f"/api/rooms/{room}/search?word=1")[1]["total"], 0)
+        for query in ("abi", "sk", "abİ", "σ", "搜", "搜索", "ABC", "\x00尾", "末 abc", f"#{key}", str(key)):
+            for prefix in ("/api", f"/api/rooms/{room}"):
+                url = prefix + "/search?" + urlencode({"q": query})
+                with self.subTest(url=url):
+                    with patch.object(self.server.search_cache, "budget", 0):
+                        oracle = self.request(url)
+                    self.assertEqual(oracle[1]["total"], 1)
+                    with patch("backend.room_search.search_transcript", side_effect=AssertionError("SQL fallback")):
+                        self.assertEqual(self.request(url), oracle)
+        with patch("backend.room_search.subprocess.run", side_effect=subprocess.TimeoutExpired("regex", 4)) as worker:
+            self.assertEqual(self.request("/api/search?q=abc&regex=1")[0], 400)
+            self.assertEqual(worker.call_args.kwargs["timeout"], 4)
+        self.assertEqual(self.request("/api/search?q=abc&regex=1")[1]["total"], 1)
+
+    def test_search_cache_transactional_invalidation_and_moves(self):
+        """A dirty room falls back to SQL, with no global invalidation on cascaded deletion."""
+        if self.external:
+            self.skipTest("requires local SQLite search snapshots")
+        room = self.room["id"]
+        other = self.request("/api/rooms", {"title": "other"})[1]["id"]
+        self.warm_search()
+        with closing(connect_db(self.database)) as db:
+            def versions():
+                return dict(db.execute("SELECT room_id,version FROM room_search_versions"))
+
+            def check(sql, args, expected):
+                with db:
+                    cursor = db.execute(sql, args)
+                cold = self.request("/api/search?q=needle")[1]
+                self.assertEqual([g["room_id"] for g in cold["rooms"]], expected)
+                self.assertEqual(self.warm_search(), cold)
+                return cursor.lastrowid
+
+            key = check("""INSERT INTO messages(room_id,author,text,source,submission_id,created_at)
+                VALUES(?,'Codex','needle','cli','cache-tx','2026-10-24T00:00:00Z')""", (room,), [room])
+            before = versions()
+            db.execute("UPDATE messages SET text='invisible' WHERE id=?", (key,))
+            self.assertNotEqual(versions()[room], before[room])
+            self.assertEqual(self.request("/api/search?q=needle")[1]["total"], 1)
+            db.rollback()
+            self.assertEqual(versions(), before)
+            check("UPDATE messages SET room_id=? WHERE id=?", (other, key), [other])
+            self.assertTrue(all(before[r] != versions()[r] for r in (room, other)))
+            check("UPDATE messages SET text='gone' WHERE id=?", (key,), [])
+            check("UPDATE messages SET text='needle' WHERE id=?", (key,), [other])
+            check("INSERT INTO member_labels VALUES (?,'Codex','label',0)", (other,), [other])
+            self.assertEqual(self.warm_search()["rooms"][0]["matches"][0]["author"], "label")
+            check("INSERT INTO external_message_sources VALUES (?,?,'x','sender','y',0,0)", (key, other), [other])
+            self.assertEqual(self.warm_search()["rooms"][0]["matches"][0]["author"], "sender")
+            check("INSERT INTO free_host_wakes VALUES (?,'host_failed:1',1,?)", (other, key), [])
+            check("DELETE FROM free_host_wakes WHERE message_id=?", (key,), [other])
+            check("""INSERT INTO review_plans(room_id,batch_id,chain_id,host_id,reviewer_id,reviewer_name,
+                        config_version,member_revision,scope,implementers,review_batch_id)
+                     VALUES(?,?,1,1,1,'Codex','v','r','test','[]',?)""", (other, key, key), [])
+            check("UPDATE review_plans SET review_batch_id=NULL WHERE batch_id=?", (key,), [other])
+            check("INSERT INTO message_withdrawals VALUES (?,'retracted',1)", (key,), [])
+            check("DELETE FROM message_withdrawals WHERE message_id=?", (key,), [other])
+            check("INSERT INTO message_withdrawals VALUES (?,'rewound',1)", (key,), [])
+            before = versions()
+            check("DELETE FROM messages WHERE id=?", (key,), [])
+            self.assertEqual(versions()[room], before[room])
+
+    def test_search_cache_superseded_rebuild(self):
+        """A concurrent edit invalidates a builder even before another search notices the write."""
+        if self.external:
+            self.skipTest("requires local SQLite search snapshots")
+        from backend import room_search_cache
+        original = room_search_cache.build_snapshot
+        key = self.post("needle", "edit-while-searching")[1]["message"]["id"]
+        cache = self.server.search_cache
+        committed = threading.Event()
+
+        def edit_before_publish(*args):
+            entry = original(*args)
+            with closing(connect_db(self.database)) as db, db:
+                db.execute("UPDATE messages SET text='changed' WHERE id=?", (key,))
+            committed.set()
+            return entry
+
+        with patch.object(room_search_cache, "build_snapshot", edit_before_publish):
+            self.assertEqual(self.request("/api/search?q=needle")[1]["total"], 1)
+            cache.worker.submit(lambda: None).result(10)
+        self.assertTrue(committed.is_set())
+        self.assertNotIn(self.room["id"], cache.entries)
+        self.assertEqual(self.warm_search()["total"], 0)
+        self.assertEqual(self.request("/api/search?q=changed")[1]["total"], 1)
+
+    def test_search_cache_partial_move_uses_sql_until_layout_is_local(self):
+        """A moved request may still anchor an execution in its original room."""
+        if self.external:
+            self.skipTest("requires local SQLite search snapshots")
+        other = self.room["id"]
+        self.configure_host(start=False)
+        room = self.room["id"]
+        self.post("needle", "search-partial-move")
+        execution = self.reserve_member("Codex")["execution_id"]
+        self.warm_search()
+        cache = self.server.search_cache
+        with closing(connect_db(self.database)) as db:
+            with db:
+                db.execute("UPDATE member_requests SET room_id=? WHERE execution_id=?", (other, execution))
+            self.assertEqual(self.request("/api/search?q=needle")[1]["total"], 1)
+            cache.worker.submit(lambda: None).result(10)
+            self.assertNotIn(room, cache.entries)
+            self.assertNotIn(other, cache.entries)
+            with db:
+                db.execute("UPDATE member_requests SET room_id=? WHERE execution_id=?", (room, execution))
+        self.assertEqual(self.warm_search()["total"], 1)
+
+    def test_search_cache_delete_while_rebuilding(self):
+        """A builder that still sees a destroyed room must not republish it."""
+        if self.external:
+            self.skipTest("requires local SQLite search snapshots")
+        from backend import room_search_cache
+        original = room_search_cache.build_snapshot
+        building, release = threading.Event(), threading.Event()
+
+        def stalled(*args):
+            result = original(*args)
+            building.set()
+            release.wait(10)
+            return result
+
+        self.post("needle", "delete-while-searching")
+        cache = self.server.search_cache
+        room = self.room["id"]
+        with patch.object(room_search_cache, "build_snapshot", stalled):
+            self.assertEqual(self.request("/api/search?q=needle")[1]["total"], 1)
+            try:
+                self.assertTrue(building.wait(5))
+                self.assertEqual(self.request(f"/api/rooms/{room}/delete", {"actor": "用户"})[0], 200)
+            finally:
+                release.set()
+            cache.worker.submit(lambda: None).result(10)
+        self.assertNotIn(room, cache.entries)
+        self.assertEqual(self.request("/api/search?q=needle")[1]["total"], 0)
+
+    def test_search_cache_missing_trigger_and_schema_rollback(self):
+        """A failed optional schema replay leaves no partial installs or stale search hits."""
+        if self.external:
+            self.skipTest("requires local SQLite search snapshots")
+        from backend import server
+        key = self.post("needle", "cache-schema")[1]["message"]["id"]
+        self.warm_search()
+        with closing(connect_db(self.database)) as db, db:
+            db.execute("DROP TRIGGER search_messages_update")
+            db.execute("UPDATE messages SET text='changed' WHERE id=?", (key,))
+        with self.assertLogs(level="ERROR"), patch.object(server, "SEARCH_SCHEMA", server.SEARCH_SCHEMA + "\nINVALID SQL;"):
+            init_database(self.database, seed=False)
+        with closing(connect_db(self.database)) as db:
+            self.assertIsNone(db.execute("SELECT 1 FROM sqlite_master WHERE name='search_messages_update'").fetchone())
+        self.assertEqual(self.request("/api/search?q=needle")[1]["total"], 0)
+        init_database(self.database, seed=False)
+        self.assertEqual(self.warm_search()["total"], 0)
+
+    def test_search_cache_budget_and_error_fallback(self):
+        """An eviction or a broken accelerator must never remove a match."""
+        if self.external:
+            self.skipTest("requires local SQLite search snapshots")
+        self.post("needle", "search-budget")
+        cache = self.server.search_cache
+        expected = self.warm_search()
+        other = self.request("/api/rooms", {"title": "second"})[1]["id"]
+        with patch.object(cache, "budget", cache.used):
+            path = f"/api/rooms/{other}/search?q=needle"
+            self.assertEqual(self.request(path)[1]["total"], 0)
+            cache.worker.submit(lambda: None).result(10)
+            self.assertLessEqual(cache.used, cache.budget)
+            self.assertEqual(list(cache.entries), [other])
+            self.assertEqual(self.request("/api/search?q=needle")[1], expected)
+        with self.assertLogs(level="ERROR"), patch.object(cache, "_versions", side_effect=sqlite3.DatabaseError()):
+            self.assertEqual(self.request("/api/search?q=needle")[1], expected)
+
     def test_search_rebinds_once_per_query_on_a_reused_connection(self):
         """A grouped search shares its matcher across rooms, never across consecutive queries."""
         if self.external:
@@ -1382,6 +1576,8 @@ class DiscussionTests(unittest.TestCase):
         self.assertEqual(self.request(execution, {"action": "renew", "notes": [{"seq": 1, "text": "search-needle note"}]})[0], 200)
         self.assertEqual(self.request(execution, {"action": "fail", "reason": "search-needle failure"})[0], 200)
         hits = self.request(base + "/search?q=search-needle")[1]["matches"]
+        if not self.external:
+            self.assertEqual(self.warm_search(base + "/search?q=search-needle")["matches"], hits)
         self.assertEqual([item["kind"] for item in hits], ["attachment", "execution", "execution"])
         self.assertTrue(all(item["message_id"] == item["anchor_message_id"] == message_id for item in hits))
         self.assertEqual(hits[0]["attachment_id"], attachment["id"])
@@ -1464,6 +1660,7 @@ class DiscussionTests(unittest.TestCase):
         self.configure_host(start=False)
         room_id = self.room["id"]
         before = self.post("cutoff-needle before", "search-before-cutoff")[1]["message"]["id"]
+        self.warm_search("/api/search?q=cutoff-needle")
         self.session_action("start", goal="形成独立观点")
         after = self.post("cutoff-needle after", "search-after-cutoff")[1]["message"]["id"]
         with closing(connect_db(self.database)) as connection, connection:
@@ -1478,6 +1675,7 @@ class DiscussionTests(unittest.TestCase):
         path = f"/api/rooms/{room_id}/search?q=cutoff-needle"
         member = self.member_tokens["Antigravity"]
         owner = self.request(path)[1]
+        self.assertEqual(self.request("/api/search?q=cutoff-needle")[1]["total"], 2)
         limited = self.request(path, token=member)[1]
         global_result = self.request("/api/search?q=cutoff-needle", token=member)[1]
         self.assertEqual([item["message_id"] for item in owner["matches"]], [before, after])
@@ -1499,7 +1697,8 @@ class DiscussionTests(unittest.TestCase):
                 VALUES (?,'用户','cap-needle','user',?,'2026-11-28T00:00:00Z')""",
                 [(room_id, f"search-cap-{index}") for index in range(1001)])
         one = self.request(f"/api/rooms/{room_id}/search?q=cap-needle")[1]
-        grouped = self.request("/api/search?q=cap-needle")[1]
+        grouped = self.warm_search("/api/search?q=cap-needle")
+        self.assertEqual(self.request(f"/api/rooms/{room_id}/search?q=cap-needle")[1], one)
         group = grouped["rooms"][0]
         self.assertEqual((one["total"], len(one["matches"]), one["truncated"]), (1001, 1000, True))
         self.assertEqual((grouped["total"], group["total"], len(group["matches"]), grouped["truncated"]),
@@ -1516,7 +1715,7 @@ class DiscussionTests(unittest.TestCase):
                 VALUES (?,'用户','resort-needle','user',?,?)""",
                 [(room_id, f"search-resort-{index}", f"2026-11-28T00:{index // 60:02d}:{index % 60:02d}Z")
                  for index in range(60)])
-        relevance = self.request("/api/search?q=resort-needle")[1]["rooms"][0]
+        relevance = self.warm_search("/api/search?q=resort-needle")["rooms"][0]
         recent = self.request("/api/search?q=resort-needle&order=recent")[1]["rooms"][0]
         self.assertEqual(relevance["latest_at"], "2026-11-28T00:00:59")
         self.assertEqual(relevance["recent_matches"], recent["matches"])
@@ -7902,6 +8101,23 @@ class ReadAccessTests(unittest.TestCase):
             "username": "admin", "password": self.PASSWORD, "setup_key": "setup-key-for-tests"})
         self.assertEqual(status, 201, result)
         return {"Cookie": self.cookie.split(";")[0]}
+
+    def test_search_cache_rechecks_room_credentials_on_every_request(self):
+        """Sharing room fragments never shares the administrator's list of readable rooms."""
+        with closing(connect_db(self.server.database)) as db, db:
+            db.executemany("""INSERT INTO messages(room_id,author,text,source,submission_id,created_at)
+                VALUES(?,'用户','needle','user','cache-auth','2026-11-28T00:00:00Z')""", [(self.room,), (self.other_room,)])
+        path = "/api/search?q=needle"
+        admin = self.register()
+        self.assertEqual(self.request(path, headers=admin)[1]["total"], 2)
+        cache = self.server.search_cache
+        cache.worker.submit(lambda: None).result(10)
+        self.assertEqual(self.request(path, headers=admin)[1]["total"], 2)
+        self.assertTrue(all(cache.entries[r].group for r in (self.room, self.other_room)))
+        for token, rooms in [(self.owner, [self.room]), (self.other_member, [self.other_room]), ("", [])]:
+            result = self.request(path, token=token)[1]
+            self.assertEqual([row["room_id"] for row in result["rooms"]], rooms)
+            self.assertEqual(result["total"], len(rooms))
 
     def test_visitor_without_a_credential_reads_no_room(self):
         for path in [*self.room_paths(self.room), "/api/updates", f"/api/revisions?rooms={self.room}"]:
