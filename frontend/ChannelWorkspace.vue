@@ -59,7 +59,7 @@ import { services_title } from "./order-links.js";
 import OrderRail from "./order/OrderRail.vue";
 import { format_duration } from "./LimitPicker.vue";
 import PerfDebugHud from "./PerfDebugHud.vue";
-import { mark_perf, perf_debug_enabled } from "./perf-debug.js";
+import { is_perf_recording, mark_perf, mark_perf_phase, perf_debug_enabled, start_perf_interaction } from "./perf-debug.js";
 
 const { view, bridge, field, act, is_running } = inject("discussion");
 const shell_overlay_active = ref(Boolean(typeof window !== "undefined" && window.__CODISCUSS_SHELL_OVERLAY_ACTIVE__));
@@ -375,7 +375,76 @@ onMounted(() => {
 onBeforeUnmount(() => topbar_observer?.disconnect());
 onBeforeUnmount(() => document.removeEventListener("pointerdown", collapse_brief_outside));
 // While the room is being created only its message view exists, so the tabs show it and lock the rest.
-const selected_tab = computed({ get: () => room.value ? view.value.tab : "discussion", set: (value) => act("tab", value) });
+// Optimistic tab highlight paints in frame 1 before deferring the heavy panel switch/mount to frame 2.
+const pending_tab = ref(null);
+let pending_tab_frame = 0;
+let pending_tab_serial = 0;
+let tab_ready_serial = 0;
+let committing_tab = null;
+function cancel_tab_ready() {
+  tab_ready_serial += 1;
+}
+function cancel_pending_tab() {
+  pending_tab_serial += 1;
+  if (pending_tab_frame) {
+    cancelAnimationFrame(pending_tab_frame);
+    pending_tab_frame = 0;
+  }
+  pending_tab.value = null;
+}
+function cancel_tab_transition() {
+  cancel_pending_tab();
+  cancel_tab_ready();
+  committing_tab = null;
+}
+watch(() => room.value?.id, cancel_tab_transition);
+watch(() => view.value.tab, (next_tab) => {
+  cancel_pending_tab();
+  if (next_tab === committing_tab) {
+    committing_tab = null;
+    return;
+  }
+  committing_tab = null;
+  cancel_tab_ready();
+});
+onBeforeUnmount(cancel_tab_transition);
+function switch_tab_deferred(value) {
+  if (!room.value || !value || value === view.value.tab) {
+    cancel_tab_transition();
+    return;
+  }
+  cancel_tab_ready();
+  const token = ++pending_tab_serial;
+  const ready_token = tab_ready_serial;
+  const from_tab = view.value.tab;
+  const target_room_id = room.value.id;
+  const trace = start_perf_interaction("tab", `${from_tab}->${value}`, value);
+  pending_tab.value = value;
+  if (pending_tab_frame) cancelAnimationFrame(pending_tab_frame);
+  pending_tab_frame = requestAnimationFrame(() => {
+    if (token !== pending_tab_serial) return;
+    if (trace) mark_perf_phase(trace, "tab-highlight", `${from_tab}->${value}`);
+    pending_tab_frame = requestAnimationFrame(() => {
+      pending_tab_frame = 0;
+      if (token !== pending_tab_serial) return;
+      committing_tab = value;
+      act("tab", value);
+      pending_tab.value = null;
+      if (trace) {
+        nextTick(() => {
+          requestAnimationFrame(() => {
+            if (ready_token !== tab_ready_serial || room.value?.id !== target_room_id || view.value.tab !== value || middle_page.value) return;
+            mark_perf_phase(trace, "tab-ready", `${from_tab}->${value}`);
+          });
+        });
+      }
+    });
+  });
+}
+const selected_tab = computed({
+  get: () => room.value ? (pending_tab.value ?? view.value.tab) : "discussion",
+  set: (value) => switch_tab_deferred(value),
+});
 const project_directory = computed(() => view.value.launch.room_models?.room_id === room.value?.id
   ? view.value.launch.room_models?.project_directory || "" : "");
 // The main project directory first, then the room's other ones.
@@ -532,6 +601,7 @@ onBeforeUnmount(() => clearInterval(experience_timer));
 const analytics = use_analytics_page();
 const { page_open: analytics_page } = analytics;
 const middle_page = computed(() => workflow_page.value || invited_page.value || analytics_page.value || services_page.value || experience_page.value || experts_page.value || steward_setup.value);
+watch(middle_page, (open) => { if (open) cancel_tab_transition(); });
 watch(can_open_experience, (allowed) => {
   if (!allowed && view.value.admin?.loaded) {
     experience_page.value = false;
@@ -616,7 +686,10 @@ watch(() => [room.value?.id, pane_of("overview")], ([id, pane]) => {
 function pane_class(tab) { return split_tab.value ? `channel-split-pane is-${pane_of(tab) || "main"}` : ""; }
 /** Open an unused tab on the right without changing the main tab. */
 function open_split(tab) {
-  if (split_allowed.value && tab && tab !== view.value.tab && tab_selectable(tab)) split_choice.value = tab;
+  if (split_allowed.value && tab && tab !== view.value.tab && tab_selectable(tab)) {
+    cancel_tab_transition();
+    split_choice.value = tab;
+  }
 }
 function open_side_chat_pane(event) {
   const side_chat_id = event?.detail?.side_chat_id;
@@ -853,19 +926,120 @@ async function open_find_room({ room_id, anchor_message_id }) {
 function show_find_match(id) { discussion_view.value?.show_match(Number(id)); }
 
 /** Select a shared room (leaving the workflow/analytics page) and close the mobile navigation. */
+let pending_room_frame = 0;
+let pending_room_serial = 0;
+function clear_pending_room_highlight() {
+  document.querySelectorAll(".channel-room-row.is-room-pending").forEach((el) => el.classList.remove("is-room-pending"));
+  document.querySelectorAll(".channel-room-row.is-room-leaving").forEach((el) => el.classList.remove("is-room-leaving"));
+}
+function apply_pending_room_highlight(id) {
+  clear_pending_room_highlight();
+  const target_key = typeof CSS !== "undefined" && CSS.escape ? CSS.escape(String(id)) : String(id).replace(/"/g, '\\"');
+  const next_rows = document.querySelectorAll(`.channel-room-row[data-drag-room="${target_key}"]`);
+  if (!next_rows.length) return;
+  document.querySelectorAll(".channel-room-row.active").forEach((el) => {
+    if (el.dataset.dragRoom !== String(id)) el.classList.add("is-room-leaving");
+  });
+  next_rows.forEach((el) => el.classList.add("is-room-pending"));
+}
+let stop_room_ready_watch = null;
+function cancel_pending_room() {
+  pending_room_serial += 1;
+  if (pending_room_frame) {
+    cancelAnimationFrame(pending_room_frame);
+    pending_room_frame = 0;
+  }
+  if (stop_room_ready_watch) {
+    stop_room_ready_watch();
+    stop_room_ready_watch = null;
+  }
+  clear_pending_room_highlight();
+}
+onBeforeUnmount(cancel_pending_room);
+function track_room_ready(token, id, started, trace) {
+  if (stop_room_ready_watch) {
+    stop_room_ready_watch();
+    stop_room_ready_watch = null;
+  }
+  let cached_hit = null;
+  let emitted_switch = false;
+  let emitted_ready = false;
+  const check = () => {
+    if (token !== pending_room_serial) {
+      if (stop_room_ready_watch) { stop_room_ready_watch(); stop_room_ready_watch = null; }
+      return;
+    }
+    if (room.value?.id !== id || middle_page.value) return;
+    if (cached_hit === null) cached_hit = Boolean(room.value?.cached_view);
+    const ready = !view.value.messages_loading && !view.value.opening;
+    if (!emitted_switch && is_perf_recording()) {
+      emitted_switch = true;
+      nextTick(() => {
+        requestAnimationFrame(() => {
+          if (token !== pending_room_serial || room.value?.id !== id || middle_page.value) return;
+          const snap = window.__codiscuss_perf?.snapshot?.();
+          mark_perf("room-switch", performance.now() - started, snap ? `${id} dom=${snap.dom_nodes} anim=${snap.running_anims}` : String(id),
+            snap ? { ...snap, cached: cached_hit, loading: !ready } : { cached: cached_hit, loading: !ready });
+        });
+      });
+    }
+    if (ready && !emitted_ready) {
+      emitted_ready = true;
+      if (stop_room_ready_watch) { stop_room_ready_watch(); stop_room_ready_watch = null; }
+      if (trace && is_perf_recording()) {
+        nextTick(() => {
+          requestAnimationFrame(() => {
+            if (token !== pending_room_serial || room.value?.id !== id || middle_page.value) return;
+            const snap = window.__codiscuss_perf?.snapshot?.();
+            mark_perf_phase(trace, "room-ready", snap ? `${id} dom=${snap.dom_nodes} anim=${snap.running_anims}` : String(id),
+              snap ? { ...snap, cached: cached_hit, loading: false } : { cached: cached_hit, loading: false });
+          });
+        });
+      }
+    }
+  };
+  stop_room_ready_watch = watch(
+    () => [room.value?.id, room.value?.cached_view, view.value.messages_loading, view.value.opening, middle_page.value],
+    check,
+    { immediate: true },
+  );
+}
 function choose_room(id) {
-  const started = performance.now();
+  cancel_tab_transition();
+  const same_room = room.value?.id === id && !middle_page.value;
+  if (same_room) {
+    cancel_pending_room();
+    nav_open.value = false;
+    // Preserve original same-room click semantics (clear filters and return to messages tab).
+    workflow_library.close_page(() => show_room(id));
+    return;
+  }
+  cancel_pending_room();
+  const token = pending_room_serial;
+  const started = is_perf_recording() ? performance.now() : 0;
+  const trace = start_perf_interaction("room", String(id), String(id));
   experience_jump += 1;
   nav_open.value = false;
-  workflow_library.close_page(() => show_room(id));
-  if (window.__codiscuss_perf?.recording) {
-    window.requestAnimationFrame(() => {
-      window.requestAnimationFrame(() => {
-        const snap = window.__codiscuss_perf?.snapshot?.();
-        mark_perf("room-switch", performance.now() - started, snap ? `${id} dom=${snap.dom_nodes} anim=${snap.running_anims}` : String(id), snap || null);
+  apply_pending_room_highlight(id);
+  // Frame 1: paint the sidebar selection highlight before kicking off the room switch work.
+  pending_room_frame = requestAnimationFrame(() => {
+    if (token !== pending_room_serial) return;
+    if (trace) {
+      const snap = window.__codiscuss_perf?.snapshot?.();
+      mark_perf_phase(trace, "room-highlight", snap ? `${id} dom=${snap.dom_nodes} anim=${snap.running_anims}` : String(id), snap || null);
+    }
+    pending_room_frame = requestAnimationFrame(() => {
+      pending_room_frame = 0;
+      if (token !== pending_room_serial) return;
+      workflow_library.close_page(() => {
+        show_room(id);
+        if (token === pending_room_serial && is_perf_recording()) {
+          track_room_ready(token, id, started, trace);
+        }
       });
+      nextTick(clear_pending_room_highlight);
     });
-  }
+  });
 }
 function show_room(id) {
   services_page.value = false;
@@ -1357,7 +1531,7 @@ function resize_nav_by_key(event) {
         </div>
         <div :class="pane_class('files')" v-if="pane_of('files') && !share" v-keep-reading class="content-page" role="tabpanel" :aria-label="t('文件')">
           <ProjectFiles v-if="project_directory" :key="room.id" :directories="project_directories" />
-          <div v-else-if="view.launch.room_models?.loading || (!view.launch.room_models && view.launch.available)" class="grid gap-4 py-4" role="status" :aria-label="t('正在读取项目目录')"><USkeleton class="h-6 w-40" /><USkeleton v-for="row in 6" :key="row" class="h-5 w-full" /></div>
+          <div v-else-if="view.launch.room_models?.loading || (!view.launch.room_models && view.launch.available)" class="channel-files-skeleton grid gap-4 py-4" role="status" :aria-label="t('正在读取项目目录')"><USkeleton class="h-6 w-40" /><USkeleton v-for="row in 6" :key="row" class="h-5 w-full" /></div>
           <p v-else-if="view.launch.room_models?.error" class="channel-files-unset" role="status">{{ view.launch.room_models.error }}<UButton :label="t('重试')" color="neutral" variant="link" size="xs" @click="bridge.reload_room_models()" /></p>
           <p v-else class="channel-files-unset" role="status">{{ t("当前未设置项目目录") }}</p>
         </div>
@@ -1477,6 +1651,16 @@ function resize_nav_by_key(event) {
 </template>
 
 <style scoped>
+:global(.channel-room-row.is-room-pending) {
+  background: var(--channel-ghost-active);
+  color: var(--ui-text-highlighted);
+}
+:global(.channel-room-row.active.is-room-leaving) {
+  background: transparent;
+}
+.channel-files-skeleton :deep(.animate-pulse) {
+  animation: none;
+}
 .composer-card-anchor { position: relative; z-index: 1; min-width: 0; }
 :global(html[data-theme^="channel"] .content-page.channel-memory-page) {
   padding: 0;

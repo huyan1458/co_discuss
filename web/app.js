@@ -1829,12 +1829,27 @@ let recent_room_order = null;
 
 function ordered_rooms() {
   if (state.directory_sort !== "recent") return state.rooms;
-  if (recent_room_order?.source !== state.rooms) {
-    const rooms = [...state.rooms].sort((left, right) => room_activity_time(right) - room_activity_time(left)
+  const source = state.rooms;
+  let stale = !recent_room_order || recent_room_order.source !== source || recent_room_order.len !== source.length;
+  if (!stale) {
+    const refs = recent_room_order.refs;
+    const sigs = recent_room_order.sigs;
+    for (let i = 0; i < source.length; i++) {
+      const room = source[i];
+      if (room !== refs[i] || room_activity_sig(room) !== sigs[i]) { stale = true; break; }
+    }
+  }
+  if (stale) {
+    const rooms = [...source].sort((left, right) => room_activity_time(right) - room_activity_time(left)
       || (right.latest_id || 0) - (left.latest_id || 0));
-    recent_room_order = { source: state.rooms, rooms };
+    recent_room_order = { source, len: source.length, refs: source.slice(), sigs: source.map(room_activity_sig), rooms };
   }
   return recent_room_order.rooms;
+}
+
+function room_activity_sig(room) {
+  const speech = room.latest_speech_at === undefined ? room.latest_at : room.latest_speech_at;
+  return `${speech || room.created_at || ""}|${room.latest_id || 0}`;
 }
 
 /**
@@ -2537,10 +2552,30 @@ function folder_display(folder) {
   return { ...folder, display_name };
 }
 
+let cached_folders_view = null;
+function folder_view_sig(folder) {
+  return `${folder.id || ""}|${folder.name || ""}|${folder.system_kind || ""}|${folder.pending ? 1 : 0}|${folder.display_name || ""}`;
+}
+function folders_snapshot() {
+  const source = state.folders;
+  const uncategorized = state.uncategorized_position ?? source.length;
+  const locale = window.codiscuss_i18n?.locale || "";
+  const prev = cached_folders_view;
+  let same = Boolean(prev && prev.len === source.length && prev.uncategorized === uncategorized && prev.locale === locale);
+  if (same) {
+    for (let i = 0; i < source.length; i++) {
+      if (source[i] !== prev.refs[i] || folder_view_sig(source[i]) !== prev.sigs[i]) { same = false; break; }
+    }
+  }
+  if (same) return prev;
+  const display = source.map(folder_display);
+  const groups = display.map((folder) => ({ ...folder, order_id: folder.id }));
+  groups.splice(uncategorized, 0, { id: "", order_id: "__uncategorized__", name: t('未归类'), display_name: t('未归类') });
+  cached_folders_view = { len: source.length, uncategorized, locale, refs: source.slice(), sigs: source.map(folder_view_sig), display, groups };
+  return cached_folders_view;
+}
 function ordered_folders() {
-  const groups = state.folders.map((folder) => ({ ...folder_display(folder), order_id: folder.id }));
-  groups.splice(state.uncategorized_position ?? groups.length, 0, { id: "", order_id: "__uncategorized__", name: t('未归类'), display_name: t('未归类') });
-  return groups;
+  return folders_snapshot().groups;
 }
 
 /** Persist a folder's position without changing its contents or the open draft. */
@@ -15176,6 +15211,21 @@ function file_cache_scope() {
   return JSON.stringify([location.origin, relay_machine?.id || local_connection?.endpoint || "local", state.entry_account || state.admin?.user?.id || ""]);
 }
 
+const snapshot_key_caches = new Map();
+function cached_key_list(name, iterable) {
+  const next = Array.from(iterable);
+  const prev = snapshot_key_caches.get(name);
+  if (prev && prev.length === next.length) {
+    let same = true;
+    for (let i = 0; i < next.length; i++) {
+      if (prev[i] !== next[i]) { same = false; break; }
+    }
+    if (same) return prev;
+  }
+  snapshot_key_caches.set(name, next);
+  return next;
+}
+
 function view_snapshot() {
   // Searched inside their containers: a whole-document selector walks every transcript node on each publish.
   const containers = [element("controller-fields"), ...Array.from(document.body.children).filter((node) => node.localName === "dialog")];
@@ -15188,19 +15238,20 @@ function view_snapshot() {
   for (const id of state.room?.scheduler_routing || []) remember_routing(state.room.id, id, true);
   const sending_previews = room_sending_previews();
   const transcript = !state.query && state.room && state.message_history?.key === message_history_key(state.room.id) ? state.message_history : null;
+  const folder_view = folders_snapshot();
   return { room_source: { computer: computer_rooms_only(), signed_in: state.admin.logged_in, remote: state.remote_rooms, online: state.remote_online },
-    room_site: room_site(), rooms: ordered_rooms(), folders: state.folders.map(folder_display), folder_groups: ordered_folders(), room: shown_room(), archive_view: state.archive_view, directory_sort: state.directory_sort, messages: receipt_messages(), history_cards: state.history_cards, total: state.message_total,
+    room_site: room_site(), rooms: ordered_rooms(), folders: folder_view.display, folder_groups: folder_view.groups, room: shown_room(), archive_view: state.archive_view, directory_sort: state.directory_sort, messages: receipt_messages(), history_cards: state.history_cards, total: state.message_total,
     recipient_previews: [...recipient_previews.values()].filter(item => item.room_id === state.room?.id),
     routing_previews: [...routing_previews.values()].filter(item => item.room_id === state.room?.id).map(item => item.message_id),
-    archive_pending: [...state.archive_changes.keys()], import_progress: structuredClone(state.import_progress),
-    directory_pending: [...state.directory_pending.keys()], folder_pending: [...state.folder_moves.keys()], creating_room: state.creating_room,
-    destroying: [...state.destroying.keys()], dissolving: [...state.dissolving], destructions: state.destructions, quotas: state.quotas || {}, quota_pins: visible_quota_pins(), order_waiting: state.order_waiting || 0,
+    archive_pending: cached_key_list("archive_pending", state.archive_changes.keys()), import_progress: structuredClone(state.import_progress),
+    directory_pending: cached_key_list("directory_pending", state.directory_pending.keys()), folder_pending: cached_key_list("folder_pending", state.folder_moves.keys()), creating_room: state.creating_room,
+    destroying: cached_key_list("destroying", state.destroying.keys()), dissolving: cached_key_list("dissolving", state.dissolving), destructions: state.destructions, quotas: state.quotas || {}, quota_pins: visible_quota_pins(), order_waiting: state.order_waiting || 0,
     can_set_quota_plan: Boolean(state.can_set_quota_plan),
     quota_plans: { ...state.quota_plans, ...Object.fromEntries([...quota_plan_writes].map(([account, write]) => [account, write.plan])) },
     connected: state.connected, reconnecting: state.reconnecting, rooms_loading: state.rooms_loading, observed_until: state.observed_until, resuming: state.resuming, backup_pending: Boolean(state.backup_pending), page: state.page, pages: state.pages, query: state.query,
     attachment_limit_mib: state.attachment_limit_mib, object_storage: state.object_storage, object_threshold_mib: state.object_threshold_mib || state.attachment_limit_mib,
     attachment_drafts: state.attachment_drafts.map(item => ({ id: item.id, file_name: item.file.name, size: item.file.size, content_type: item.file.type, preview_url: item.preview_url, placeholder: item.placeholder || "", previewable: Boolean(item.preview_url || is_draft_text_previewable(item.file)), cloud: item.uploaded_storage?.storage === "object" || goes_to_object_storage(item.file) })),
-    upload_status: state.upload_status, sending_message: send_queue.some(job => job.room_id === state.room?.id), sending_previews, sending_preview: sending_previews[0] || null, queueing_previews: room_queueing_previews(), queue_reading: state.queue_reading, queue_taking: [...state.queue_taking],
+    upload_status: state.upload_status, sending_message: send_queue.some(job => job.room_id === state.room?.id), sending_previews, sending_preview: sending_previews[0] || null, queueing_previews: room_queueing_previews(), queue_reading: state.queue_reading, queue_taking: cached_key_list("queue_taking", state.queue_taking),
     failed_sends: state.failed_sends.filter(job => job.room_id === state.room?.id).map((failed) => ({ id: failed.id, ...failed.preview })),
     mention_only: state.mention_only, host_only: state.host_only, authors: state.authors, card_kinds: state.card_kinds, query_options: state.query_options,
     source_filter: state.mention_only || state.host_only || state.authors.length > 0 || state.card_kinds.length > 0, messages_loading: Boolean(state.messages_loading), opening: Boolean(state.opening), messages_failure: state.messages_failure || "", reply_to: state.reply_to, experience_reference: pending_refine && pending_refine.room_id === state.room?.id ? pending_refine.items : [], queued_taken: state.queued_taken, composer_restored: state.composer_restored,

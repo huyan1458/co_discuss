@@ -1,6 +1,7 @@
 <script>
 import { host_allowed } from '../runner/host_permissions.mjs';
 import { PINYIN_QUERY, pinyin_match } from '../runner/pinyin.mjs';
+import { is_perf_recording, mark_perf } from "./perf-debug.js";
 import { ref as module_ref } from "vue";
 // Kept outside the component so creating a room or visiting the welcome page (which unmounts this view while no room
 // is open) does not refold expanded messages, rewinds or execution notes when returning to the previous room.
@@ -3440,10 +3441,40 @@ const settled_window = stable_computed(() => {
 
 // Keep the visible anchor mounted through settlement, then retire only surplus rows.
 const open_min_rows = ref(WINDOW_OPEN_MIN_ROWS);
+const GROW_FRAME_BUDGET_MS = 7;
+const GROW_INPUT_YIELD_MS = 180;
 let grow_frame = 0;
+let grow_resume_timer = 0;
+let grow_paused_until = 0;
+let grow_last_batch_ms = 0;
+let grow_step = Math.min(WINDOW_OPEN_STEP, 4);
+let grow_token = 0;
 function cancel_open_rows() {
+  grow_token += 1;
   cancelAnimationFrame(grow_frame);
   grow_frame = 0;
+  if (grow_resume_timer) {
+    clearTimeout(grow_resume_timer);
+    grow_resume_timer = 0;
+  }
+}
+function schedule_grow_resume(delay_ms) {
+  if (grow_resume_timer) clearTimeout(grow_resume_timer);
+  grow_resume_timer = setTimeout(() => {
+    grow_resume_timer = 0;
+    if (open_min_rows.value >= WINDOW_MIN_ROWS || !transcript_messages.value.length) return;
+    if (reader_busy() || performance.now() < grow_paused_until) {
+      schedule_grow_resume(120);
+      return;
+    }
+    if (!grow_frame) grow_frame = requestAnimationFrame(grow_rows);
+  }, Math.max(16, delay_ms));
+}
+function pause_open_rows_for_input() {
+  if (open_min_rows.value >= WINDOW_MIN_ROWS) return;
+  grow_paused_until = performance.now() + GROW_INPUT_YIELD_MS;
+  cancel_open_rows();
+  schedule_grow_resume(GROW_INPUT_YIELD_MS);
 }
 function finish_open_rows() {
   cancel_open_rows();
@@ -3458,18 +3489,25 @@ function grow_rows() {
     open_min_rows.value = WINDOW_MIN_ROWS;
     return;
   }
+  if (reader_busy() || performance.now() < grow_paused_until) {
+    schedule_grow_resume(120);
+    return;
+  }
+  const token = grow_token;
+  const batch_started = performance.now();
+  const before_rows = open_min_rows.value;
+  const step = Math.max(1, Math.min(WINDOW_OPEN_STEP, grow_step));
   const element = transcript.value;
   const marker = transcript_end.value;
   const keep_tail = Boolean(element && marker && follow_tail.value && !prepend_anchor && !toggle_hold && !reader_busy() && !glide.isAnimating());
   const before_top = keep_tail ? marker.getBoundingClientRect().top : 0;
-  open_min_rows.value = Math.min(WINDOW_MIN_ROWS, open_min_rows.value + WINDOW_OPEN_STEP);
+  open_min_rows.value = Math.min(WINDOW_MIN_ROWS, open_min_rows.value + step);
   // Align before paint using the exact fractional delta of the bottom marker,
   // avoiding scrollHeight integer rounding drift when older rows prepend above the viewport.
-  if (keep_tail) {
-    nextTick(async () => {
-      if (element !== transcript.value || !marker.isConnected || !follow_tail.value || prepend_anchor || toggle_hold || reader_busy() || glide.isAnimating()) return;
-      // Measure newly mounted rows synchronously before paint so before_window updates in the same frame
-      // instead of bouncing one frame later when ResizeObserver fires (WebKit has overflow-anchor: none).
+  nextTick(() => {
+    if (token !== grow_token) return;
+    if (keep_tail && element === transcript.value && marker.isConnected && follow_tail.value && !prepend_anchor && !toggle_hold && !reader_busy() && !glide.isAnimating()) {
+      // Record newly mounted rows synchronously before ResizeObserver runs so estimates stay aligned.
       let heights_changed = false;
       for (const row of element.children) {
         if (row.dataset.transcriptRow == null) continue;
@@ -3480,49 +3518,82 @@ function grow_rows() {
           heights_changed = true;
         }
       }
-      if (heights_changed) {
-        height_revision.value += 1;
-        await nextTick();
-        if (element !== transcript.value || !marker.isConnected || !follow_tail.value || prepend_anchor || toggle_hold || reader_busy() || glide.isAnimating()) return;
-      }
+      if (heights_changed) height_revision.value += 1;
       if (!sent_position && !element.querySelector(".channel-empty")) {
         const room = visual_tail_room(element);
         const threshold = SCROLL_ANCHORING ? device_pixel() * 0.5 : 0.5;
         if (!(element.scrollTop <= 0 && room <= 0) && Math.abs(room) > threshold) {
-          const next_top = Math.max(0, element.scrollTop + room);
-          write_scroll(element, SCROLL_ANCHORING ? snap_device_pixel(next_top) : Math.round(next_top));
+          write_scroll(element, Math.max(0, element.scrollTop + room));
         }
-        return;
+      } else {
+        const drift = marker.getBoundingClientRect().top - before_top;
+        if (Math.abs(drift) > (SCROLL_ANCHORING ? device_pixel() * 0.5 : 0.5)) write_scroll(element, element.scrollTop + drift);
       }
-      const drift = marker.getBoundingClientRect().top - before_top;
-      if (Math.abs(drift) > device_pixel() * 0.5) write_scroll(element, element.scrollTop + drift);
-    });
-  }
-  if (open_min_rows.value < WINDOW_MIN_ROWS) grow_frame = requestAnimationFrame(grow_rows);
+    }
+    const dur = performance.now() - batch_started;
+    grow_last_batch_ms = dur;
+    if (dur > GROW_FRAME_BUDGET_MS) {
+      grow_step = Math.max(1, Math.floor(step / 2));
+    } else if (dur < GROW_FRAME_BUDGET_MS * 0.5 && step < WINDOW_OPEN_STEP) {
+      grow_step = Math.min(WINDOW_OPEN_STEP, step + 1);
+    }
+    if (is_perf_recording()) {
+      mark_perf("grow-rows", dur, `rows=${open_min_rows.value}/${WINDOW_MIN_ROWS} (+${step})`, {
+        from: before_rows,
+        to: open_min_rows.value,
+        step,
+        target: WINDOW_MIN_ROWS,
+        budget_ms: GROW_FRAME_BUDGET_MS,
+      });
+    }
+    if (open_min_rows.value < WINDOW_MIN_ROWS && !grow_frame && !grow_resume_timer) {
+      if (reader_busy() || performance.now() < grow_paused_until) {
+        schedule_grow_resume(120);
+      } else if (grow_last_batch_ms > GROW_FRAME_BUDGET_MS) {
+        grow_frame = requestAnimationFrame(() => {
+          if (token !== grow_token) return;
+          grow_frame = requestAnimationFrame(grow_rows);
+        });
+      } else {
+        grow_frame = requestAnimationFrame(grow_rows);
+      }
+    }
+  });
 }
 function start_open_rows() {
   cancel_open_rows();
+  grow_step = Math.min(WINDOW_OPEN_STEP, 4);
+  grow_last_batch_ms = 0;
+  grow_paused_until = 0;
   const count = transcript_messages.value.length;
-  // Always cap the initial room-open paint at WINDOW_OPEN_MIN_ROWS (even when limit=40 <= WINDOW_MIN_ROWS=44)
-  // so cold and warm room switches stay under frame budget, then expand progressively across idle frames.
-  if (count && count <= WINDOW_OPEN_MIN_ROWS) {
+  // Mount the initial window in one pass when WebKit lacks native scroll anchoring or the room fits in WINDOW_MIN_ROWS,
+  // avoiding multi-frame post-paint prepend bounces on refresh and room switches.
+  if (!SCROLL_ANCHORING || (count && count <= WINDOW_MIN_ROWS)) {
     open_min_rows.value = WINDOW_MIN_ROWS;
     return;
   }
   open_min_rows.value = WINDOW_OPEN_MIN_ROWS;
   if (count) grow_frame = requestAnimationFrame(() => { grow_frame = requestAnimationFrame(grow_rows); });
 }
+onMounted(() => {
+  document.addEventListener("pointerdown", pause_open_rows_for_input, { passive: true, capture: true });
+  document.addEventListener("wheel", pause_open_rows_for_input, { passive: true, capture: true });
+});
 watch(current_room_id, start_open_rows, { flush: "sync", immediate: true });
 watch(() => transcript_messages.value.length, (count, before) => {
   if (!before && count && open_min_rows.value < WINDOW_MIN_ROWS && !grow_frame) {
-    if (count <= WINDOW_OPEN_MIN_ROWS) {
+    if (!SCROLL_ANCHORING || count <= WINDOW_MIN_ROWS) {
       open_min_rows.value = WINDOW_MIN_ROWS;
       return;
     }
     grow_frame = requestAnimationFrame(() => { grow_frame = requestAnimationFrame(grow_rows); });
   }
 });
-onBeforeUnmount(cancel_open_rows);
+onBeforeUnmount(() => {
+  cancel_open_rows();
+  document.removeEventListener("pointerdown", pause_open_rows_for_input, { capture: true });
+  document.removeEventListener("wheel", pause_open_rows_for_input, { capture: true });
+});
 
 const retiring = shallowRef(null);
 let trim_frame = 0;
@@ -3772,7 +3843,7 @@ function reader_busy() {
  * and take the reading position there at once (a jump, a follow to the end, a kept position all start from it).
  */
 function write_scroll(element, top) {
-  element.scrollTop = snap_device_pixel(top);
+  element.scrollTop = SCROLL_ANCHORING ? snap_device_pixel(top) : Math.round(top);
   written_top = own_top = element.scrollTop;
   reading_position?.mark();
   debug_log?.("scroll-write", { target: top, actual: element.scrollTop, anchor: active_message.value,
@@ -4309,9 +4380,9 @@ function follow_needs_scroll(element, target) {
   if (!sent_position && transcript_end.value && !element.querySelector(".channel-empty")) {
     const room = visual_tail_room(element);
     if (element.scrollTop <= 0 && room <= 0) return false;
-    return Math.abs(room) > device_pixel() * 0.5;
+    return Math.abs(room) > (SCROLL_ANCHORING ? device_pixel() * 0.5 : 0.5);
   }
-  return Math.abs(element.scrollTop - target) > device_pixel();
+  return Math.abs(element.scrollTop - target) > (SCROLL_ANCHORING ? device_pixel() : 0.5);
 }
 /** Refreshes, row resize and the spring can all land in the same frame. */
 function queue_follow_scroll(value = null) {
@@ -7178,6 +7249,9 @@ function copy_message(message) { act("copy", `${view.value.room_site}/r/${room.v
 </template>
 
 <style scoped>
+.channel-loading-skeleton :deep(.animate-pulse) {
+  animation: none;
+}
 .channel-intervention-note { color: var(--ui-text-muted); font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .channel-conversation .channel-latest-dock { z-index: 4; flex-wrap: wrap; justify-content: center; margin-inline: 48px; }
 /* Back to latest stays near the reading column rather than the window's edge (2026-11-28: at the far right it looked

@@ -908,7 +908,7 @@ watch(() => room.value.id, () => { starting.value = false; });
           </MemoBlock>
         </template>
       </SpeakingOrder>
-      <ul v-if="!read" class="pb-members" aria-hidden="true">
+      <ul v-if="!read" class="pb-members pb-members-skeleton" aria-hidden="true">
         <li v-for="row in room.member_count ?? 1" :key="row" class="pb-member"><USkeleton class="size-6 rounded-full" />
           <div class="pb-member-body"><div class="pb-member-name"><USkeleton class="inline-block h-3 w-20 align-middle" /></div><div class="pb-member-model"><USkeleton class="inline-block h-2.5 w-24 align-middle" /></div><div class="pb-member-status"><USkeleton class="inline-block h-2.5 w-12 align-middle" /></div></div></li>
       </ul>
@@ -979,6 +979,9 @@ watch(() => room.value.id, () => { starting.value = false; });
 </template>
 
 <style scoped>
+.pb-members-skeleton :deep(.animate-pulse) {
+  animation: none;
+}
 .pb-member-status .pb-speed-badge { height: 15px; margin-left: auto; }
 .pb-member-status:has(.pb-speed-badge) :deep(.pb-member-usage) { margin-left: 0; }
 .pb-member-context { display: contents; }

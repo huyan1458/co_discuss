@@ -369,6 +369,154 @@ export function isRiskResponse({ httpStatus, code, pageUrl, rawJsonMissing, left
 }
 
 // ── SQLite 缓存与跨进程限速账本 ─────────────────────────────────────
+function runInImmediateTransaction(db, fn) {
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    const result = fn();
+    db.exec("COMMIT");
+    return result;
+  } catch (err) {
+    try { db.exec("ROLLBACK"); } catch { /* ignore */ }
+    throw err;
+  }
+}
+
+export function backfillSeenJobsFromCache(db) {
+  return runInImmediateTransaction(db, () => {
+    const rows = db.prepare("SELECT payload, created_at FROM cache WHERE kind = 'search' ORDER BY created_at ASC").all();
+    const upsert = db.prepare(`
+      INSERT INTO seen_jobs (job_id, first_seen_at, last_seen_at, company, job_name)
+      VALUES (?, ?, ?, ?, ?)
+      ON CONFLICT(job_id) DO UPDATE SET
+        first_seen_at = MIN(seen_jobs.first_seen_at, excluded.first_seen_at),
+        last_seen_at = MAX(seen_jobs.last_seen_at, excluded.last_seen_at),
+        company = COALESCE(NULLIF(excluded.company, ''), seen_jobs.company),
+        job_name = COALESCE(NULLIF(excluded.job_name, ''), seen_jobs.job_name)
+    `);
+    let backfilled = 0;
+    for (const row of rows) {
+      let parsed;
+      try {
+        parsed = JSON.parse(row.payload);
+      } catch {
+        continue;
+      }
+      const jobs = Array.isArray(parsed?.jobs) ? parsed.jobs : [];
+      const ts = Number(row.created_at) || Date.now();
+      for (const job of jobs) {
+        const jobId = String(job?.job_id || "").trim();
+        if (!jobId) continue;
+        upsert.run(jobId, ts, ts, String(job?.company || ""), String(job?.job_name || ""));
+        backfilled += 1;
+      }
+    }
+    return backfilled;
+  });
+}
+
+export function markAndSummarizeSeenJobs(db, jobs, { nowMs = Date.now(), isCacheHit = false, cacheCreatedAtMs = null } = {}) {
+  const list = Array.isArray(jobs) ? jobs : [];
+  const selectStmt = db.prepare("SELECT first_seen_at, last_seen_at FROM seen_jobs WHERE job_id = ?");
+  const insertStmt = db.prepare(`
+    INSERT INTO seen_jobs (job_id, first_seen_at, last_seen_at, company, job_name)
+    VALUES (?, ?, ?, ?, ?)
+  `);
+  const updateStmt = db.prepare(`
+    UPDATE seen_jobs
+    SET last_seen_at = MAX(last_seen_at, ?),
+        company = COALESCE(NULLIF(?, ''), company),
+        job_name = COALESCE(NULLIF(?, ''), job_name)
+    WHERE job_id = ?
+  `);
+
+  // 1. 批前快照：先只读检查所有唯一 job_id 在本次查询前是否已存在，避免同页重复 ID 互相污染判定
+  const preSeen = new Map();
+  const uniqueJobs = new Map();
+  for (const job of list) {
+    const jobId = String(job?.job_id || "").trim();
+    if (!jobId || uniqueJobs.has(jobId)) continue;
+    uniqueJobs.set(jobId, {
+      company: String(job?.company || ""),
+      jobName: String(job?.job_name || ""),
+    });
+    const existing = selectStmt.get(jobId);
+    if (existing) {
+      preSeen.set(jobId, Number(existing.first_seen_at));
+    }
+  }
+
+  // 2. 基于批前快照统一标记当页全部条目
+  const annotatedJobs = list.map((job) => {
+    const jobId = String(job?.job_id || "").trim();
+    if (!jobId) {
+      return { ...job, is_new: true };
+    }
+    if (!preSeen.has(jobId)) {
+      return { ...job, is_new: true };
+    }
+    if (isCacheHit && Number.isFinite(cacheCreatedAtMs)) {
+      return { ...job, is_new: preSeen.get(jobId) >= cacheCreatedAtMs };
+    }
+    return { ...job, is_new: false };
+  });
+
+  // 3. 按唯一 job_id 落盘 seen_jobs
+  const refTs = isCacheHit && Number.isFinite(cacheCreatedAtMs) ? cacheCreatedAtMs : nowMs;
+  for (const [jobId, meta] of uniqueJobs.entries()) {
+    if (!preSeen.has(jobId)) {
+      insertStmt.run(jobId, refTs, refTs, meta.company, meta.jobName);
+    } else if (!isCacheHit) {
+      updateStmt.run(nowMs, meta.company, meta.jobName, jobId);
+    }
+  }
+
+  const total = annotatedJobs.length;
+  const newCount = annotatedJobs.filter((j) => j.is_new).length;
+  const seenCount = total - newCount;
+  const seenRatio = total > 0 ? Number((seenCount / total).toFixed(4)) : 0;
+
+  return {
+    jobs: annotatedJobs,
+    dedup_summary: {
+      total,
+      new_count: newCount,
+      seen_count: seenCount,
+      seen_ratio: seenRatio,
+    },
+  };
+}
+
+export function commitSearchBatch(db, { cacheKey, rawPayload, ttlHours = DEFAULT_CACHE_TTL_HOURS, nowMs = Date.now() }) {
+  return runInImmediateTransaction(db, () => {
+    const { jobs, dedup_summary } = markAndSummarizeSeenJobs(db, rawPayload?.jobs || [], {
+      nowMs,
+      isCacheHit: false,
+    });
+    const annotatedPayload = {
+      ...rawPayload,
+      jobs,
+      dedup_summary,
+    };
+    setCache(db, cacheKey, "search", annotatedPayload, ttlHours, nowMs);
+    return annotatedPayload;
+  });
+}
+
+export function buildSearchParamsSnapshot(args, params) {
+  return {
+    query: params.query,
+    city: String(args.city || "").trim(),
+    city_code: params.city,
+    salary: String(args.salary || "").trim(),
+    experience: String(args.experience || "").trim(),
+    education: String(args.education || "").trim(),
+    scale: String(args.scale || "").trim(),
+    stage: String(args.stage || "").trim(),
+    job_type: String(args.jobType || "").trim(),
+    page: params.page,
+  };
+}
+
 export function openStore(cacheDbPath) {
   ensureDir(path.dirname(cacheDbPath));
   const db = new DatabaseSync(cacheDbPath);
@@ -386,7 +534,15 @@ export function openStore(cacheDbPath) {
       endpoint TEXT NOT NULL,
       requested_at INTEGER NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS seen_jobs (
+      job_id TEXT PRIMARY KEY,
+      first_seen_at INTEGER NOT NULL,
+      last_seen_at INTEGER NOT NULL,
+      company TEXT,
+      job_name TEXT
+    );
   `);
+  backfillSeenJobsFromCache(db);
   return db;
 }
 
@@ -1240,10 +1396,35 @@ async function cmdSearch(args, paths) {
   const db = openStore(paths.cacheDbPath);
   try {
     const cacheKey = makeCacheKey("search", params);
+    const paramsSnapshot = buildSearchParamsSnapshot(args, params);
     if (!args.noCache) {
       const hit = getCache(db, cacheKey);
       if (hit) {
-        return { ok: true, cached: true, cached_at: hit.created_at, expires_at: hit.expires_at, ...hit.data };
+        const cachedJobs = Array.isArray(hit.data?.jobs) ? hit.data.jobs : [];
+        const hasPersistedAnnotation =
+          Boolean(hit.data?.dedup_summary) &&
+          cachedJobs.every((j) => typeof j?.is_new === "boolean");
+        let jobs = cachedJobs;
+        let dedup_summary = hit.data?.dedup_summary;
+        if (!hasPersistedAnnotation) {
+          const cacheCreatedAtMs = Date.parse(hit.created_at);
+          const marked = markAndSummarizeSeenJobs(db, cachedJobs, {
+            isCacheHit: true,
+            cacheCreatedAtMs: Number.isFinite(cacheCreatedAtMs) ? cacheCreatedAtMs : null,
+          });
+          jobs = marked.jobs;
+          dedup_summary = marked.dedup_summary;
+        }
+        return {
+          ok: true,
+          cached: true,
+          cached_at: hit.created_at,
+          expires_at: hit.expires_at,
+          ...hit.data,
+          jobs,
+          dedup_summary,
+          params_snapshot: paramsSnapshot,
+        };
       }
     }
 
@@ -1287,7 +1468,8 @@ async function cmdSearch(args, paths) {
     }
 
     const jobList = Array.isArray(res.json?.zpData?.jobList) ? res.json.zpData.jobList : [];
-    const payload = {
+    const nowMs = Date.now();
+    const rawPayload = {
       query: params.query,
       city_code: params.city,
       page: params.page,
@@ -1295,8 +1477,19 @@ async function cmdSearch(args, paths) {
       count: jobList.length,
       jobs: jobList.map(normalizeJobItem),
     };
-    setCache(db, cacheKey, "search", payload, args.cacheTtlHours);
-    return { ok: true, cached: false, next_wait_hint_seconds: rate.recommended_jitter_seconds, ...payload };
+    const committed = commitSearchBatch(db, {
+      cacheKey,
+      rawPayload,
+      ttlHours: args.cacheTtlHours,
+      nowMs,
+    });
+    return {
+      ok: true,
+      cached: false,
+      next_wait_hint_seconds: rate.recommended_jitter_seconds,
+      ...committed,
+      params_snapshot: paramsSnapshot,
+    };
   } finally {
     db.close();
   }

@@ -23,6 +23,7 @@ import ContextMeter from "./ContextMeter.vue";
 import AccountQuotas from "./AccountQuotas.vue";
 import WakeupText from "./WakeupText.vue";
 import { background_events } from "./background-tasks.js";
+import { is_perf_recording, mark_perf } from "./perf-debug.js";
 
 const props = defineProps({ active: { type: Boolean, default: true } });
 const { view, bridge, act } = inject("discussion");
@@ -47,6 +48,58 @@ const ACTIVE = ["dispatched", "started"];
 // How each kind of step is named on its `●` line.
 const terminal = computed(() => terminal_style(member.value?.adapter));
 const scroll_positions = new Map();
+// Cache measured heights per turn key so re-entering a session keeps realistic intrinsic sizes and avoids CLS.
+const turn_heights = new Map();
+function tail_sig(tail) {
+  if (!Array.isArray(tail) || !tail.length) return "";
+  let out = "";
+  for (let i = 0; i < tail.length; i++) {
+    const line = tail[i];
+    const children = Array.isArray(line.children)
+      ? line.children.map((child) => typeof child === "string" ? child : child?.text ?? child?.label ?? String(child ?? "")).join("\x1f")
+      : "";
+    out += `${line.key}|${line.reply ? 1 : 0}|${line.tone || ""}|${line.text || ""}|${line.after || ""}|${children};`;
+  }
+  return out;
+}
+function attachments_sig(list) {
+  if (!Array.isArray(list) || !list.length) return "";
+  let out = "";
+  for (let i = 0; i < list.length; i++) {
+    const file = list[i];
+    out += `${file.id ?? ""}|${file.file_name || ""}|${file.cleared_at || ""}|${file.download_url || ""}|${file.url || ""}|${file.storage || ""}|${file.room_id || ""}|${file.content_type || ""}|${file.size ?? ""};`;
+  }
+  return out;
+}
+function turn_height_style(key) {
+  const height = turn_heights.get(key);
+  return height ? { containIntrinsicBlockSize: `auto ${height}px` } : undefined;
+}
+function record_turn_heights() {
+  const root = content.value;
+  if (!root) return;
+  const turns = root.querySelectorAll(".term-turn[data-key]");
+  for (let i = 0; i < turns.length; i++) {
+    const el = turns[i];
+    const h = Math.round(el.getBoundingClientRect().height);
+    if (h > 0) turn_heights.set(`${session_key}\0${el.dataset.key}`, h);
+  }
+}
+let last_mount_key = "";
+let last_mount_ts = -Infinity;
+function emit_private_mount(phase, mount_started, snapshot_ms) {
+  const now_ts = performance.now();
+  if (session_key && session_key === last_mount_key && now_ts - last_mount_ts < 50) return;
+  last_mount_key = session_key;
+  last_mount_ts = now_ts;
+  mark_perf("private-mount", now_ts - mount_started, `member=${name.value} shown=${shown_items.value.length}/${items.value.length}`, {
+    phase,
+    snapshot_ms: +snapshot_ms.toFixed(2),
+    total_ms: +(now_ts - mount_started).toFixed(2),
+    shown: shown_items.value.length,
+    total: items.value.length,
+  });
+}
 const markdown = (text) => window.discuss_markdown.render_markdown(text, [], { message_refs: true });
 // The spinner the CLI cycles while it works.
 const SPINNER = ["·", "✢", "✳", "✶", "✻", "✽", "✻", "✶", "✳", "✢"];
@@ -187,19 +240,85 @@ const items = computed(() => {
 // mid-swipe. Polls and the status line use items itself.
 const shown_items = ref([]);
 const open_turn_limit = ref(OPEN_TURN_BATCH);
+const GROW_TURN_BUDGET_MS = 7;
+const GROW_TURN_YIELD_MS = 180;
 let grow_turn_frame = 0;
+let grow_turn_timer = 0;
+let grow_turn_paused_until = 0;
+let grow_turn_step = Math.min(OPEN_TURN_BATCH, 4);
+let grow_turn_token = 0;
 function stop_grow_turns() {
+  grow_turn_token += 1;
   if (grow_turn_frame) { cancelAnimationFrame(grow_turn_frame); grow_turn_frame = 0; }
+  if (grow_turn_timer) { clearTimeout(grow_turn_timer); grow_turn_timer = 0; }
+}
+function schedule_grow_turns_resume(delay_ms) {
+  if (grow_turn_timer) clearTimeout(grow_turn_timer);
+  grow_turn_timer = setTimeout(() => {
+    grow_turn_timer = 0;
+    if (!props.active || open_turn_limit.value >= items.value.length) return;
+    if (scroll_idle_remaining() > 0 || performance.now() < grow_turn_paused_until) {
+      schedule_grow_turns_resume(120);
+      return;
+    }
+    schedule_grow_turns();
+  }, Math.max(16, delay_ms));
+}
+function pause_grow_turns_for_input() {
+  if (!props.active || open_turn_limit.value >= items.value.length) return;
+  grow_turn_paused_until = performance.now() + GROW_TURN_YIELD_MS;
+  stop_grow_turns();
+  schedule_grow_turns_resume(GROW_TURN_YIELD_MS);
 }
 function schedule_grow_turns() {
   if (grow_turn_frame || !props.active) return;
   if (open_turn_limit.value >= items.value.length) return;
+  if (scroll_idle_remaining() > 0 || performance.now() < grow_turn_paused_until) {
+    schedule_grow_turns_resume(120);
+    return;
+  }
+  const token = grow_turn_token;
   grow_turn_frame = requestAnimationFrame(() => {
     grow_turn_frame = 0;
-    if (!props.active) return;
-    open_turn_limit.value += OPEN_TURN_BATCH;
+    if (token !== grow_turn_token || !props.active) return;
+    if (scroll_idle_remaining() > 0 || performance.now() < grow_turn_paused_until) {
+      schedule_grow_turns_resume(120);
+      return;
+    }
+    const batch_started = performance.now();
+    const before_limit = open_turn_limit.value;
+    const step = Math.max(1, Math.min(OPEN_TURN_BATCH, grow_turn_step));
+    open_turn_limit.value += step;
     shown_items.value = snapshot();
-    if (open_turn_limit.value < items.value.length) schedule_grow_turns();
+    nextTick(() => {
+      if (token !== grow_turn_token || !props.active) return;
+      const dur = performance.now() - batch_started;
+      if (dur > GROW_TURN_BUDGET_MS) {
+        grow_turn_step = Math.max(1, Math.floor(step / 2));
+      } else if (dur < GROW_TURN_BUDGET_MS * 0.5 && step < OPEN_TURN_BATCH) {
+        grow_turn_step = Math.min(OPEN_TURN_BATCH, step + 1);
+      }
+      if (is_perf_recording()) {
+        mark_perf("grow-turns", dur, `turns=${Math.min(open_turn_limit.value, items.value.length)}/${items.value.length} (+${step})`, {
+          from: before_limit,
+          to: Math.min(open_turn_limit.value, items.value.length),
+          total: items.value.length,
+          step,
+          budget_ms: GROW_TURN_BUDGET_MS,
+        });
+      }
+      if (open_turn_limit.value < items.value.length) {
+        if (dur > GROW_TURN_BUDGET_MS) {
+          grow_turn_frame = requestAnimationFrame(() => {
+            grow_turn_frame = 0;
+            if (token !== grow_turn_token || !props.active) return;
+            schedule_grow_turns();
+          });
+        } else {
+          schedule_grow_turns();
+        }
+      }
+    });
   });
 }
 const snapshot = () => {
@@ -214,7 +333,12 @@ const snapshot = () => {
 };
 watch(() => [items.value, view.value.messages], () => {
   if (!props.active) return;
-  when_still(() => { if (props.active) shown_items.value = snapshot(); });
+  when_still(() => {
+    if (!props.active) return;
+    shown_items.value = snapshot();
+    // Late async history (e.g. read_member_chat returning > OPEN_TURN_BATCH turns) triggers budgeted backfill.
+    if (open_turn_limit.value < items.value.length) schedule_grow_turns();
+  });
 }, { immediate: true });
 // Cold opens receive the history and its steps after the initial position has been set.
 // Place each rendered batch before paint while the reader is still following it.
@@ -378,6 +502,8 @@ function on_visibility() {
 document.addEventListener("visibilitychange", on_visibility);
 // A string key: the room object is replaced on every refresh, and only another room or member starts the page over.
 watch(member_key, (key) => {
+  const perf_on = is_perf_recording();
+  const mount_started = perf_on ? performance.now() : 0;
   if (session_key && screen.value) scroll_positions.set(session_key, remember_position());
   save_session();
   session_key = key;
@@ -386,8 +512,11 @@ watch(member_key, (key) => {
   error.value = ""; deferred = []; history_index = -1;
   kept_execution.value = jump_id.value;
   open_turn_limit.value = jump_id.value || scroll_positions.get(key)?.stick === false ? SHOWN_EXECUTIONS + 100 : OPEN_TURN_BATCH;
+  grow_turn_step = Math.min(OPEN_TURN_BATCH, 4);
+  grow_turn_paused_until = 0;
   stop_grow_turns();
   open_output.value = saved.open_output; anchor = null; anchor_lines = null; unread.value = false; settled = saved.read; waiting.clear(); shown_items.value = snapshot();
+  const snapshot_ms = perf_on ? performance.now() - mount_started : 0;
   if (props.active && open_turn_limit.value < items.value.length) schedule_grow_turns();
   const position = scroll_positions.get(key);
   last_height = last_top = 0;
@@ -398,7 +527,13 @@ watch(member_key, (key) => {
   stick = !position || position.stick;
   positioning.value = stick ? "bottom" : "reading";
   cancelAnimationFrame(position_frame);
-  nextTick(() => { if (session_key === key && screen.value) restore_position(position); });
+  nextTick(() => {
+    if (session_key === key && screen.value) {
+      restore_position(position);
+      record_turn_heights();
+    }
+    if (perf_on) emit_private_mount("member-switch", mount_started, snapshot_ms);
+  });
   refresh();
 }, { immediate: true });
 watch(room, (next, previous) => {
@@ -417,13 +552,20 @@ function stop_timers() {
 }
 watch(() => props.active, (active) => {
   if (active) {
+    const perf_on = is_perf_recording();
+    const mount_started = perf_on ? performance.now() : 0;
     now.value = Date.now() / 1000;
     cached_aside_width = -1;
     shown_items.value = snapshot();
+    const snapshot_ms = perf_on ? performance.now() - mount_started : 0;
     start_timers();
     if (open_turn_limit.value < items.value.length) schedule_grow_turns();
     nextTick(() => {
-      if (props.active && screen.value && session_key) restore_position(scroll_positions.get(session_key));
+      if (props.active && screen.value && session_key) {
+        restore_position(scroll_positions.get(session_key));
+        record_turn_heights();
+      }
+      if (perf_on) emit_private_mount("activate", mount_started, snapshot_ms);
     });
     refresh();
   } else {
@@ -816,6 +958,7 @@ function to_bottom() {
 /** Keep this member's lines and steps, so coming back to it (or to this page) shows them at once. */
 function save_session() {
   if (!session_key) return;
+  record_turn_heights();
   Object.assign(private_session(session_key), { chats: chats.value, approvals: approvals.value, details: details.value, open_output: open_output.value });
 }
 /** Open the turn a message card asked for ("查看这次执行的过程") at the top of the screen, marked for a moment. */
@@ -841,8 +984,18 @@ onMounted(() => {
   observer = new ResizeObserver(on_resize);
   observer.observe(screen.value);
   observer.observe(content.value);
+  document.addEventListener("pointerdown", pause_grow_turns_for_input, { passive: true, capture: true });
+  document.addEventListener("wheel", pause_grow_turns_for_input, { passive: true, capture: true });
 });
-onBeforeUnmount(() => { observer?.disconnect(); cancelAnimationFrame(anchor_frame); cancelAnimationFrame(position_frame); clearTimeout(target_timer); clearTimeout(still_timer); });
+onBeforeUnmount(() => {
+  observer?.disconnect();
+  document.removeEventListener("pointerdown", pause_grow_turns_for_input, { capture: true });
+  document.removeEventListener("wheel", pause_grow_turns_for_input, { capture: true });
+  cancelAnimationFrame(anchor_frame);
+  cancelAnimationFrame(position_frame);
+  clearTimeout(target_timer);
+  clearTimeout(still_timer);
+});
 
 /*
  * The member's background work for its latest room task, as in Claude Code: one line under the input box says how much
@@ -1027,8 +1180,8 @@ function recall(event, step) {
         <div class="term-dim">{{ external ? t('它在对方电脑上运行，这里只显示它在房间里收到的任务和回答') : group_window ? t('私聊只在这里，不会发到群；MOSS 正在群里回复时，私聊会等它回复完再处理') : t('用它在房间里的同一个会话回答，记录只有你看得到') }}</div>
       </div>
       <p v-else class="term-dim">{{ t('房间里还没有 AI 成员') }}</p>
-      <section v-for="item in shown_items" :key="item.key" class="term-turn" :class="{ 'is-target': target === item.key }" :data-key="item.key"
-        v-memo="[display_timezone(), item.at, item.prompt, item.reply, JSON.stringify(item.tail), running(item), item.chat && chat_note(item.chat), JSON.stringify(item.chat?.attachments), details.get(item.key), errors.get(item.key), open_output, terminal, target === item.key, approvals_by_chat.get(item.chat?.id), approvals_by_chat.get(item.chat?.id)?.some(card => ['pending', 'queued'].includes(card.status)) ? now : null, deciding.size, can_read_wakeup_text]">
+      <section v-for="item in shown_items" :key="item.key" class="term-turn" :class="{ 'is-target': target === item.key }" :data-key="item.key" :style="turn_height_style(`${session_key}\0${item.key}`)"
+        v-memo="[display_timezone(), item.at, item.prompt, item.reply, tail_sig(item.tail), running(item), item.chat && chat_note(item.chat), attachments_sig(item.chat?.attachments), details.get(item.key), errors.get(item.key), open_output, terminal, target === item.key, approvals_by_chat.get(item.chat?.id), approvals_by_chat.get(item.chat?.id)?.some(card => ['pending', 'queued'].includes(card.status)) ? now : null, deciding.size, can_read_wakeup_text]">
         <div v-for="meta in [turn_meta(item)]" :key="'meta'" class="term-meta">
           <time :title="meta.sent_title">{{ meta.sent }}</time><span>{{ meta.source }}</span>
           <span v-if="meta.replied" class="term-meta-end">{{ t('回复于') }} <time :title="meta.replied_title">{{ meta.replied }}</time></span>
@@ -1205,10 +1358,10 @@ function recall(event, step) {
    -apple-system-body matches only it), as on the message page: a turn that turns real above the screen while the
    reader swipes up makes on_resize write scrollTop, and iOS Safari then drops the swipe and its momentum. */
 @supports not (font: -apple-system-body) {
-  /* Keep unmeasured turns offscreen at a realistic intrinsic height; only keep the final 2 turns eager so async
+  /* Keep unmeasured turns offscreen at a realistic intrinsic height; keep the initial visible batch eager so async
      detail injection above the bottom edge does not trigger large CLS shifts on cold open. */
   .term-turn { content-visibility: auto; contain-intrinsic-block-size: auto 180px; }
-  .term-turn:nth-last-child(-n+2), .is-restoring .term-turn { content-visibility: visible; }
+  .term-turn:nth-last-child(-n+6), .is-restoring .term-turn { content-visibility: visible; }
 }
 .term-prompt { display: grid; grid-template-columns: 1ch minmax(0, 1fr); column-gap: 1ch; padding: 3px 10px; border-radius: 4px;
   background: var(--term-band); color: var(--term-text); }

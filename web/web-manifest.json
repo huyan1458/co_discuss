@@ -5,8 +5,8 @@
   "relay_protocol": 1,
   "files": {
     "/app.js": {
-      "sha256": "cc0a0e8328a26ec628d32921852a8f2a62c0cd73197407eb8de38d5ba00ead43",
-      "size": 957002,
+      "sha256": "8aa7236a085fc2b7cb00605104b45857f5226b1aff79bf18c99c18cf8495df41",
+      "size": 959224,
       "type": "text/javascript; charset=utf-8"
     },
     "/backup.js": {
@@ -445,13 +445,13 @@
       "type": "text/javascript; charset=utf-8"
     },
     "/modern.css": {
-      "sha256": "fdfba5aa3b8a2f572c50032b0f3c42a3570105396dfb99176341c34119d0d086",
-      "size": 1184504,
+      "sha256": "044085932f2ff937e48858c5f85feff9f9b872cc720e641f39681df2b8fc3005",
+      "size": 1184890,
       "type": "text/css; charset=utf-8"
     },
     "/modern.js": {
-      "sha256": "a0a7bc23fc0c5f22a4cf86ea0c78fac98548a7ec64e5a967dbdfad26fcde2966",
-      "size": 5231336,
+      "sha256": "194fe5a43dfe186938c0668e0b05b1aa5448a8cbd25c9640d54bcdd4cc8e8836",
+      "size": 5239609,
       "type": "text/javascript; charset=utf-8"
     },
     "/office/assets/pptx-source-worker-559Vl2R3.mjs": {
@@ -1975,5 +1975,5 @@
       "type": "text/javascript; charset=utf-8"
     }
   },
-  "signature": "qclzwpVRsEwvNZ5DcgOQf0mCoYyt6S4mAHb9ZpzL1Yy3N4j0KBEeO7VHtE7Yma8veShn2V-YkolNVOIWmbrfDQ"
+  "signature": "3d-dyYdi69YhLrIXMj_jC6EesaIZ6PfHxXEQLpheCTOV8WzTHQ13J3Cgd028TzXCTkj_UKbqgunDXJFIDyIXCA"
 }

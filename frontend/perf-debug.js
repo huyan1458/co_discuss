@@ -110,8 +110,15 @@ let observers = [];
 let running = false;
 let view_listener = null;
 let click_listener = null;
+let pointerdown_listener = null;
+let pointerup_listener = null;
+let keydown_listener = null;
 let visibility_listener = null;
+let last_pointerdown = null;
+let last_pointerup = null;
 const view_source_counts = new Map();
+const INPUT_ORIGIN_MAX_AGE_MS = 800;
+const INPUT_RESET_KEYS = new Set(["Enter", " ", "ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End", "Tab"]);
 
 function collect_dom_snapshot() {
   const dom_nodes = document.getElementsByTagName("*").length;
@@ -170,6 +177,65 @@ function push_log(kind, dur, detail = "", meta = null) {
 export function mark_perf(name, dur, detail = "", meta = null) {
   if (!running) return;
   push_log(name, dur, detail, meta);
+}
+
+export function is_perf_recording() {
+  return running && perf_debug_recording.value;
+}
+
+function input_info(event) {
+  const target = event.target instanceof Element ? event.target.closest("button, [role='tab'], [role='menuitem'], a, .channel-room-row") : null;
+  if (!target || target.closest(".perf-hud, .perf-hud-menu")) return null;
+  const label = (target.getAttribute("aria-label") || target.textContent || target.className || "").trim().replace(/\s+/g, " ").slice(0, 48);
+  const tab_el = target.closest("[role='tab']");
+  const room_row = target.closest(".channel-room-row");
+  const kind = tab_el || target.closest(".channel-tabbar") ? "tab"
+    : room_row || target.closest(".channel-room-select, .moss-window") ? "room"
+      : "other";
+  const target_id = kind === "room"
+    ? String(room_row?.dataset?.dragRoom || "")
+    : kind === "tab"
+      ? String(tab_el?.getAttribute("data-value") || tab_el?.id?.match(/-trigger-(.+)$/)?.[1] || "")
+      : "";
+  return label ? { label, kind, target_id } : null;
+}
+
+function matches_interaction_target(entry, kind, target_id) {
+  if (!entry || entry.kind !== kind) return false;
+  if (!target_id) return true;
+  if (entry.target_id) return entry.target_id === target_id;
+  return false;
+}
+
+export function start_perf_interaction(kind, target = "", target_id = "") {
+  if (!is_perf_recording()) return null;
+  const now = performance.now();
+  const match_down = last_pointerdown && now - last_pointerdown.ts <= INPUT_ORIGIN_MAX_AGE_MS
+    && matches_interaction_target(last_pointerdown, kind, target_id);
+  const raw_up_ok = last_pointerup && now - last_pointerup.ts <= INPUT_ORIGIN_MAX_AGE_MS
+    && matches_interaction_target(last_pointerup, kind, target_id);
+  // Ignore any pointerup older than the latest pointerdown so a previous click never leaks into the next.
+  const match_up = Boolean(raw_up_ok && (!last_pointerdown || last_pointerup.ts >= last_pointerdown.ts));
+  const pd = match_down ? last_pointerdown.ts : null;
+  const pu = match_up ? last_pointerup.ts : null;
+  // Consume matched input timestamps so an earlier click never bleeds into a subsequent interaction.
+  if (match_down) last_pointerdown = null;
+  if (match_up) last_pointerup = null;
+  // Prefer pointerup/pointerdown as the origin so highlight latency includes blocked event handlers.
+  const origin = pu != null ? pu : pd != null ? pd : now;
+  return { kind, target, origin, pointerdown_at: pd, pointerup_at: pu, started_at: now };
+}
+
+export function mark_perf_phase(trace, name, detail = "", extra = null) {
+  if (!trace || !is_perf_recording()) return;
+  const now = performance.now();
+  const meta = {
+    ...(trace.pointerdown_at != null ? { since_pointerdown: +(now - trace.pointerdown_at).toFixed(2) } : {}),
+    ...(trace.pointerup_at != null ? { since_pointerup: +(now - trace.pointerup_at).toFixed(2) } : {}),
+    since_handler: +(now - trace.started_at).toFixed(2),
+    ...(extra || {}),
+  };
+  push_log(name, now - trace.origin, detail || trace.target, meta);
 }
 
 function poll_dom_stats(now) {
@@ -410,12 +476,37 @@ export function start_perf_monitor() {
   };
   document.addEventListener("discuss:view", view_listener);
 
+  pointerdown_listener = (event) => {
+    if (!perf_debug_recording.value) return;
+    const info = input_info(event);
+    if (!info) return;
+    last_pointerdown = { ts: performance.now(), ...info };
+    // A new pointerdown invalidates any earlier pointerup from a previous interaction.
+    last_pointerup = null;
+  };
+  document.addEventListener("pointerdown", pointerdown_listener, { capture: true, passive: true });
+
+  pointerup_listener = (event) => {
+    if (!perf_debug_recording.value) return;
+    const info = input_info(event);
+    if (!info) return;
+    last_pointerup = { ts: performance.now(), ...info };
+  };
+  document.addEventListener("pointerup", pointerup_listener, { capture: true, passive: true });
+
+  keydown_listener = (event) => {
+    if (!perf_debug_recording.value) return;
+    if (INPUT_RESET_KEYS.has(event.key)) {
+      last_pointerdown = null;
+      last_pointerup = null;
+    }
+  };
+  document.addEventListener("keydown", keydown_listener, { capture: true, passive: true });
+
   click_listener = (event) => {
     if (!perf_debug_recording.value) return;
-    const target = event.target instanceof Element ? event.target.closest("button, [role='tab'], [role='menuitem']") : null;
-    if (!target || target.closest(".perf-hud, .perf-hud-menu")) return;
-    const label = (target.getAttribute("aria-label") || target.textContent || target.className || "").trim().replace(/\s+/g, " ").slice(0, 48);
-    if (label) push_log("action", undefined, label);
+    const info = input_info(event);
+    if (info) push_log("action", undefined, info.label);
   };
   document.addEventListener("click", click_listener, { capture: true, passive: true });
 
@@ -438,8 +529,13 @@ export function stop_perf_monitor() {
   }
   observers = [];
   if (view_listener) { document.removeEventListener("discuss:view", view_listener); view_listener = null; }
+  if (pointerdown_listener) { document.removeEventListener("pointerdown", pointerdown_listener, { capture: true }); pointerdown_listener = null; }
+  if (pointerup_listener) { document.removeEventListener("pointerup", pointerup_listener, { capture: true }); pointerup_listener = null; }
+  if (keydown_listener) { document.removeEventListener("keydown", keydown_listener, { capture: true }); keydown_listener = null; }
   if (click_listener) { document.removeEventListener("click", click_listener, { capture: true }); click_listener = null; }
   if (visibility_listener) { document.removeEventListener("visibilitychange", visibility_listener); visibility_listener = null; }
+  last_pointerdown = null;
+  last_pointerup = null;
   delete window.__codiscuss_perf;
 }
 
@@ -533,7 +629,7 @@ export function build_perf_report() {
 
 export function format_perf_summary() {
   const top_events = log_entries
-    .filter((item) => item.kind === "loaf" || item.kind === "longtask" || item.kind === "frame-spike" || item.kind === "nav-open" || item.kind === "room-switch")
+    .filter((item) => item.kind === "loaf" || item.kind === "longtask" || item.kind === "frame-spike" || item.kind === "nav-open" || item.kind === "room-switch" || item.kind === "room-highlight" || item.kind === "room-ready" || item.kind === "tab-highlight" || item.kind === "tab-ready" || item.kind === "grow-rows" || item.kind === "grow-turns" || item.kind === "private-mount")
     .slice()
     .sort((a, b) => (b.dur || 0) - (a.dur || 0))
     .slice(0, 8);
