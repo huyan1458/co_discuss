@@ -298,6 +298,7 @@ test('codiscuss memory CLI supports --pinned/--detail/--details, rejects conflic
   // Help mentions new flags and drops old ones.
   const help = await run_cli('--help');
   assert.equal(help.status, 0);
+  assert.match(help.stdout, /--kind work\|rule\|none/);
   assert.match(help.stdout, /--pinned \| --detail/);
   assert.match(help.stdout, /--parent ID\|none/);
   assert.doesNotMatch(help.stdout, /--group|--tier/);
@@ -336,6 +337,14 @@ test('codiscuss memory CLI supports --pinned/--detail/--details, rejects conflic
   state = await ok_json('replace', '--id', child_id, '--parent', '', '--revision', state.revision);
   assert.equal('parent_id' in state.items.find(r => r.id === child_id), false);
 
+  // CLI --kind set / filter / clear.
+  state = await ok_json('replace', '--id', child_id, '--kind', 'rule', '--revision', state.revision);
+  assert.equal(state.items.find(r => r.id === child_id).kind, 'rule');
+  assert.deepEqual((await ok_json('view', '--kind', 'rule')).items.map(r => r.id), [child_id]);
+  assert.ok((await ok_json('view', '--kind', 'work')).items.every(r => r.id !== child_id));
+  state = await ok_json('replace', '--id', child_id, '--kind', 'none', '--revision', state.revision);
+  assert.equal('kind' in state.items.find(r => r.id === child_id), false);
+
   state = await ok_json('replace', '--id', pinned_id, '--detail', '--text', 'now detail', '--revision', state.revision);
   assert.equal(state.items.find(r => r.id === pinned_id).pinned, false);
 
@@ -352,85 +361,135 @@ test('codiscuss memory CLI supports --pinned/--detail/--details, rejects conflic
   assert.notEqual((await run_cli('view', '--tier', 'long')).status, 0);
 });
 
-test('main memory single-level parent_id invariants, orphan cleanup, resident bytes and relay gate', t => {
+test('main memory kind and decoupled pinned/parent_id invariants, cleanup, bytes and relay gate', t => {
   const home = fixture(t);
   const run = (input = {}, detail_only = false) => memory_store(home, 'main', input, undefined, undefined, detail_only);
 
   let s = run();
-  s = run({ action: 'append', pinned: true, text: 'direction A', revision: s.revision });
+  // Unmarked legacy items stay without kind on disk and show under kind:'work' filter.
+  s = run({ action: 'append', pinned: false, text: 'work A', revision: s.revision });
   const dir_a = s.items[0].id;
-  s = run({ action: 'append', pinned: true, text: 'direction B', revision: s.revision });
+  assert.equal('kind' in s.items[0], false);
+  s = run({ action: 'append', pinned: true, kind: 'work', text: 'work B', revision: s.revision });
   const dir_b = s.items[1].id;
+  s = run({ action: 'append', pinned: true, kind: 'rule', text: 'rule R', revision: s.revision });
+  const rule_r = s.items.find(r => r.text === 'rule R').id;
 
-  // 1) Attach detail to direction succeeds and updates resident_text & resident_bytes.
-  s = run({ action: 'append', pinned: false, parent_id: dir_a, text: 'detail under A', revision: s.revision });
-  const child = s.items.find(r => r.text === 'detail under A');
-  assert.equal(child.parent_id, dir_a);
-  assert.ok(s.resident_text.includes(`[memory:${child.id} @${dir_a}] detail under A`));
-  assert.equal(s.resident_bytes, Buffer.byteLength(s.resident_text));
-
-  // 2) Invalid parent_id targets return 400 (non-existent, unpinned, self, pinned child).
-  assert.throws(() => run({ action: 'append', text: 'bad1', parent_id: 'mdeadbeef', revision: s.revision }), { http_status: 400, code: 'invalid_memory' });
-  assert.throws(() => run({ action: 'append', text: 'bad2', parent_id: child.id, revision: s.revision }), { http_status: 400, code: 'invalid_memory' });
-  assert.throws(() => run({ action: 'edit', id: child.id, parent_id: child.id, revision: s.revision }), { http_status: 400, code: 'invalid_memory' });
-  assert.throws(() => run({ action: 'append', pinned: true, text: 'bad3', parent_id: dir_a, revision: s.revision }), { http_status: 400, code: 'invalid_memory' });
+  // Invalid kind or non-main kind returns 400.
+  assert.throws(() => run({ action: 'append', kind: 'invalid', text: 'bad', revision: s.revision }), { http_status: 400, code: 'invalid_memory' });
+  assert.throws(() => memory_store(home, 'host', { action: 'append', kind: 'work', text: 'x', revision: memory_store(home, 'host').revision }), { http_status: 400, code: 'invalid_memory' });
   assert.throws(() => memory_store(home, 'host', { action: 'append', text: 'x', parent_id: dir_a, revision: memory_store(home, 'host').revision }), { http_status: 400, code: 'invalid_memory' });
 
-  // 3) Private relay may attach detail to existing pinned direction, still 403 on pinned direction mutations.
+  // 1) Attach pinned child to unpinned parent: allowed, @parent_id emitted and resident_bytes exact.
+  s = run({ action: 'append', pinned: true, parent_id: dir_a, text: 'pinned child under unpinned A', revision: s.revision });
+  const child = s.items.find(r => r.text === 'pinned child under unpinned A');
+  assert.equal(child.pinned, true);
+  assert.equal(child.parent_id, dir_a);
+  assert.ok(s.resident_text.includes(`[memory:${child.id} @${dir_a}] pinned child under unpinned A`));
+  assert.equal(s.resident_bytes, Buffer.byteLength(s.resident_text));
+
+  // 2) Single-level & rule invariants (400).
+  assert.throws(() => run({ action: 'append', text: 'bad1', parent_id: 'mdeadbeef', revision: s.revision }), { http_status: 400, code: 'invalid_memory' });
+  assert.throws(() => run({ action: 'append', text: 'bad2', parent_id: child.id, revision: s.revision }), { http_status: 400, code: 'invalid_memory' });
+  assert.throws(() => run({ action: 'append', text: 'bad3', parent_id: rule_r, revision: s.revision }), { http_status: 400, code: 'invalid_memory' });
+  assert.throws(() => run({ action: 'append', kind: 'rule', parent_id: dir_a, text: 'bad4', revision: s.revision }), { http_status: 400, code: 'invalid_memory' });
+  assert.throws(() => run({ action: 'edit', id: child.id, parent_id: child.id, revision: s.revision }), { http_status: 400, code: 'invalid_memory' });
+  // Cannot attach a parent that already has children under another parent (prevents 2 levels).
+  assert.throws(() => run({ action: 'edit', id: dir_a, parent_id: dir_b, revision: s.revision }), { http_status: 400, code: 'invalid_memory' });
+
+  // 3) Toggling pinned on child or parent PRESERVES parent_id.
+  s = run({ action: 'edit', id: child.id, pinned: false, revision: s.revision });
+  assert.equal(s.items.find(r => r.id === child.id).parent_id, dir_a);
+  s = run({ action: 'edit', id: dir_a, pinned: true, revision: s.revision });
+  assert.equal(s.items.find(r => r.id === child.id).parent_id, dir_a);
+  s = run({ action: 'edit', id: dir_a, pinned: false, revision: s.revision });
+  assert.equal(s.items.find(r => r.id === child.id).parent_id, dir_a);
+
+  // 4) Private relay may change kind/parent_id on unpinned items, still 403 on pinned items.
   s = run({ action: 'edit', id: child.id, parent_id: dir_b, revision: s.revision }, true);
   assert.equal(s.items.find(r => r.id === child.id).parent_id, dir_b);
+  assert.throws(() => run({ action: 'edit', id: dir_b, kind: 'rule', revision: s.revision }, true), { http_status: 403 });
   assert.throws(() => run({ action: 'edit', id: dir_b, text: 'hacked', revision: s.revision }, true), { http_status: 403 });
   assert.throws(() => run({ action: 'delete', id: dir_b, revision: s.revision }, true), { http_status: 403 });
   assert.throws(() => run({ action: 'edit', id: child.id, pinned: true, revision: s.revision }, true), { http_status: 403 });
 
-  // 4) Pinning a detail automatically clears its parent_id.
-  s = run({ action: 'edit', id: child.id, pinned: true, revision: s.revision });
-  const promoted = s.items.find(r => r.id === child.id);
-  assert.equal(promoted.pinned, true);
-  assert.equal('parent_id' in promoted, false);
+  // 5) Moving an item to 'rule' clears BOTH its own parent_id and children's parent_id.
+  s = run({ action: 'append', parent_id: dir_a, text: 'sub of A', revision: s.revision });
+  const sub_a = s.items.find(r => r.text === 'sub of A').id;
+  s = run({ action: 'edit', id: child.id, kind: 'rule', revision: s.revision });
+  assert.equal('parent_id' in s.items.find(r => r.id === child.id), false);
+  s = run({ action: 'edit', id: dir_a, kind: 'rule', revision: s.revision });
+  assert.equal('parent_id' in s.items.find(r => r.id === sub_a), false);
 
-  // 5) Deleting or unpinning a parent direction clears children's parent_id.
-  s = run({ action: 'append', parent_id: dir_a, text: 'child of A', revision: s.revision });
-  s = run({ action: 'append', parent_id: dir_b, text: 'child of B', revision: s.revision });
-  const c_a = s.items.find(r => r.text === 'child of A').id;
-  const c_b = s.items.find(r => r.text === 'child of B').id;
-  s = run({ action: 'delete', id: dir_a, revision: s.revision });
-  assert.equal('parent_id' in s.items.find(r => r.id === c_a), false);
-  s = run({ action: 'edit', id: dir_b, pinned: false, revision: s.revision });
-  assert.equal('parent_id' in s.items.find(r => r.id === c_b), false);
+  // 6) Deleting a parent clears children's parent_id.
+  s = run({ action: 'append', parent_id: dir_b, text: 'sub of B', revision: s.revision });
+  const sub_b = s.items.find(r => r.text === 'sub of B').id;
+  s = run({ action: 'delete', id: dir_b, revision: s.revision });
+  assert.equal('parent_id' in s.items.find(r => r.id === sub_b), false);
 
-  // 6) Reading a legacy file with dangling/non-pinned/self parent_id strips it cleanly without error,
-  //    and writing an unrelated row persists the cleanup on disk (N2).
+  // 7) Filter by kind ('work' includes untagged legacy items, 'rule' only rules).
+  assert.ok(run({ kind: 'work' }).items.every(r => r.kind !== 'rule'));
+  assert.ok(run({ kind: 'rule' }).items.every(r => r.kind === 'rule'));
+  assert.ok(run({ kind: 'rule' }).items.some(r => r.id === dir_a));
+
+  // 8) Reading a legacy file with dangling/rule/self/expired parent_id strips it in snapshot and on write.
   const file = join(home, 'memories', 'moss_main.jsonl');
   writeFileSync(file, [
-    JSON.stringify({ id: 'm100', text: 'pinned', pinned: true }),
+    JSON.stringify({ id: 'm100', text: 'expired work', pinned: false, expires_at: '2020-01-01' }),
+    JSON.stringify({ id: 'm101', text: 'rule item', pinned: true, kind: 'rule' }),
+    JSON.stringify({ id: 'm102', text: 'active work', pinned: false }),
     JSON.stringify({ id: 'm200', text: 'dangling', pinned: false, parent_id: 'm999' }),
-    JSON.stringify({ id: 'm201', text: 'to detail', pinned: false, parent_id: 'm200' }),
-    JSON.stringify({ id: 'm202', text: 'self ref', pinned: false, parent_id: 'm202' }),
+    JSON.stringify({ id: 'm201', text: 'to expired', pinned: false, parent_id: 'm100' }),
+    JSON.stringify({ id: 'm202', text: 'to rule', pinned: false, parent_id: 'm101' }),
+    JSON.stringify({ id: 'm203', text: 'self ref', pinned: false, parent_id: 'm203' }),
+    JSON.stringify({ id: 'm204', text: 'valid child', pinned: true, parent_id: 'm102' }),
   ].join('\n') + '\n');
   const loaded = run();
-  assert.equal('parent_id' in loaded.items.find(r => r.id === 'm200'), false);
-  assert.equal('parent_id' in loaded.items.find(r => r.id === 'm201'), false);
-  assert.equal('parent_id' in loaded.items.find(r => r.id === 'm202'), false);
-  const after_write = run({ action: 'append', text: 'unrelated', revision: loaded.revision });
-  assert.doesNotMatch(readFileSync(file, 'utf8'), /"parent_id":/);
+  for (const id of ['m200', 'm201', 'm202', 'm203']) {
+    assert.equal('parent_id' in loaded.items.find(r => r.id === id), false);
+  }
+  assert.equal(loaded.items.find(r => r.id === 'm204').parent_id, 'm102');
+  assert.doesNotMatch(loaded.resident_text, /@m100|@m101|@m999|@m203/);
+  assert.ok(loaded.resident_text.includes('[memory:m204 @m102] valid child'));
+  assert.equal(loaded.resident_bytes, Buffer.byteLength(loaded.resident_text));
+  assert.throws(() => run({ action: 'append', text: 'link expired', parent_id: 'm100', revision: loaded.revision }), { http_status: 400, code: 'invalid_memory' });
+  run({ action: 'append', text: 'unrelated', revision: loaded.revision });
+  const disk = readFileSync(file, 'utf8');
+  assert.doesNotMatch(disk, /"parent_id":"(m999|m100|m101|m203)"/);
+  assert.match(disk, /"parent_id":"m102"/);
 
-  // 7) Expired parent directions cannot accept new links, are stripped from view & resident_text,
-  //    and cleaned from disk on write (N3).
+  // 9) Private relay (detail_only) cannot indirectly strip a pinned child's parent_id
+  //    by moving its unpinned parent to 'rule', deleting it, or expiring it (Blocker #1).
   writeFileSync(file, [
-    JSON.stringify({ id: 'm300', text: 'expired dir', pinned: true, expires_at: '2020-01-01' }),
-    JSON.stringify({ id: 'm301', text: 'child of expired', pinned: false, parent_id: 'm300' }),
-    JSON.stringify({ id: 'm302', text: 'active dir', pinned: true }),
+    JSON.stringify({ id: 'm400', text: 'unpinned parent', pinned: false }),
+    JSON.stringify({ id: 'm401', text: 'pinned child', pinned: true, parent_id: 'm400' }),
+    JSON.stringify({ id: 'm402', text: 'other unpinned', pinned: false }),
   ].join('\n') + '\n');
-  const exp_view = run();
-  assert.equal('parent_id' in exp_view.items.find(r => r.id === 'm301'), false);
-  assert.doesNotMatch(exp_view.resident_text, /@m300/);
-  assert.equal(exp_view.resident_bytes, Buffer.byteLength(exp_view.resident_text));
-  assert.throws(() => run({ action: 'append', text: 'link expired', parent_id: 'm300', revision: exp_view.revision }), { http_status: 400, code: 'invalid_memory' });
-  run({ action: 'append', text: 'keep clean', parent_id: 'm302', revision: exp_view.revision });
-  assert.doesNotMatch(readFileSync(file, 'utf8'), /"parent_id":"m300"/);
-  assert.match(readFileSync(file, 'utf8'), /"parent_id":"m302"/);
-  assert.ok(after_write.items.length >= 1);
+  const guard_view = run();
+  const guard_rev = guard_view.revision;
+  assert.throws(() => run({ action: 'edit', id: 'm400', kind: 'rule', revision: guard_rev }, true), { http_status: 403, code: 'owner_required' });
+  assert.throws(() => run({ action: 'delete', id: 'm400', revision: guard_rev }, true), { http_status: 403, code: 'owner_required' });
+  assert.throws(() => run({ action: 'edit', id: 'm400', expires_at: '2020-01-01', revision: guard_rev }, true), { http_status: 403, code: 'owner_required' });
+  assert.equal(run().revision, guard_rev);
+  assert.equal(run().items.find(r => r.id === 'm401').parent_id, 'm400');
+  // Normal unpinned relay edit (linking unpinned item to existing parent) still succeeds.
+  const relay_ok = run({ action: 'edit', id: 'm402', parent_id: 'm400', revision: guard_rev }, true);
+  assert.equal(relay_ok.items.find(r => r.id === 'm402').parent_id, 'm400');
+
+  // 10) Renewing an already-expired parent does NOT resurrect detached children, and
+  //     a parent with ONLY expired children may attach to another top-level work item (#2).
+  writeFileSync(file, [
+    JSON.stringify({ id: 'm500', text: 'expired parent', pinned: false, expires_at: '2020-01-01' }),
+    JSON.stringify({ id: 'm501', text: 'old child', pinned: false, parent_id: 'm500' }),
+    JSON.stringify({ id: 'm502', text: 'parent with expired child only', pinned: false }),
+    JSON.stringify({ id: 'm503', text: 'expired child', pinned: false, parent_id: 'm502', expires_at: '2020-01-01' }),
+    JSON.stringify({ id: 'm504', text: 'new top parent', pinned: false }),
+  ].join('\n') + '\n');
+  const renew_before = run();
+  const renewed = run({ action: 'renew', id: 'm500', expires_at: '2099-01-01', revision: renew_before.revision });
+  assert.equal('parent_id' in renewed.items.find(r => r.id === 'm501'), false);
+  const reparented = run({ action: 'edit', id: 'm502', parent_id: 'm504', revision: renewed.revision });
+  assert.equal(reparented.items.find(r => r.id === 'm502').parent_id, 'm504');
 });
 
 test('non-main host view explicitly rejects parent_id with 400 (N4)', async t => {
@@ -490,7 +549,11 @@ test('non-main host view explicitly rejects parent_id with 400 (N4)', async t =>
     steward_task_memory(home, access_path, 'view', { parent_id: 'm100' }),
     { http_status: 400, code: 'invalid_memory' },
   );
-  // Normal host view without parent_id still succeeds.
+  await assert.rejects(
+    steward_task_memory(home, access_path, 'view', { kind: 'work' }),
+    { http_status: 400, code: 'invalid_memory' },
+  );
+  // Normal host view without parent_id/kind still succeeds.
   const ok = await steward_task_memory(home, access_path, 'view', {});
   assert.ok(Array.isArray(ok.items));
 });

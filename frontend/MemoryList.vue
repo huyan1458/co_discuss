@@ -34,11 +34,13 @@ const emit = defineEmits(["open-message", "return-clear"]);
 const LEGACY_PINNED_GROUPS = new Set(["preferences", "rules", "focus"]);
 
 const active_filter = ref("all"); // "all" | "expired"
+const active_category = ref("work"); // "work" | "rule" (main window only)
 const search_query = ref("");
 const adding = ref(false);
 const add_text = ref("");
 const add_expiry_mode = ref("none"); // "none" | "7" | "14" | "30" | "custom"
 const add_custom_expiry = ref("");
+const add_kind = ref("work"); // "work" | "rule" (main window only)
 const add_pinned = ref(false);
 const add_parent_id = ref("");
 const add_input = ref(null);
@@ -55,7 +57,6 @@ const is_main = computed(() => props.windowKind === "steward");
 const is_host = computed(() => props.windowKind === "host");
 const add_modal_title = computed(() => is_host.value ? t("新增临时规则") : t("新增记忆"));
 const add_placeholder = computed(() => is_host.value ? t("写下一条需要主持人记住的观察或事实") : t("写下一条需要 MOSS 记住的内容"));
-const add_tier_hint = computed(() => add_pinned.value ? t("每次唤醒都会带给 MOSS") : t("平时不占上下文，需要时再查"));
 const EXPIRY_PRESETS = [
   { id: "none", days: 0, label: () => t("不设") },
   ...MEMORY_RENEW_DAYS.map((days) => ({ id: String(days), days, label: () => t("{count} 天", { count: days }) })),
@@ -73,11 +74,14 @@ const add_expiry_preview = computed(() => {
 });
 const items = computed(() => Array.isArray(props.memory?.items) ? props.memory.items : []);
 const expired_set = computed(() => new Set(Array.isArray(props.memory?.expired_ids) ? props.memory.expired_ids : []));
+const resident_set = computed(() => new Set(Array.isArray(props.memory?.resident_ids) ? props.memory.resident_ids : []));
 const on_demand_set = computed(() => new Set(Array.isArray(props.memory?.on_demand_ids) ? props.memory.on_demand_ids : []));
 const limit_bytes = computed(() => Number(props.memory?.limit) || (is_main.value ? 4096 : 1024));
 const resident_bytes = computed(() => Number(props.memory?.resident_bytes) || 0);
 const total_bytes = computed(() => Number(props.memory?.bytes) || 0);
-const has_on_demand = computed(() => on_demand_set.value.size > 0);
+const resident_count = computed(() => resident_set.value.size);
+const on_demand_count = computed(() => on_demand_set.value.size);
+const has_on_demand = computed(() => on_demand_count.value > 0);
 const is_over_limit = computed(() => has_on_demand.value || total_bytes.value > limit_bytes.value);
 
 const item_pinned = (item) => (
@@ -85,6 +89,7 @@ const item_pinned = (item) => (
     ? item.pinned
     : LEGACY_PINNED_GROUPS.has(item?.group)
 );
+const item_kind = (item) => (item?.kind === "rule" ? "rule" : "work");
 
 const normalized_query = computed(() => search_query.value.trim().toLowerCase());
 const has_query = computed(() => normalized_query.value.length > 0);
@@ -98,14 +103,28 @@ const expired_items = computed(() => items.value.filter((item) => expired_set.va
 const total_count = computed(() => active_items.value.length);
 const expired_count = computed(() => expired_items.value.length);
 
-// All active pinned directions (for parent validation & dropdown options).
-const direction_items = computed(() => is_main.value ? active_items.value.filter((item) => item_pinned(item)) : []);
-const direction_id_set = computed(() => new Set(direction_items.value.map((item) => item.id)));
-const valid_parent_id = (item) => {
-  if (!is_main.value || item_pinned(item)) return "";
+// Main window splits active items into "工作" (default, incl. legacy items without kind) and "偏好与规则" (kind === "rule").
+const work_active_items = computed(() => is_main.value ? active_items.value.filter((item) => item_kind(item) === "work") : []);
+const rule_active_items = computed(() => is_main.value ? active_items.value.filter((item) => item_kind(item) === "rule") : []);
+const work_count = computed(() => work_active_items.value.length);
+const rule_count = computed(() => rule_active_items.value.length);
+
+// Parent-child linking is decoupled from pinned: only active top-level work items can be parents.
+const work_active_by_id = computed(() => new Map(work_active_items.value.map((item) => [item.id, item])));
+const work_top_level_items = computed(() => work_active_items.value.filter((item) => {
   const pid = item?.parent_id;
-  return pid && pid !== item.id && direction_id_set.value.has(pid) ? pid : "";
+  if (!pid || pid === item.id) return true;
+  const parent = work_active_by_id.value.get(pid);
+  if (!parent) return true;
+  return false;
+}));
+const work_top_level_id_set = computed(() => new Set(work_top_level_items.value.map((item) => item.id)));
+const valid_parent_id = (item) => {
+  if (!is_main.value || item_kind(item) !== "work") return "";
+  const pid = item?.parent_id;
+  return pid && pid !== item.id && work_top_level_id_set.value.has(pid) ? pid : "";
 };
+const parent_options_for = (exclude_id = "") => work_top_level_items.value.filter((item) => item.id !== exclude_id);
 const parent_option_label = (item) => {
   const first_line = String(item?.text || "").split(/\r?\n/).find((line) => line.trim()) || "";
   const clean = first_line.trim();
@@ -116,18 +135,24 @@ const parent_option_label = (item) => {
 watch(expired_count, (count) => {
   if (count === 0 && active_filter.value === "expired") active_filter.value = "all";
 });
-watch(add_pinned, (pinned) => {
-  if (pinned) add_parent_id.value = "";
+watch(add_kind, (kind) => {
+  if (kind === "rule") add_parent_id.value = "";
 });
 
-const visible_items = computed(() => {
-  const base = active_filter.value === "expired" ? expired_items.value : active_items.value;
-  return base.filter(matches_query);
-});
+const sort_pinned_first = (list) => {
+  const pinned = [];
+  const rest = [];
+  for (const item of list) {
+    if (item_pinned(item)) pinned.push(item);
+    else rest.push(item);
+  }
+  return pinned.concat(rest);
+};
+
 const children_by_parent = computed(() => {
   const map = new Map();
   if (!is_main.value) return map;
-  for (const item of active_items.value) {
+  for (const item of work_active_items.value) {
     const pid = valid_parent_id(item);
     if (!pid) continue;
     const list = map.get(pid) || [];
@@ -136,58 +161,68 @@ const children_by_parent = computed(() => {
   }
   return map;
 });
-const filtered_pinned_entries = computed(() => {
+const has_children = (id) => Boolean((children_by_parent.value.get(id) || []).length > 0);
+
+const work_entries = computed(() => {
   if (!is_main.value || active_filter.value === "expired") return [];
+  const ordered = sort_pinned_first(work_top_level_items.value);
   const entries = [];
-  for (const dir of direction_items.value) {
-    const all_children = children_by_parent.value.get(dir.id) || [];
+  for (const parent of ordered) {
+    const all_children = children_by_parent.value.get(parent.id) || [];
     if (!has_query.value) {
-      entries.push({ item: dir, children: all_children });
+      entries.push({ item: parent, children: all_children });
       continue;
     }
-    const dir_hit = matches_query(dir);
+    const parent_hit = matches_query(parent);
     const matching_children = all_children.filter(matches_query);
-    if (dir_hit || matching_children.length > 0) {
-      // Keep parent direction as context when a child matches; show matching children (or all children if only parent matched).
-      entries.push({ item: dir, children: matching_children.length > 0 ? matching_children : all_children });
+    if (parent_hit || matching_children.length > 0) {
+      entries.push({ item: parent, children: matching_children.length > 0 ? matching_children : all_children });
     }
   }
   return entries;
 });
-const filtered_loose_details = computed(() => {
+const rule_entries = computed(() => {
   if (!is_main.value || active_filter.value === "expired") return [];
-  return active_items.value.filter((item) => !item_pinned(item) && !valid_parent_id(item) && matches_query(item));
+  return sort_pinned_first(rule_active_items.value.filter(matches_query));
 });
-const tier_sections = computed(() => {
-  if (!is_main.value || active_filter.value === "expired") return [];
-  const sections = [];
-  if (filtered_pinned_entries.value.length > 0) {
-    sections.push({
-      id: "pinned",
-      label: () => t("方向（置顶）"),
-      subtitle: () => t("每次唤醒都会带给 MOSS"),
-      entries: filtered_pinned_entries.value,
-      count: filtered_pinned_entries.value.length,
-    });
-  }
-  if (filtered_loose_details.value.length > 0) {
-    sections.push({
-      id: "detail",
-      label: () => t("细节（按需）"),
-      subtitle: () => t("平时不占上下文，需要时再查"),
-      items: filtered_loose_details.value,
-      count: filtered_loose_details.value.length,
-    });
-  }
-  return sections;
+
+const other_category = computed(() => active_category.value === "work" ? "rule" : "work");
+const other_category_match_count = computed(() => {
+  if (!is_main.value || active_filter.value === "expired" || !has_query.value) return 0;
+  const pool = other_category.value === "work" ? work_active_items.value : rule_active_items.value;
+  return pool.filter(matches_query).length;
 });
-const show_tiered = computed(() => is_main.value && active_filter.value !== "expired");
-const has_visible_content = computed(() => show_tiered.value ? tier_sections.value.length > 0 : visible_items.value.length > 0);
+
+const visible_items = computed(() => {
+  const base = active_filter.value === "expired" ? expired_items.value : active_items.value;
+  return base.filter(matches_query);
+});
+const show_main_work = computed(() => is_main.value && active_filter.value !== "expired" && active_category.value === "work");
+const show_main_rule = computed(() => is_main.value && active_filter.value !== "expired" && active_category.value === "rule");
+const has_visible_content = computed(() => {
+  if (show_main_work.value) return work_entries.value.length > 0;
+  if (show_main_rule.value) return rule_entries.value.length > 0;
+  return visible_items.value.length > 0;
+});
 const no_cache_loading = computed(() => !props.memory && props.loading);
 const no_cache_error = computed(() => Boolean(props.memory?.error && !items.value.length));
 const bg_error = computed(() => Boolean(props.memory?.error && !no_cache_error.value));
 const is_group = computed(() => props.windowKind === "steward_group");
 
+const main_resident_summary_text = computed(() => (
+  has_on_demand.value
+    ? t("当前可带入 {resident} 条，其余 {onDemand} 条按需查 · {bytes} / {limit} B", {
+      resident: resident_count.value,
+      onDemand: on_demand_count.value,
+      bytes: resident_bytes.value,
+      limit: limit_bytes.value,
+    })
+    : t("当前 {resident} 条均可带入 · 已用 {bytes} / {limit} B", {
+      resident: resident_count.value,
+      bytes: resident_bytes.value,
+      limit: limit_bytes.value,
+    })
+));
 const resident_banner_text = computed(() => t(
   "常驻上下文上限 {limit} B（当前常驻 {resident} B，未过期合计 {total} B）。超出部分标为「按需读取」，仍会完整保存并可通过命令读取；精简后可全部常驻。",
   { limit: limit_bytes.value, resident: resident_bytes.value, total: total_bytes.value },
@@ -200,7 +235,15 @@ watch([() => props.highlightId, items], ([target_id]) => {
   if (!target_id || !items.value.length) return;
   const found = items.value.find((item) => item.id === target_id);
   if (!found) return;
-  active_filter.value = expired_set.value.has(target_id) ? "expired" : "all";
+  if (expired_set.value.has(target_id)) {
+    active_filter.value = "expired";
+  } else {
+    active_filter.value = "all";
+    if (is_main.value) active_category.value = item_kind(found);
+  }
+  if (has_query.value && !matches_query(found)) {
+    search_query.value = "";
+  }
   highlighted.value = target_id;
   clearTimeout(highlight_timer);
   highlight_timer = setTimeout(() => { highlighted.value = ""; }, 3500);
@@ -254,6 +297,7 @@ function open_add() {
   const mode = default_add_expiry_mode();
   add_expiry_mode.value = mode;
   add_custom_expiry.value = mode === "custom" && props.defaultExpiryDays > 0 ? renewed_day(props.defaultExpiryDays) : "";
+  add_kind.value = is_main.value && active_category.value === "rule" ? "rule" : "work";
   add_pinned.value = false;
   add_parent_id.value = "";
   adding.value = true;
@@ -270,6 +314,7 @@ function cancel_add() {
   add_text.value = "";
   add_expiry_mode.value = "none";
   add_custom_expiry.value = "";
+  add_kind.value = is_main.value && active_category.value === "rule" ? "rule" : "work";
   add_pinned.value = false;
   add_parent_id.value = "";
 }
@@ -281,14 +326,19 @@ async function submit_add() {
   try {
     const payload = { text };
     if (is_main.value) {
+      payload.kind = add_kind.value;
       payload.pinned = Boolean(add_pinned.value);
-      if (!add_pinned.value && add_parent_id.value) payload.parent_id = add_parent_id.value;
+      if (add_kind.value === "work" && add_parent_id.value) payload.parent_id = add_parent_id.value;
     }
     const expiry = resolved_add_expiry.value;
     if (expiry) payload.expires_at = expiry;
     else if (props.defaultExpiryDays > 0) payload.expires_at = null;
     const ok = await props.append(payload);
     if (ok) {
+      if (is_main.value) {
+        active_filter.value = "all";
+        active_category.value = add_kind.value;
+      }
       adding.value = false;
       add_text.value = "";
       add_expiry_mode.value = "none";
@@ -326,7 +376,7 @@ async function submit_edit(item) {
     const next_expiry = edit_expiry.value ? edit_expiry.value : (item.expires_at ? null : undefined);
     const payload = { id: item.id, text };
     if (next_expiry !== undefined) payload.expires_at = next_expiry;
-    if (is_main.value && !item_pinned(item)) {
+    if (is_main.value && item_kind(item) === "work" && !has_children(item.id)) {
       payload.parent_id = edit_parent_id.value || null;
     }
     const ok = await props.edit(payload);
@@ -341,6 +391,16 @@ async function toggle_pin(item) {
   set_busy(item.id, true);
   try {
     await props.edit({ id: item.id, text: item.text, pinned: !item_pinned(item) });
+  } finally {
+    set_busy(item.id, false);
+  }
+}
+
+async function move_kind(item, next_kind) {
+  if (!props.editable || !is_main.value || busy_ids.value.has(item.id)) return;
+  set_busy(item.id, true);
+  try {
+    await props.edit({ id: item.id, text: item.text, kind: next_kind });
   } finally {
     set_busy(item.id, false);
   }
@@ -378,7 +438,8 @@ function renew_menu_items(item) {
 
 function has_meta(item) {
   return Boolean(
-    on_demand_set.value.has(item.id)
+    (is_main.value && item_pinned(item))
+    || on_demand_set.value.has(item.id)
     || item.expires_at
     || (item.source?.room_id && item.source?.message_id),
   );
@@ -390,11 +451,18 @@ function item_menu_items(item) {
   ];
   if (is_main.value) {
     const pinned = item_pinned(item);
+    const next_kind = item_kind(item) === "rule" ? "work" : "rule";
     primary.push({
-      label: pinned ? t("取消置顶") : t("置顶"),
+      label: pinned ? t("取消置顶") : t("置顶优先带入"),
       icon: pinned ? "i-lucide-pin-off" : "i-lucide-pin",
       disabled: busy_ids.value.has(item.id),
       onSelect: () => toggle_pin(item),
+    });
+    primary.push({
+      label: next_kind === "rule" ? t("移到「偏好与规则」") : t("移到「工作」"),
+      icon: next_kind === "rule" ? "i-lucide-sliders-horizontal" : "i-lucide-briefcase",
+      disabled: busy_ids.value.has(item.id),
+      onSelect: () => move_kind(item, next_kind),
     });
   }
   const groups = [primary];
@@ -436,12 +504,28 @@ function on_form_keydown(event, submit_fn, cancel_fn) {
   <section class="ml-root" :class="{ 'is-paged': paged || clearFlow }" :aria-label="t('记忆')">
     <div class="ml-scroll">
     <header class="ml-toolbar">
-      <div class="ml-filters" role="tablist" :aria-label="t('记忆筛选')">
+      <div v-if="is_main" class="ml-filters" role="tablist" :aria-label="t('记忆分类')">
+        <button type="button" role="tab" class="ml-filter-btn"
+          :aria-selected="active_filter !== 'expired' && active_category === 'work'"
+          @click="active_filter = 'all'; active_category = 'work'">
+          {{ t("工作 · {count}", { count: work_count }) }}
+        </button>
+        <button type="button" role="tab" class="ml-filter-btn"
+          :aria-selected="active_filter !== 'expired' && active_category === 'rule'"
+          @click="active_filter = 'all'; active_category = 'rule'">
+          {{ t("偏好与规则 · {count}", { count: rule_count }) }}
+        </button>
+        <button v-if="expired_count > 0" type="button" role="tab" class="ml-filter-btn is-expired-tab"
+          :aria-selected="active_filter === 'expired'" @click="active_filter = 'expired'">
+          {{ t("已到期 · {count}", { count: expired_count }) }}
+        </button>
+      </div>
+      <div v-else-if="expired_count > 0" class="ml-filters" role="tablist" :aria-label="t('记忆筛选')">
         <button type="button" role="tab" class="ml-filter-btn" :aria-selected="active_filter === 'all'"
           @click="active_filter = 'all'">
           {{ t("全部 · {count}", { count: total_count }) }}
         </button>
-        <button v-if="expired_count > 0" type="button" role="tab" class="ml-filter-btn is-expired-tab"
+        <button type="button" role="tab" class="ml-filter-btn is-expired-tab"
           :aria-selected="active_filter === 'expired'" @click="active_filter = 'expired'">
           {{ t("已到期 · {count}", { count: expired_count }) }}
         </button>
@@ -464,9 +548,20 @@ function on_form_keydown(event, submit_fn, cancel_fn) {
       </button>
     </div>
 
-    <div v-if="is_over_limit && !no_cache_loading" class="ml-resident-note" role="status">
+    <div v-if="is_main && !no_cache_loading && active_filter !== 'expired'"
+      class="ml-resident-note" :class="{ 'is-overflow': is_over_limit }" role="status">
+      <UIcon :name="is_over_limit ? 'i-lucide-info' : 'i-lucide-check-circle-2'" class="ml-resident-icon" aria-hidden="true" />
+      <span>{{ main_resident_summary_text }}</span>
+    </div>
+    <div v-else-if="!is_main && is_over_limit && !no_cache_loading" class="ml-resident-note is-overflow" role="status">
       <UIcon name="i-lucide-info" class="ml-resident-icon" aria-hidden="true" />
       <span>{{ resident_banner_text }}</span>
+    </div>
+
+    <div v-if="other_category_match_count > 0" class="ml-other-match">
+      <button type="button" class="ml-other-match-btn" @click="active_category = other_category">
+        {{ t("另一分类有 {count} 条匹配", { count: other_category_match_count }) }}
+      </button>
     </div>
 
     <div v-if="no_cache_loading" class="ml-skeleton" role="status" :aria-label="t('正在读取…')">
@@ -484,165 +579,105 @@ function on_form_keydown(event, submit_fn, cancel_fn) {
         ? t("没有匹配的记忆。")
         : active_filter === "expired"
           ? t("没有已到期的记忆。")
-          : (windowKind === "host" ? t("还没有记忆。点击「新增」记下观察，或在房主确认提议后自动出现。") : t("还没有记忆。点击「新增」记录长期偏好或约定。")) }}</p>
+          : is_main
+            ? (active_category === "rule" ? t("还没有偏好与规则。点击「新增」记录长期偏好或约定。") : t("还没有工作记忆。点击「新增」记下正在推进的事或背景。"))
+            : (windowKind === "host" ? t("还没有记忆。点击「新增」记下观察，或在房主确认提议后自动出现。") : t("还没有记忆。点击「新增」记录长期偏好或约定。")) }}</p>
     </div>
 
-    <div v-else-if="show_tiered" class="ml-groups">
-      <section v-for="section in tier_sections" :key="section.id" class="ml-group-section" :class="`is-${section.id}`">
-        <header class="ml-group-header">
-          <h3 class="ml-group-head">
-            <UIcon v-if="section.id === 'pinned'" name="i-lucide-pin" class="ml-group-icon" aria-hidden="true" />
-            <span>{{ section.label() }}</span>
-            <span class="ml-group-count">{{ section.count }}</span>
-          </h3>
-          <p class="ml-group-sub">{{ section.subtitle() }}</p>
-        </header>
-        <ul v-if="section.id === 'pinned'" class="ml-list">
-          <li v-for="entry in section.entries" :key="entry.item.id" :id="`memory-item-${entry.item.id}`" class="ml-row"
-            :class="{
-              'is-expired': expired_set.has(entry.item.id),
-              'is-on-demand': on_demand_set.has(entry.item.id),
-              'is-highlighted': highlighted === entry.item.id,
-              'is-editing': editing_id === entry.item.id,
-              'has-actions': editable,
-            }">
-            <form v-if="editing_id === entry.item.id" class="ml-editor is-inline" @submit.prevent="submit_edit(entry.item)">
-              <textarea ref="edit_input" v-model="edit_text" class="ml-textarea" rows="3"
-                :aria-label="t('记忆内容')" :disabled="busy_ids.has(entry.item.id)"
-                @input="sync_textarea_height($event.target)"
-                @keydown="on_form_keydown($event, () => submit_edit(entry.item), cancel_edit)" />
-              <div class="ml-editor-foot">
-                <div class="ml-editor-meta">
-                  <label class="ml-expiry-field">
-                    <span>{{ t("到期") }}</span>
-                    <input v-model="edit_expiry" type="date" :aria-label="t('到期日期')" :disabled="busy_ids.has(entry.item.id)" />
-                    <button v-if="edit_expiry" type="button" class="ml-clear-date" :aria-label="t('取消到期日')" :title="t('取消到期日')"
-                      @click="edit_expiry = ''">
-                      <UIcon name="i-lucide-x" />
-                    </button>
-                  </label>
-                </div>
-                <div class="ml-editor-actions">
-                  <UButton size="xs" color="neutral" variant="ghost" :label="t('取消')" :disabled="busy_ids.has(entry.item.id)" @click="cancel_edit" />
-                  <UButton type="submit" size="xs" :label="t('保存')" :loading="busy_ids.has(entry.item.id)" :disabled="!edit_text.trim() || busy_ids.has(entry.item.id)" />
-                </div>
-              </div>
-            </form>
-
-            <template v-else>
-              <div class="ml-row-head">
-                <p class="ml-text">{{ entry.item.text }}</p>
-                <UDropdownMenu v-if="editable" :items="item_menu_items(entry.item)"
-                  :content="{ align: 'end', sideOffset: 4 }" :ui="{ content: 'channel-menu' }">
-                  <UButton size="xs" color="neutral" variant="ghost" icon="i-lucide-ellipsis"
-                    class="ml-more" :aria-label="t('更多操作')" :title="t('更多操作')"
-                    :loading="busy_ids.has(entry.item.id)" :disabled="busy_ids.has(entry.item.id)" />
-                </UDropdownMenu>
-              </div>
-              <div v-if="has_meta(entry.item)" class="ml-meta">
-                <span v-if="on_demand_set.has(entry.item.id)" class="ml-tag is-on-demand">{{ t("按需读取") }}</span>
-                <span v-if="entry.item.expires_at" class="ml-expiry" :class="{ 'is-expired': expired_set.has(entry.item.id) }">
-                  {{ t("至 {date}", { date: entry.item.expires_at }) }}
-                </span>
-                <button v-if="entry.item.source?.room_id && entry.item.source?.message_id" type="button" class="ml-source"
-                  :title="t('跳到来源消息 #{id}', { id: entry.item.source.message_id })"
-                  @click="emit('open-message', { room_id: entry.item.source.room_id, message_id: entry.item.source.message_id })">
-                  #{{ entry.item.source.message_id }}
+    <ul v-else-if="show_main_work" class="ml-list">
+      <li v-for="entry in work_entries" :key="entry.item.id" :id="`memory-item-${entry.item.id}`" class="ml-row"
+        :class="{
+          'is-pinned': item_pinned(entry.item),
+          'is-expired': expired_set.has(entry.item.id),
+          'is-on-demand': on_demand_set.has(entry.item.id),
+          'is-highlighted': highlighted === entry.item.id,
+          'is-editing': editing_id === entry.item.id,
+          'has-actions': editable,
+        }">
+        <form v-if="editing_id === entry.item.id" class="ml-editor is-inline" @submit.prevent="submit_edit(entry.item)">
+          <textarea ref="edit_input" v-model="edit_text" class="ml-textarea" rows="3"
+            :aria-label="t('记忆内容')" :disabled="busy_ids.has(entry.item.id)"
+            @input="sync_textarea_height($event.target)"
+            @keydown="on_form_keydown($event, () => submit_edit(entry.item), cancel_edit)" />
+          <div class="ml-editor-foot">
+            <div class="ml-editor-meta">
+              <label v-if="!has_children(entry.item.id) && parent_options_for(entry.item.id).length" class="ml-parent-field">
+                <span>{{ t("归属") }}</span>
+                <select v-model="edit_parent_id" class="ml-parent-select" :aria-label="t('归属')" :disabled="busy_ids.has(entry.item.id)">
+                  <option value="">{{ t("不挂靠") }}</option>
+                  <option v-for="opt in parent_options_for(entry.item.id)" :key="opt.id" :value="opt.id">{{ parent_option_label(opt) }}</option>
+                </select>
+              </label>
+              <label class="ml-expiry-field">
+                <span>{{ t("到期") }}</span>
+                <input v-model="edit_expiry" type="date" :aria-label="t('到期日期')" :disabled="busy_ids.has(entry.item.id)" />
+                <button v-if="edit_expiry" type="button" class="ml-clear-date" :aria-label="t('取消到期日')" :title="t('取消到期日')"
+                  @click="edit_expiry = ''">
+                  <UIcon name="i-lucide-x" />
                 </button>
-              </div>
-            </template>
+              </label>
+            </div>
+            <div class="ml-editor-actions">
+              <UButton size="xs" color="neutral" variant="ghost" :label="t('取消')" :disabled="busy_ids.has(entry.item.id)" @click="cancel_edit" />
+              <UButton type="submit" size="xs" :label="t('保存')" :loading="busy_ids.has(entry.item.id)" :disabled="!edit_text.trim() || busy_ids.has(entry.item.id)" />
+            </div>
+          </div>
+        </form>
 
-            <ul v-if="entry.children.length" class="ml-children">
-              <li v-for="child in entry.children" :key="child.id" :id="`memory-item-${child.id}`" class="ml-child-row"
-                :class="{
-                  'is-expired': expired_set.has(child.id),
-                  'is-on-demand': on_demand_set.has(child.id),
-                  'is-highlighted': highlighted === child.id,
-                  'is-editing': editing_id === child.id,
-                  'has-actions': editable,
-                }">
-                <form v-if="editing_id === child.id" class="ml-editor is-inline" @submit.prevent="submit_edit(child)">
-                  <textarea ref="edit_input" v-model="edit_text" class="ml-textarea" rows="2"
-                    :aria-label="t('记忆内容')" :disabled="busy_ids.has(child.id)"
-                    @input="sync_textarea_height($event.target)"
-                    @keydown="on_form_keydown($event, () => submit_edit(child), cancel_edit)" />
-                  <div class="ml-editor-foot">
-                    <div class="ml-editor-meta">
-                      <label v-if="is_main && !item_pinned(child) && direction_items.length" class="ml-parent-field">
-                        <span>{{ t("归属方向") }}</span>
-                        <select v-model="edit_parent_id" class="ml-parent-select" :aria-label="t('归属方向')" :disabled="busy_ids.has(child.id)">
-                          <option value="">{{ t("不挂靠") }}</option>
-                          <option v-for="dir in direction_items" :key="dir.id" :value="dir.id">{{ parent_option_label(dir) }}</option>
-                        </select>
-                      </label>
-                      <label class="ml-expiry-field">
-                        <span>{{ t("到期") }}</span>
-                        <input v-model="edit_expiry" type="date" :aria-label="t('到期日期')" :disabled="busy_ids.has(child.id)" />
-                        <button v-if="edit_expiry" type="button" class="ml-clear-date" :aria-label="t('取消到期日')" :title="t('取消到期日')"
-                          @click="edit_expiry = ''">
-                          <UIcon name="i-lucide-x" />
-                        </button>
-                      </label>
-                    </div>
-                    <div class="ml-editor-actions">
-                      <UButton size="xs" color="neutral" variant="ghost" :label="t('取消')" :disabled="busy_ids.has(child.id)" @click="cancel_edit" />
-                      <UButton type="submit" size="xs" :label="t('保存')" :loading="busy_ids.has(child.id)" :disabled="!edit_text.trim() || busy_ids.has(child.id)" />
-                    </div>
-                  </div>
-                </form>
+        <template v-else>
+          <div class="ml-row-head">
+            <p class="ml-text">{{ entry.item.text }}</p>
+            <UDropdownMenu v-if="editable" :items="item_menu_items(entry.item)"
+              :content="{ align: 'end', sideOffset: 4 }" :ui="{ content: 'channel-menu' }">
+              <UButton size="xs" color="neutral" variant="ghost" icon="i-lucide-ellipsis"
+                class="ml-more" :aria-label="t('更多操作')" :title="t('更多操作')"
+                :loading="busy_ids.has(entry.item.id)" :disabled="busy_ids.has(entry.item.id)" />
+            </UDropdownMenu>
+          </div>
+          <div v-if="has_meta(entry.item)" class="ml-meta">
+            <span v-if="item_pinned(entry.item)" class="ml-tag is-pinned">
+              <UIcon name="i-lucide-pin" class="ml-tag-icon" aria-hidden="true" />
+              <span>{{ t("置顶") }}</span>
+            </span>
+            <span v-if="on_demand_set.has(entry.item.id)" class="ml-tag is-on-demand">{{ t("按需读取") }}</span>
+            <span v-if="entry.item.expires_at" class="ml-expiry" :class="{ 'is-expired': expired_set.has(entry.item.id) }">
+              {{ t("至 {date}", { date: entry.item.expires_at }) }}
+            </span>
+            <button v-if="entry.item.source?.room_id && entry.item.source?.message_id" type="button" class="ml-source"
+              :title="t('跳到来源消息 #{id}', { id: entry.item.source.message_id })"
+              @click="emit('open-message', { room_id: entry.item.source.room_id, message_id: entry.item.source.message_id })">
+              #{{ entry.item.source.message_id }}
+            </button>
+          </div>
+        </template>
 
-                <template v-else>
-                  <div class="ml-row-head">
-                    <p class="ml-child-text">{{ child.text }}</p>
-                    <UDropdownMenu v-if="editable" :items="item_menu_items(child)"
-                      :content="{ align: 'end', sideOffset: 4 }" :ui="{ content: 'channel-menu' }">
-                      <UButton size="xs" color="neutral" variant="ghost" icon="i-lucide-ellipsis"
-                        class="ml-more" :aria-label="t('更多操作')" :title="t('更多操作')"
-                        :loading="busy_ids.has(child.id)" :disabled="busy_ids.has(child.id)" />
-                    </UDropdownMenu>
-                  </div>
-                  <div v-if="has_meta(child)" class="ml-meta">
-                    <span v-if="on_demand_set.has(child.id)" class="ml-tag is-on-demand">{{ t("按需读取") }}</span>
-                    <span v-if="child.expires_at" class="ml-expiry" :class="{ 'is-expired': expired_set.has(child.id) }">
-                      {{ t("至 {date}", { date: child.expires_at }) }}
-                    </span>
-                    <button v-if="child.source?.room_id && child.source?.message_id" type="button" class="ml-source"
-                      :title="t('跳到来源消息 #{id}', { id: child.source.message_id })"
-                      @click="emit('open-message', { room_id: child.source.room_id, message_id: child.source.message_id })">
-                      #{{ child.source.message_id }}
-                    </button>
-                  </div>
-                </template>
-              </li>
-            </ul>
-          </li>
-        </ul>
-        <ul v-else class="ml-list">
-          <li v-for="item in section.items" :key="item.id" :id="`memory-item-${item.id}`" class="ml-row"
+        <ul v-if="entry.children.length" class="ml-children">
+          <li v-for="child in entry.children" :key="child.id" :id="`memory-item-${child.id}`" class="ml-child-row"
             :class="{
-              'is-expired': expired_set.has(item.id),
-              'is-on-demand': on_demand_set.has(item.id),
-              'is-highlighted': highlighted === item.id,
-              'is-editing': editing_id === item.id,
+              'is-pinned': item_pinned(child),
+              'is-expired': expired_set.has(child.id),
+              'is-on-demand': on_demand_set.has(child.id),
+              'is-highlighted': highlighted === child.id,
+              'is-editing': editing_id === child.id,
               'has-actions': editable,
             }">
-            <form v-if="editing_id === item.id" class="ml-editor is-inline" @submit.prevent="submit_edit(item)">
-              <textarea ref="edit_input" v-model="edit_text" class="ml-textarea" rows="3"
-                :aria-label="t('记忆内容')" :disabled="busy_ids.has(item.id)"
+            <form v-if="editing_id === child.id" class="ml-editor is-inline" @submit.prevent="submit_edit(child)">
+              <textarea ref="edit_input" v-model="edit_text" class="ml-textarea" rows="2"
+                :aria-label="t('记忆内容')" :disabled="busy_ids.has(child.id)"
                 @input="sync_textarea_height($event.target)"
-                @keydown="on_form_keydown($event, () => submit_edit(item), cancel_edit)" />
+                @keydown="on_form_keydown($event, () => submit_edit(child), cancel_edit)" />
               <div class="ml-editor-foot">
                 <div class="ml-editor-meta">
-                  <label v-if="is_main && !item_pinned(item) && direction_items.length" class="ml-parent-field">
-                    <span>{{ t("归属方向") }}</span>
-                    <select v-model="edit_parent_id" class="ml-parent-select" :aria-label="t('归属方向')" :disabled="busy_ids.has(item.id)">
+                  <label v-if="!has_children(child.id) && parent_options_for(child.id).length" class="ml-parent-field">
+                    <span>{{ t("归属") }}</span>
+                    <select v-model="edit_parent_id" class="ml-parent-select" :aria-label="t('归属')" :disabled="busy_ids.has(child.id)">
                       <option value="">{{ t("不挂靠") }}</option>
-                      <option v-for="dir in direction_items" :key="dir.id" :value="dir.id">{{ parent_option_label(dir) }}</option>
+                      <option v-for="opt in parent_options_for(child.id)" :key="opt.id" :value="opt.id">{{ parent_option_label(opt) }}</option>
                     </select>
                   </label>
                   <label class="ml-expiry-field">
                     <span>{{ t("到期") }}</span>
-                    <input v-model="edit_expiry" type="date" :aria-label="t('到期日期')" :disabled="busy_ids.has(item.id)" />
+                    <input v-model="edit_expiry" type="date" :aria-label="t('到期日期')" :disabled="busy_ids.has(child.id)" />
                     <button v-if="edit_expiry" type="button" class="ml-clear-date" :aria-label="t('取消到期日')" :title="t('取消到期日')"
                       @click="edit_expiry = ''">
                       <UIcon name="i-lucide-x" />
@@ -650,38 +685,104 @@ function on_form_keydown(event, submit_fn, cancel_fn) {
                   </label>
                 </div>
                 <div class="ml-editor-actions">
-                  <UButton size="xs" color="neutral" variant="ghost" :label="t('取消')" :disabled="busy_ids.has(item.id)" @click="cancel_edit" />
-                  <UButton type="submit" size="xs" :label="t('保存')" :loading="busy_ids.has(item.id)" :disabled="!edit_text.trim() || busy_ids.has(item.id)" />
+                  <UButton size="xs" color="neutral" variant="ghost" :label="t('取消')" :disabled="busy_ids.has(child.id)" @click="cancel_edit" />
+                  <UButton type="submit" size="xs" :label="t('保存')" :loading="busy_ids.has(child.id)" :disabled="!edit_text.trim() || busy_ids.has(child.id)" />
                 </div>
               </div>
             </form>
 
             <template v-else>
               <div class="ml-row-head">
-                <p class="ml-text">{{ item.text }}</p>
-                <UDropdownMenu v-if="editable" :items="item_menu_items(item)"
+                <p class="ml-child-text">{{ child.text }}</p>
+                <UDropdownMenu v-if="editable" :items="item_menu_items(child)"
                   :content="{ align: 'end', sideOffset: 4 }" :ui="{ content: 'channel-menu' }">
                   <UButton size="xs" color="neutral" variant="ghost" icon="i-lucide-ellipsis"
                     class="ml-more" :aria-label="t('更多操作')" :title="t('更多操作')"
-                    :loading="busy_ids.has(item.id)" :disabled="busy_ids.has(item.id)" />
+                    :loading="busy_ids.has(child.id)" :disabled="busy_ids.has(child.id)" />
                 </UDropdownMenu>
               </div>
-              <div v-if="has_meta(item)" class="ml-meta">
-                <span v-if="on_demand_set.has(item.id)" class="ml-tag is-on-demand">{{ t("按需读取") }}</span>
-                <span v-if="item.expires_at" class="ml-expiry" :class="{ 'is-expired': expired_set.has(item.id) }">
-                  {{ t("至 {date}", { date: item.expires_at }) }}
+              <div v-if="has_meta(child)" class="ml-meta">
+                <span v-if="item_pinned(child)" class="ml-tag is-pinned">
+                  <UIcon name="i-lucide-pin" class="ml-tag-icon" aria-hidden="true" />
+                  <span>{{ t("置顶") }}</span>
                 </span>
-                <button v-if="item.source?.room_id && item.source?.message_id" type="button" class="ml-source"
-                  :title="t('跳到来源消息 #{id}', { id: item.source.message_id })"
-                  @click="emit('open-message', { room_id: item.source.room_id, message_id: item.source.message_id })">
-                  #{{ item.source.message_id }}
+                <span v-if="on_demand_set.has(child.id)" class="ml-tag is-on-demand">{{ t("按需读取") }}</span>
+                <span v-if="child.expires_at" class="ml-expiry" :class="{ 'is-expired': expired_set.has(child.id) }">
+                  {{ t("至 {date}", { date: child.expires_at }) }}
+                </span>
+                <button v-if="child.source?.room_id && child.source?.message_id" type="button" class="ml-source"
+                  :title="t('跳到来源消息 #{id}', { id: child.source.message_id })"
+                  @click="emit('open-message', { room_id: child.source.room_id, message_id: child.source.message_id })">
+                  #{{ child.source.message_id }}
                 </button>
               </div>
             </template>
           </li>
         </ul>
-      </section>
-    </div>
+      </li>
+    </ul>
+
+    <ul v-else-if="show_main_rule" class="ml-list">
+      <li v-for="item in rule_entries" :key="item.id" :id="`memory-item-${item.id}`" class="ml-row"
+        :class="{
+          'is-pinned': item_pinned(item),
+          'is-expired': expired_set.has(item.id),
+          'is-on-demand': on_demand_set.has(item.id),
+          'is-highlighted': highlighted === item.id,
+          'is-editing': editing_id === item.id,
+          'has-actions': editable,
+        }">
+        <form v-if="editing_id === item.id" class="ml-editor is-inline" @submit.prevent="submit_edit(item)">
+          <textarea ref="edit_input" v-model="edit_text" class="ml-textarea" rows="3"
+            :aria-label="t('记忆内容')" :disabled="busy_ids.has(item.id)"
+            @input="sync_textarea_height($event.target)"
+            @keydown="on_form_keydown($event, () => submit_edit(item), cancel_edit)" />
+          <div class="ml-editor-foot">
+            <div class="ml-editor-meta">
+              <label class="ml-expiry-field">
+                <span>{{ t("到期") }}</span>
+                <input v-model="edit_expiry" type="date" :aria-label="t('到期日期')" :disabled="busy_ids.has(item.id)" />
+                <button v-if="edit_expiry" type="button" class="ml-clear-date" :aria-label="t('取消到期日')" :title="t('取消到期日')"
+                  @click="edit_expiry = ''">
+                  <UIcon name="i-lucide-x" />
+                </button>
+              </label>
+            </div>
+            <div class="ml-editor-actions">
+              <UButton size="xs" color="neutral" variant="ghost" :label="t('取消')" :disabled="busy_ids.has(item.id)" @click="cancel_edit" />
+              <UButton type="submit" size="xs" :label="t('保存')" :loading="busy_ids.has(item.id)" :disabled="!edit_text.trim() || busy_ids.has(item.id)" />
+            </div>
+          </div>
+        </form>
+
+        <template v-else>
+          <div class="ml-row-head">
+            <p class="ml-text">{{ item.text }}</p>
+            <UDropdownMenu v-if="editable" :items="item_menu_items(item)"
+              :content="{ align: 'end', sideOffset: 4 }" :ui="{ content: 'channel-menu' }">
+              <UButton size="xs" color="neutral" variant="ghost" icon="i-lucide-ellipsis"
+                class="ml-more" :aria-label="t('更多操作')" :title="t('更多操作')"
+                :loading="busy_ids.has(item.id)" :disabled="busy_ids.has(item.id)" />
+            </UDropdownMenu>
+          </div>
+          <div v-if="has_meta(item)" class="ml-meta">
+            <span v-if="item_pinned(item)" class="ml-tag is-pinned">
+              <UIcon name="i-lucide-pin" class="ml-tag-icon" aria-hidden="true" />
+              <span>{{ t("置顶") }}</span>
+            </span>
+            <span v-if="on_demand_set.has(item.id)" class="ml-tag is-on-demand">{{ t("按需读取") }}</span>
+            <span v-if="item.expires_at" class="ml-expiry" :class="{ 'is-expired': expired_set.has(item.id) }">
+              {{ t("至 {date}", { date: item.expires_at }) }}
+            </span>
+            <button v-if="item.source?.room_id && item.source?.message_id" type="button" class="ml-source"
+              :title="t('跳到来源消息 #{id}', { id: item.source.message_id })"
+              @click="emit('open-message', { room_id: item.source.room_id, message_id: item.source.message_id })">
+              #{{ item.source.message_id }}
+            </button>
+          </div>
+        </template>
+      </li>
+    </ul>
 
     <ul v-else class="ml-list">
       <li v-for="item in visible_items" :key="item.id" :id="`memory-item-${item.id}`" class="ml-row"
@@ -760,23 +861,28 @@ function on_form_keydown(event, submit_fn, cancel_fn) {
             @keydown="on_form_keydown($event, submit_add, cancel_add)" />
 
           <div v-if="is_main" class="ml-modal-section">
-            <div class="ml-tier-switch" role="radiogroup" :aria-label="t('记忆层级')">
-              <button type="button" role="radio" class="ml-tier-option" :aria-checked="!add_pinned"
-                :disabled="saving_add" @click="add_pinned = false">
-                {{ t("细节（按需）") }}
+            <div class="ml-tier-switch" role="radiogroup" :aria-label="t('记忆分类')">
+              <button type="button" role="radio" class="ml-tier-option" :aria-checked="add_kind === 'work'"
+                :disabled="saving_add" @click="add_kind = 'work'">
+                {{ t("工作") }}
               </button>
-              <button type="button" role="radio" class="ml-tier-option is-pinned" :aria-checked="add_pinned"
-                :disabled="saving_add" @click="add_pinned = true">
-                <UIcon name="i-lucide-pin" class="ml-tier-icon" aria-hidden="true" />
-                <span>{{ t("方向（置顶）") }}</span>
+              <button type="button" role="radio" class="ml-tier-option" :aria-checked="add_kind === 'rule'"
+                :disabled="saving_add" @click="add_kind = 'rule'">
+                {{ t("偏好与规则") }}
               </button>
             </div>
-            <p class="ml-tier-hint">{{ add_tier_hint }}</p>
-            <label v-if="!add_pinned && direction_items.length" class="ml-modal-parent">
-              <span class="ml-field-label">{{ t("归属方向（可选）") }}</span>
-              <select v-model="add_parent_id" class="ml-modal-select" :aria-label="t('归属方向（可选）')" :disabled="saving_add">
+            <label class="ml-modal-pin">
+              <input v-model="add_pinned" type="checkbox" :disabled="saving_add" />
+              <span class="ml-modal-pin-text">
+                <strong>{{ t("置顶优先带入") }}</strong>
+                <span class="ml-tier-hint">{{ t("预算内优先放进每次唤醒，放不下的再按需查") }}</span>
+              </span>
+            </label>
+            <label v-if="add_kind === 'work' && parent_options_for().length" class="ml-modal-parent">
+              <span class="ml-field-label">{{ t("归属到哪条（可选）") }}</span>
+              <select v-model="add_parent_id" class="ml-modal-select" :aria-label="t('归属到哪条（可选）')" :disabled="saving_add">
                 <option value="">{{ t("不挂靠") }}</option>
-                <option v-for="dir in direction_items" :key="dir.id" :value="dir.id">{{ parent_option_label(dir) }}</option>
+                <option v-for="opt in parent_options_for()" :key="opt.id" :value="opt.id">{{ parent_option_label(opt) }}</option>
               </select>
             </label>
           </div>
@@ -872,6 +978,7 @@ function on_form_keydown(event, submit_fn, cancel_fn) {
   padding: 0 9px;
   border-radius: 6px;
   font-size: 13px;
+  font-weight: 500;
   color: var(--ui-text-muted);
   white-space: nowrap;
   cursor: pointer;
@@ -887,12 +994,13 @@ function on_form_keydown(event, submit_fn, cancel_fn) {
 .ml-filter-btn[aria-selected="true"] {
   background: color-mix(in srgb, var(--channel-accent, var(--ui-primary)) 12%, transparent);
   color: var(--ui-text-highlighted);
-  font-weight: 600;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--channel-accent, var(--ui-primary)) 28%, transparent);
 }
 
 .ml-filter-btn.is-expired-tab[aria-selected="true"] {
   background: color-mix(in srgb, var(--ui-warning, #e0a33a) 15%, transparent);
   color: light-dark(#9a6700, #f3c46b);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ui-warning, #e0a33a) 32%, transparent);
 }
 
 .ml-scope-hint {
@@ -984,11 +1092,64 @@ function on_form_keydown(event, submit_fn, cancel_fn) {
   flex: 1;
   min-width: 0;
   margin: 0;
-  font-size: 13px;
+  font-size: 13.5px;
   line-height: 1.55;
-  color: var(--ui-text-toned);
+  color: var(--ui-text-highlighted);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+
+.ml-other-match {
+  display: flex;
+  align-items: center;
+  padding: 6px 0 0;
+}
+
+.ml-other-match-btn {
+  display: inline-flex;
+  align-items: center;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 6px;
+  font-size: 12px;
+  color: var(--channel-accent, var(--ui-primary));
+  background: color-mix(in srgb, var(--channel-accent, var(--ui-primary)) 8%, transparent);
+  cursor: pointer;
+}
+
+@media (hover: hover) {
+  .ml-other-match-btn:hover {
+    background: color-mix(in srgb, var(--channel-accent, var(--ui-primary)) 14%, transparent);
+    text-decoration: underline;
+  }
+}
+
+.ml-modal-pin {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--ui-border-muted);
+  background: color-mix(in srgb, var(--ui-text) 2.5%, transparent);
+  cursor: pointer;
+}
+
+.ml-modal-pin input {
+  margin-top: 3px;
+  accent-color: var(--channel-accent, var(--ui-primary));
+  cursor: pointer;
+}
+
+.ml-modal-pin-text {
+  display: grid;
+  gap: 2px;
+  font-size: 13px;
+  color: var(--ui-text-highlighted);
+}
+
+.ml-modal-pin-text strong {
+  font-weight: 500;
 }
 
 .ml-parent-field {
@@ -1045,6 +1206,11 @@ function on_form_keydown(event, submit_fn, cancel_fn) {
   border-bottom: 1px solid var(--ui-border-muted);
   font-size: 12px;
   line-height: 1.5;
+  color: var(--ui-text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.ml-resident-note.is-overflow {
   color: light-dark(#8a5a00, #f3c46b);
 }
 
@@ -1431,6 +1597,16 @@ function on_form_keydown(event, submit_fn, cancel_fn) {
   transition: background 0.25s ease;
 }
 
+.ml-row.is-pinned {
+  padding-inline-start: 10px;
+  border-inline-start: 2px solid var(--channel-accent, var(--ui-primary));
+}
+
+.ml-child-row.is-pinned {
+  padding-inline-start: 8px;
+  border-inline-start: 2px solid var(--channel-accent, var(--ui-primary));
+}
+
 .ml-row.is-highlighted,
 .ml-child-row.is-highlighted {
   background: color-mix(in srgb, var(--channel-accent, var(--ui-primary)) 12%, transparent);
@@ -1470,6 +1646,25 @@ function on_form_keydown(event, submit_fn, cancel_fn) {
   font-size: 12px;
   color: var(--ui-text-muted);
   min-width: 0;
+}
+
+.ml-tag.is-pinned {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-size: 11px;
+  font-weight: 500;
+  background: color-mix(in srgb, var(--channel-accent, var(--ui-primary)) 12%, transparent);
+  color: var(--channel-accent, var(--ui-primary));
+  white-space: nowrap;
+}
+
+.ml-tag-icon {
+  width: 11px;
+  height: 11px;
+  flex-shrink: 0;
 }
 
 .ml-tag.is-on-demand {
@@ -1519,12 +1714,15 @@ function on_form_keydown(event, submit_fn, cancel_fn) {
   margin-inline-end: -4px;
   padding: 0;
   justify-content: center;
-  opacity: 0.48;
+  color: var(--ui-text-toned);
+  opacity: 0.72;
   transition: opacity 0.15s ease;
 }
 
 .ml-row:hover .ml-more,
 .ml-row:focus-within .ml-more,
+.ml-child-row:hover .ml-more,
+.ml-child-row:focus-within .ml-more,
 .ml-more[data-state="open"],
 .ml-more[aria-expanded="true"] {
   opacity: 1;
@@ -1532,7 +1730,7 @@ function on_form_keydown(event, submit_fn, cancel_fn) {
 
 @media (hover: hover) {
   .ml-more {
-    opacity: 0.28;
+    opacity: 0.56;
   }
 }
 

@@ -114,11 +114,13 @@ function import_now(home, dir, rows) {
 }
 
 const is_expired = (row, today = day()) => Boolean(row?.expires_at && row.expires_at < today);
-const is_valid_parent = (row, today = day()) => Boolean(row?.pinned && !is_expired(row, today));
+const is_rule = row => row?.kind === 'rule';
+const valid_kind = value => value === 'work' || value === 'rule';
+const is_valid_parent = (row, today = day()) => Boolean(row && !is_rule(row) && !is_expired(row, today) && !row.parent_id);
 function normalize_parent_links(rows, today = day()) {
   const valid_parents = new Set(rows.filter(row => is_valid_parent(row, today)).map(row => row.id));
   return rows.map(row => {
-    if (row.parent_id && (row.pinned || row.parent_id === row.id || !valid_parents.has(row.parent_id))) {
+    if (row.parent_id && (is_rule(row) || row.parent_id === row.id || !valid_parents.has(row.parent_id))) {
       const { parent_id: _, ...rest } = row;
       return rest;
     }
@@ -135,7 +137,7 @@ function snapshot(rows, revision, migrated, input, main) {
   let bytes = 0;
   for (const row of ordered) {
     if (is_expired(row, today)) { expired_ids.push(row.id); continue; }
-    const ref = main && !row.pinned && row.parent_id ? ' @' + row.parent_id : '';
+    const ref = main && row.parent_id ? ' @' + row.parent_id : '';
     const part = '[memory:' + row.id + ref + '] ' + row.text;
     const size = Buffer.byteLength(part);
     bytes += size + (bytes ? 1 : 0);
@@ -155,7 +157,8 @@ function snapshot(rows, revision, migrated, input, main) {
   if (overflow) parts.push(directory(on_demand_ids.length));
   const resident_text = parts.join('\n');
   const items = view_rows.filter(row => (!input.query || row.text.includes(input.query)) &&
-    (input.pinned === undefined || row.pinned === input.pinned));
+    (input.pinned === undefined || row.pinned === input.pinned) &&
+    (!input.kind || (input.kind === 'rule' ? row.kind === 'rule' : row.kind !== 'rule')));
   return { text: items.map(row => row.text).join('\n'), items, revision, expected_hash: revision,
     resident_ids, on_demand_ids, expired_ids, resident_bytes:Buffer.byteLength(resident_text), bytes, limit, resident_text, migrated };
 }
@@ -194,9 +197,25 @@ function recover_lock(dir, path) {
 function validate_parent(rows, parent_id, self_id, today = day()) {
   if (!parent_id) return undefined;
   if (parent_id === self_id) fail();
+  if (rows.some(row => row.parent_id === self_id && !is_expired(row, today))) fail();
   const parent = rows.find(row => row.id === parent_id);
   if (!is_valid_parent(parent, today)) fail();
   return parent_id;
+}
+function pinned_signature(rows, today) {
+  return JSON.stringify(
+    normalize_parent_links(rows, today)
+      .filter(row => row.pinned)
+      .map(({ id, text, expires_at, kind, parent_id, pinned }) => ({
+        id,
+        text,
+        expires_at: expires_at ?? null,
+        kind: kind ?? null,
+        parent_id: parent_id ?? null,
+        pinned,
+      }))
+      .sort((a, b) => a.id.localeCompare(b.id)),
+  );
 }
 function clear_children(rows, parent_id) {
   for (let i = 0; i < rows.length; i++) {
@@ -211,6 +230,7 @@ function clear_children(rows, parent_id) {
 export function memory_store(home, scope, input = {}, cwd, update, detail_only = false) {
   const host = scope === 'host', main = scope === 'main';
   if (input.pinned !== undefined && (!main || typeof input.pinned !== 'boolean')) fail();
+  if (input.kind !== undefined && (!main || (input.kind !== null && input.kind !== '' && !valid_kind(input.kind)))) fail();
   if (input.parent_id !== undefined && (!main || (input.parent_id !== null && input.parent_id !== '' && !valid_id(input.parent_id)))) fail();
   const name = host ? scope : ['main','private'].includes(scope) ? 'moss_' + scope : 'moss_group-' + digest(scope);
   const dir = join(home,'memories');
@@ -236,16 +256,20 @@ export function memory_store(home, scope, input = {}, cwd, update, detail_only =
       const pinned = row.pinned ?? legacy_pinned(row.group);
       if (typeof pinned !== 'boolean') fail();
       const normalized = { ...entry(row, row.id), pinned };
-      if (!pinned && valid_id(row.parent_id)) normalized.parent_id = row.parent_id;
+      if (valid_kind(row.kind)) normalized.kind = row.kind;
+      if (normalized.kind !== 'rule' && valid_id(row.parent_id)) normalized.parent_id = row.parent_id;
       return normalized;
     });
     const marker = main && import_now(home,dir,rows);
     const action = input.action ?? 'view';
     if (input.expected_hash && input.revision && input.expected_hash !== input.revision) fail();
+    const today = day();
     if (action !== 'view' || update) {
       const rev = input.expected_hash ?? input.revision;
       if (!rev) fail();
       if (fresh || marker || rev !== digest(raw)) fail(409);
+      const before_pinned = detail_only && main ? pinned_signature(rows, today) : '';
+      if (main) rows = normalize_parent_links(rows, today);
       const index = rows.findIndex(row => row.id === input.id);
       const adding = action === 'add' || action === 'append';
       const pinned = input.pinned ?? (adding ? false : rows[index]?.pinned);
@@ -255,41 +279,47 @@ export function memory_store(home, scope, input = {}, cwd, update, detail_only =
         const row = entry({ ...input, expires_at: input.expires_at === undefined && host ? day(30) : input.expires_at });
         if (main) {
           row.pinned = pinned;
-          if (pinned && input.parent_id) fail();
-          const parent_id = !pinned && input.parent_id ? validate_parent(rows, input.parent_id, row.id) : undefined;
+          const kind = input.kind ? input.kind : undefined;
+          if (kind) row.kind = kind;
+          if (kind === 'rule' && input.parent_id) fail();
+          const parent_id = kind !== 'rule' && input.parent_id ? validate_parent(rows, input.parent_id, row.id, today) : undefined;
           if (parent_id) row.parent_id = parent_id;
         }
         rows.push(row);
       }
       else if (index < 0) fail();
       else if (action === 'delete') {
-        const [removed] = rows.splice(index,1);
-        if (main && removed?.pinned) clear_children(rows, removed.id);
+        rows.splice(index,1);
+        if (main) clear_children(rows, input.id);
       }
       else if (action === 'edit' || action === 'replace' || action === 'renew') {
         const row = rows[index];
         const expires_at = action === 'renew' ? input.expires_at ?? day(30) : input.expires_at === undefined ? row.expires_at : input.expires_at;
-        const meta_only = main && input.text === undefined && (input.pinned !== undefined || input.parent_id !== undefined);
+        const meta_only = main && input.text === undefined && (input.pinned !== undefined || input.parent_id !== undefined || input.kind !== undefined || input.expires_at !== undefined);
         const text = action === 'renew' || meta_only ? row.text : input.text;
         const next = entry({ ...row, text, expires_at },row.id);
         if (main) {
           next.pinned = pinned;
-          if (pinned) {
+          const kind = input.kind !== undefined ? (input.kind ? input.kind : undefined) : row.kind;
+          if (kind) next.kind = kind;
+          if (kind === 'rule') {
             if (input.parent_id) fail();
+            clear_children(rows, row.id);
           } else {
             const parent_id = input.parent_id !== undefined
-              ? (input.parent_id ? validate_parent(rows, input.parent_id, row.id) : undefined)
-              : (row.parent_id ? rows.some(item => item.id === row.parent_id && is_valid_parent(item)) ? row.parent_id : undefined : undefined);
+              ? (input.parent_id ? validate_parent(rows, input.parent_id, row.id, today) : undefined)
+              : (row.parent_id ? rows.some(item => item.id === row.parent_id && is_valid_parent(item, today)) ? row.parent_id : undefined : undefined);
             if (parent_id) next.parent_id = parent_id;
           }
-          if (row.pinned && !pinned) clear_children(rows, row.id);
         }
         rows[index] = next;
       } else fail();
+      if (main) rows = normalize_parent_links(rows, today);
+      if (detail_only && main && pinned_signature(rows, today) !== before_pinned) fail(403);
     }
     let body = raw;
     if (fresh || marker || action !== 'view' || update) {
-      if (main) rows = normalize_parent_links(rows, day());
+      if (main) rows = normalize_parent_links(rows, today);
       body = rows.map(row => JSON.stringify(row)+'\n').join('');
       const tmp = path+'.'+id();
       try {

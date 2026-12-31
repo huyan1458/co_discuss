@@ -164,10 +164,11 @@ function role_tools(context) {
     `读取房主为本窗口选择的技能：${context.window_skill_catalog.map(({ id, description }) => `${id}: ${description}`).join(' / ')}`,
     { id: TEXT }, ['id']));
   const memory_filters = context.moss_experience_access ? {
-    pinned: { type: 'boolean', description: t('主窗口中，true 表示置顶方向，false 表示按需细节。私信转交只能改细节。') },
+    pinned: { type: 'boolean', description: t('主窗口中，true 表示预算内优先尝试带入（与归属无关）。私信转交不能改置顶项。') },
+    kind: { type: 'string', description: t('可选：work 表示工作，rule 表示偏好与规则；传空字符串清除分类。') },
   } : {};
   const memory_fields = { ...memory_filters,
-    ...(context.moss_experience_access ? { parent_id: { type: 'string', description: t('可选：仅细节条目（pinned: false）可挂靠到已有方向条目（pinned: true）的 id；传空字符串解除挂靠。') } } : {}),
+    ...(context.moss_experience_access ? { parent_id: { type: 'string', description: t('可选：仅非 rule 工作项可挂靠到另一条未过期、非 rule、无父项的顶层工作项 id；传空字符串解除挂靠。') } } : {}),
     expires_at: { type: 'string', description: t('可选到期日，格式为 YYYY-MM-DD。') } };
   if (context.moss_window_access || context.moss_experience_access) tools.push(tool('view_memory', t('读取本窗口全部记忆与 revision。'), memory_filters),
     tool('append_memory', t('先读取 revision，再追加房主要求的记忆。'), { ...memory_fields, text: TEXT, revision: TEXT }, ['text','revision']),
@@ -533,7 +534,7 @@ async function run_tool(context, call) {
   if ((context.moss_window_access || context.moss_experience_access) && ['view_memory', 'append_memory', 'replace_memory','delete_memory'].includes(call.name)) {
     const { steward_task_memory } = await import('../discussion_launch.mjs');
     try { return { result: await steward_task_memory(context.home, context.moss_window_access || context.moss_experience_access, call.name.split('_')[0], {
-      pinned: args.pinned, parent_id: args.parent_id, expires_at: args.expires_at,
+      pinned: args.pinned, kind: args.kind, parent_id: args.parent_id, expires_at: args.expires_at,
       text: args.text, revision: args.revision, id: args.id,
     }) }; }
     catch (error) { return { result: { error: error.message } }; }

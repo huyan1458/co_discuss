@@ -553,5 +553,21 @@
   "没有匹配的记忆。": "No matching memories.",
   "归属方向": "Direction",
   "归属方向（可选）": "Direction (optional)",
-  "不挂靠": "Unlinked"
+  "不挂靠": "Unlinked",
+  "记忆分类": "Memory category",
+  "工作": "Work",
+  "工作 · {count}": "Work · {count}",
+  "偏好与规则": "Preferences & rules",
+  "偏好与规则 · {count}": "Preferences & rules · {count}",
+  "置顶优先带入": "Pin for priority inclusion",
+  "预算内优先放进每次唤醒，放不下的再按需查": "Prioritized within the wake-up budget; overflow is checked on demand",
+  "当前 {resident} 条均可带入 · 已用 {bytes} / {limit} B": "{resident} items included · {bytes} / {limit} B used",
+  "当前可带入 {resident} 条，其余 {onDemand} 条按需查 · {bytes} / {limit} B": "{resident} items included, {onDemand} on demand · {bytes} / {limit} B",
+  "另一分类有 {count} 条匹配": "{count} match(es) in the other category",
+  "还没有偏好与规则。点击「新增」记录长期偏好或约定。": "No preferences or rules yet. Click “Add” to record long-term preferences or agreements.",
+  "还没有工作记忆。点击「新增」记下正在推进的事或背景。": "No work memories yet. Click “Add” to note ongoing work or context.",
+  "归属": "Parent",
+  "归属到哪条（可选）": "Link to parent (optional)",
+  "移到「偏好与规则」": "Move to “Preferences & rules”",
+  "移到「工作」": "Move to “Work”"
 }
