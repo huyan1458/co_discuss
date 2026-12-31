@@ -17,10 +17,11 @@ function remember_patches(key, value) {
  * `diff`: the tab's descriptor `{ room_id, execution_id, member, proposal, provisional, files: [{ path, stat }],
  * patches?: [{ path, patch, truncated }], focus }`; `focus` (the shown file) is written back so the tab keeps it.
  */
-import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from "vue";
+import { computed, inject, onBeforeUnmount, onMounted, ref, shallowRef, watch } from "vue";
 import ExcerptEditCard from "./ExcerptEditCard.vue";
 import { add_excerpt, diff_excerpt, excerpt_source, patch_lines } from "./file-preview.js";
 import { t } from "./i18n.js";
+import { use_frame_limit } from "./perf-debug.js";
 
 // Below this panel width the file list folds behind its toggle and floats over the patch when opened.
 const COMPACT_WIDTH = 640;
@@ -30,7 +31,7 @@ const MODE_KEY = "ai-codiscuss-diff-mode";
 const WRAP_KEY = "ai-codiscuss-diff-wrap";
 const NARROW_SCREEN = window.matchMedia("(max-width: 640px)");
 
-const props = defineProps({ diff: { type: Object, required: true } });
+const props = defineProps({ diff: { type: Object, required: true }, initialWidth: { type: Number, default: Infinity } });
 const { bridge, view } = inject("discussion");
 
 const patches = shallowRef(null), loading = ref(false), failure = ref("");
@@ -117,25 +118,45 @@ function toggle_wrap() {
 const hunks = computed(() => lines.value.flatMap((line, index) => line.text.startsWith("@@ ") ? [index] : []));
 const hunk_at = ref(0);
 const code = ref(null);
+let pending_hunk = null;
 function jump(step) {
   if (!hunks.value.length) return;
   hunk_at.value = Math.min(hunks.value.length - 1, Math.max(0, hunk_at.value + step));
-  const target = code.value?.querySelector(`[data-hunk="${hunks.value[hunk_at.value]}"]`);
+  pending_hunk = hunks.value[hunk_at.value];
+  align_hunk();
+}
+function align_hunk() {
+  if (pending_hunk === null) return;
+  // Wait for enough rows below the anchor so the browser won't clamp scrollTop
+  // on every append. A later jump replaces this one.
+  if (row_limit.value < row_count.value) {
+    const position = shown_mode.value === "split" && !one_side.value
+      ? split_rows.value.findIndex(row => row.left?.index === pending_hunk) : pending_hunk;
+    if (position + first_rows > row_limit.value) return;
+  }
+  const target = code.value?.querySelector(`[data-hunk="${pending_hunk}"]`);
   if (target) code.value.scrollTop = target.offsetTop;
+  pending_hunk = null;
 }
 
 // The list stays beside the patch while the panel is wide enough; narrower, it floats over the patch when opened.
 // A single changed file leaves nothing to pick, so its list starts folded and the patch gets the width.
-const root = ref(null), width = ref(Infinity), list_open = ref(files.value.length > 1), compact_list = ref(false);
+// The dock already knows its inner width. Avoid mounting a wide file list and
+// split rows only to tear both down in the first ResizeObserver callback.
+const root = ref(null), width = ref(props.initialWidth), list_open = ref(files.value.length > 1), compact_list = ref(false);
 const compact = computed(() => width.value < COMPACT_WIDTH);
 const list_shown = computed(() => compact.value ? compact_list.value : list_open.value);
 const watcher = new ResizeObserver(([entry]) => { width.value = entry.contentRect.width; });
 // Side by side needs room for two columns of code; narrower, the patch is shown unified (old and new lines stacked)
 // while the chosen mode is kept for when the panel widens again (user 2026-12-17 #36943).
-const code_width = ref(Infinity);
+const code_width = ref(width.value - (list_shown.value ? 240 : 0));
 const split_fits = computed(() => code_width.value >= SPLIT_MIN_WIDTH);
 const forced_split = ref(false);
 const shown_mode = computed(() => mode.value === "split" && (split_fits.value || forced_split.value) ? "split" : "unified");
+const row_count = computed(() => shown_mode.value === "split" && !one_side.value ? split_rows.value.length : lines.value.length);
+const first_rows = Math.ceil(window.innerHeight / 19);
+const row_limit = use_frame_limit(row_count, () => current.value?.path, first_rows, 12, "diff");
+watch(row_limit, align_hunk, { flush: "post" });
 const code_watcher = new ResizeObserver(([entry]) => { code_width.value = entry.contentRect.width; });
 onMounted(() => { watcher.observe(root.value); code_watcher.observe(code.value); });
 onBeforeUnmount(() => { watcher.disconnect(); code_watcher.disconnect(); });
@@ -147,11 +168,12 @@ function select_file(path) {
   props.diff.focus = path;
   if (compact.value) compact_list.value = false;
 }
-watch(() => current.value?.path, async () => {
+watch(() => current.value?.path, () => {
   cancel_annotation();
   hunk_at.value = 0;
-  await nextTick();
-  if (code.value) code.value.scrollTop = 0;
+  pending_hunk = null;
+  // Reset on the old content, before Vue patches the new rows.
+  code.value?.scrollTo(0, 0);
 });
 
 // Quoting lines: press a line number and drag (or tap both ends on touch screens), then add an optional comment.
@@ -240,7 +262,9 @@ function escape_key(event) {
           </button>
         </li>
       </ul>
-      <div ref="code" class="diff-viewer-code" :class="[`is-${shown_mode}`, wrap ? 'is-wrap' : 'is-nowrap']" @pointermove="move_drag" @pointerup="finish_drag" @pointercancel="finish_drag" @lostpointercapture="finish_drag">
+      <div ref="code" class="diff-viewer-code" :class="[`is-${shown_mode}`, wrap ? 'is-wrap' : 'is-nowrap']"
+        @wheel.passive="pending_hunk = null" @pointerdown="pending_hunk = null" @keydown="pending_hunk = null"
+        @pointermove="move_drag" @pointerup="finish_drag" @pointercancel="finish_drag" @lostpointercapture="finish_drag">
         <div v-if="!patches && loading" class="diff-viewer-skeleton" :aria-label="t('正在读取改动…')" aria-busy="true">
           <USkeleton v-for="row in 6" :key="row" class="h-3" :class="row % 2 ? 'w-3/5' : 'w-2/5'" />
         </div>
@@ -254,7 +278,9 @@ function escape_key(event) {
         <!-- A patch too long to keep is stored empty (a minified file is one huge line), so there are no lines to draw. -->
         <p v-else-if="current_patch && !current_patch.patch" class="diff-viewer-empty">{{ current_patch.truncated ? t('改动太长，无法显示差异') : t('没有逐行内容变化') }}</p>
         <div v-else-if="current_patch && shown_mode === 'split' && !one_side" class="diff-viewer-rows">
-          <div v-for="(row, position) in split_rows" :key="position" class="diff-viewer-split" :class="`is-${row.kind}`" :data-hunk="row.kind === 'hunk' && row.left.text.startsWith('@@ ') ? row.left.index : undefined">
+          <div v-for="(row, position) in split_rows.slice(0, row_limit)" :key="position"
+            v-memo="[row, can_annotate, Boolean(editing), selected(row.left), selected(row.right)]"
+            class="diff-viewer-split" :class="`is-${row.kind}`" :data-hunk="row.kind === 'hunk' && row.left.text.startsWith('@@ ') ? row.left.index : undefined">
             <span v-if="row.kind === 'hunk'" class="diff-viewer-hunk">{{ row.left.text }}</span>
             <template v-else>
               <template v-for="(cell, side) in { old_line: row.left, new_line: row.right }" :key="side">
@@ -266,14 +292,16 @@ function escape_key(event) {
           </div>
         </div>
         <div v-else-if="current_patch" class="diff-viewer-rows">
-          <div v-for="(line, index) in lines" :key="index" class="diff-viewer-unified" :class="[`is-${line.kind}`, { 'is-selected': selected({ index }) }]"
+          <div v-for="(line, index) in lines.slice(0, row_limit)" :key="index"
+            v-memo="[line, can_annotate, Boolean(editing), selected({ index })]"
+            class="diff-viewer-unified" :class="[`is-${line.kind}`, { 'is-selected': selected({ index }) }]"
             :data-hunk="line.text.startsWith('@@ ') ? index : undefined" :data-diff-line="line.old_line || line.new_line ? index : undefined">
             <span v-for="side in number_sides" :key="side" class="diff-viewer-number"><button v-if="can_annotate && line[side]" type="button" :disabled="Boolean(editing)"
               :aria-label="t('批注差异行 {value1}', { value1: line[side] })" @pointerdown="start_drag(index, $event)" @click="select_line(index, $event)">{{ line[side] }}</button><template v-else>{{ line[side] }}</template></span>
             <span class="diff-viewer-text">{{ line.text }}<span v-if="diff.proposal && line.show_cr" class="diff-viewer-cr" aria-hidden="true">␍</span></span>
           </div>
         </div>
-        <p v-if="current_patch?.patch && current_patch.truncated" class="diff-viewer-empty">{{ t('改动较长，只显示前面一部分') }}</p>
+        <p v-if="current_patch?.patch && current_patch.truncated && row_limit >= row_count" class="diff-viewer-empty">{{ t('改动较长，只显示前面一部分') }}</p>
       </div>
       <div v-if="editing" class="diff-viewer-editor">
         <ExcerptEditCard :key="`${editing.start}-${editing.end}`" inline :removable="false" :context="excerpt_source(editing)"

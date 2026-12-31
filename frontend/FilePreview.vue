@@ -640,8 +640,17 @@ function apply_attachment_theme() {
 watch(() => tab.value?.visual ? html_frame.value : null, (frame, previous, on_cleanup) => {
   if (frame) on_cleanup(observe_visual_theme(apply_attachment_theme));
 });
-// A deep path shows its end, where the file's own folder is, instead of the root levels.
-watch([() => open.value, active_path], async () => { await nextTick(); if (crumbs_nav.value) crumbs_nav.value.scrollLeft = crumbs_nav.value.scrollWidth; });
+// A deep path shows its end. Read the width after layout, not in the same Vue
+// flush as a new split pane. Reobserve even when paths have the same width.
+watch([crumbs_nav, active_path, open], ([nav, , visible], _, cleanup) => {
+  if (!visible || !nav) return;
+  const observer = new ResizeObserver(() => {
+    observer.disconnect();
+    if (nav === crumbs_nav.value && nav.isConnected) nav.scrollLeft = nav.scrollWidth;
+  });
+  observer.observe(nav);
+  cleanup(() => observer.disconnect());
+}, { flush: "post" });
 const speech_ready = ref(false);
 // `offer`: a settled selection in the Markdown preview, with what quoting it would add; `commenting`: the offer being
 // added to the chat, waiting for an optional comment.
@@ -1623,14 +1632,11 @@ function measure_dock() {
   const left = document.querySelector(".channel-main")?.getBoundingClientRect().left || 0;
   dock_room.value = splits_here() ? window.innerWidth - left : 0;
 }
-/** Tell the workspace how much room the pane takes; what is laid out by the window's width follows the change. */
+// The workspace already consumes this reactive width. Let container observers report the
+// resulting size change instead of synchronously resizing every listener on the page.
 function publish_dock(width) {
   file_preview.dock_width = width;
-  if (width) document.documentElement.style.setProperty("--file-dock-width", `${width}px`);
-  else document.documentElement.style.removeProperty("--file-dock-width");
-  window.dispatchEvent(new Event("resize"));
 }
-watch(open, (value) => { if (value) measure_dock(); }, { flush: "sync" });
 watch(() => docked.value && !in_pane.value ? dock_width.value : 0, publish_dock, { flush: "post" });
 function dock_press(event) {
   if (event.button !== 0) return;
@@ -1652,12 +1658,25 @@ function dock_key(event) {
   save_dock_width();
 }
 // Beside the messages the pane stays open while the user works in them: only its own buttons fold or close it.
-const modal_content = {
+const modal_content = computed(() => ({
+  style: docked.value && !in_pane.value ? { width: `${dock_width.value}px` } : undefined,
+  onOpenAutoFocus(event) {
+    if (!tab.value?.diff) return;
+    // Keep the same first control as FocusScope, without a synchronous layout of
+    // the new pane and the resized transcript or a full walk of the patch buttons.
+    const first = event.target.querySelector(".file-dock-resizer, .file-pane-back, .project-editor-tab-name");
+    if (!first) return;
+    event.preventDefault();
+    const previous = document.activeElement;
+    requestAnimationFrame(() => setTimeout(() => {
+      if (preview_visible.value && first.isConnected && document.activeElement === previous) first.focus({ preventScroll: true });
+    }, 0));
+  },
   onInteractOutside: (event) => event.preventDefault(),
   onEscapeKeyDown: (event) => { if (docked.value) event.preventDefault(); },
   // On a phone, handing focus back to the file card made iOS scroll the room to it after a fold (#24209).
   onCloseAutoFocus: (event) => { if (!can_dock.value) event.preventDefault(); },
-};
+}));
 // The modal also refocuses the element focused when it opened once it stops being present, with no event to cancel.
 // Safari leaves focus on the tapped card rather than its button, and focusing that tall card scrolled the room up by
 // a hundred pixels after a fold, so the "back to latest" button showed (#24236). With nothing focused it has nothing to refocus.
@@ -2361,7 +2380,10 @@ onMounted(() => {
   window.addEventListener("resize", place_float);
   // The right rail opening, closing or being resized moves the middle column's right edge without resizing the window.
   const main = document.querySelector(".channel-main");
-  if (main) { content_observer = new ResizeObserver(() => place_float()); content_observer.observe(main); }
+  if (main) {
+    content_observer = new ResizeObserver(() => { measure_dock(); place_float(); });
+    content_observer.observe(main);
+  }
   narrow_query.addEventListener("change", track_narrow);
   window.addEventListener("resize", place_file_marks);
   document.addEventListener("selectionchange", schedule_offer);
@@ -2495,7 +2517,8 @@ onBeforeUnmount(() => {
 
       <div ref="editor_body" class="project-editor-body" :style="{ '--file-font-scale': font_scale }">
         <PreviewLoading v-if="html_loading" :key="tab.id" class="project-html-loading" :cloud="html_loading.cloud" :label="html_loading.label" :progress="html_loading.progress || 0" />
-        <DiffViewer v-if="tab?.diff" :key="tab.id" :diff="tab.diff" />
+        <DiffViewer v-if="tab?.diff" :key="tab.id" :diff="tab.diff"
+          :initial-width="docked && !in_pane ? dock_width - 1 : undefined" />
         <div v-else-if="in_pane && page_url && !source && !tab?.page?.tree_opening" ref="html_slot" class="project-html-slot" :class="{ 'is-drawing': html_frame_waiting }"></div>
         <iframe v-else-if="page_url && !source && !tab?.page?.tree_opening" ref="inline_html_frame" class="project-html-preview" :class="{ 'is-drawing': html_frame_waiting }"
           :key="page_url" allow="fullscreen" referrerpolicy="no-referrer" :src="preview_frame_url()" :title="t('HTML 文件预览')" @load="html_frame_loaded"></iframe>
@@ -2655,7 +2678,7 @@ onBeforeUnmount(() => {
 /* Split pane: the full height of the window's right side, joined to the messages by a line that can be dragged. */
 /* A diff shows a file list and two columns side by side, so its floating window may grow wider than a file's. */
 @media (min-width: 641px) { :global(.project-editor.is-diff) { width: min(1760px, calc(100vw - 48px)); } }
-:global(.project-editor.is-docked) { inset: 0 0 0 auto; width: var(--file-dock-width); height: 100dvh; margin: 0; }
+:global(.project-editor.is-docked) { inset: 0 0 0 auto; height: 100dvh; margin: 0; }
 :global(.project-editor.is-in-pane) { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: auto; }
 .file-pane-back { position: sticky; left: 0; z-index: 1; flex: none; background: var(--ui-bg-elevated); }
 .project-editor-frame.is-docked { position: relative; border-width: 0 0 0 1px; border-color: var(--ui-border); border-radius: 0; box-shadow: none; }

@@ -199,7 +199,9 @@ class ImageStrip {
     host.classList.add("viewer-gallery");
     host.append(strip, ...this.buttons);
     this.bind();
-    this.align_controls();
+    // The fullscreen viewer is still being assembled. Its first resize notification
+    // runs after layout, once the title and toolbar are in their final positions.
+    if (!options.fullscreen) this.align_controls();
     this.sync();
   }
 
@@ -231,6 +233,10 @@ class ImageStrip {
     this.motion_observer.observe(document.documentElement, { attributes: true, attributeFilter: ["data-motion"] });
     this.size_observer = new ResizeObserver(() => this.align_controls());
     this.size_observer.observe(this.host);
+    if (this.options.fullscreen) {
+      const viewer = this.options.viewer();
+      for (const control of [viewer.toolbar, viewer.title]) if (control) this.size_observer.observe(control);
+    }
   }
 
   get motion_disabled() { return document.documentElement.dataset.motion === "off"; }
@@ -470,7 +476,7 @@ class ImageStrip {
   }
 
   ready() {
-    this.align_controls();
+    if (!this.options.fullscreen) this.align_controls();
     if (!this.frame && this.hand === null && this.target === this.current) this.unmask();
   }
 
@@ -661,7 +667,7 @@ export function open_image_viewer(files, index, load_url, load_thumbnail = () =>
     render(h(PreviewLoading, { label, cloud: via_cloud, compact: thumbnail_visible,
       class: thumbnail_visible ? "viewer-original-status" : undefined }), cover);
   }
-  const viewer = new Viewer(image, { navbar: false, title: [1, title],
+  const viewer = new AttachmentViewer(image, { navbar: false, title: [1, title],
     toolbar: image_toolbar(() => ({
       url: loaded_url,
       name: file_name(),
@@ -848,6 +854,24 @@ export function open_image_viewer(files, index, load_url, load_thumbnail = () =>
   image.alt = file_name();
   viewer.show();
   load();
+}
+
+// viewerjs@1.15.2 measures a thumbnail probe even with navbar:false on show, update and
+// resize. Our filmstrip supplies one source at a time. The overrides rely on update()
+// and view(0) reading this.images, this.items, data-index and data-original-url even
+// for a detached item. Retest gallery navigation and double-click zoom on upgrades.
+class AttachmentViewer extends Viewer {
+  initList() {
+    const source = this.images[0];
+    const item = document.createElement("li");
+    const img = document.createElement("img");
+    item.dataset.index = "0";
+    img.alt = source.alt;
+    img.dataset.originalUrl = this.getImageURL(source) || source.src;
+    item.append(img);
+    this.items = [item];
+  }
+  renderList() {}
 }
 
 export { Viewer };

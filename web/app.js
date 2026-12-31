@@ -880,6 +880,8 @@ state.history_cards = null;
 state.rooms_loading = true;
 // The read started by opening a room; live refreshes wait for it instead of superseding it and discarding its answer.
 state.opening = null;
+// If this matches opening, the content has settled and only directory reconciliation remains.
+state.ready_opening = null;
 // The active room's snapshot + transcript read during `select_room`; secondary panel/sidecar reads yield to it first.
 state.opening_content = null;
 // Whether the directory shows the paired computer's rooms, and whether that computer is currently connected.
@@ -1840,8 +1842,9 @@ function ordered_rooms() {
     }
   }
   if (stale) {
-    const rooms = [...source].sort((left, right) => room_activity_time(right) - room_activity_time(left)
-      || (right.latest_id || 0) - (left.latest_id || 0));
+    const rooms = source.map(room => ({ room, time: room_activity_time(room) }))
+      .sort((left, right) => right.time - left.time || (right.room.latest_id || 0) - (left.room.latest_id || 0))
+      .map(item => item.room);
     recent_room_order = { source, len: source.length, refs: source.slice(), sigs: source.map(room_activity_sig), rooms };
   }
   return recent_room_order.rooms;
@@ -1927,9 +1930,9 @@ async function update_directory(change) {
 }
 
 /** Patch only the selected room fields, retaining unrelated metadata and drafts. */
-function patch_directory_room(id, patch) {
+function patch_directory_room(id, patch, { directory_only = false } = {}) {
   state.rooms = state.rooms.map(room => room.id === id ? { ...room, ...patch } : room);
-  if (state.room?.id === id) { state.room = { ...state.room, ...patch }; if (state.room.experts) render_room(); }
+  if (!directory_only && state.room?.id === id) { state.room = { ...state.room, ...patch }; if (state.room.experts) render_room(); }
 }
 
 /** Reapply an ID order to current objects, retaining new items and later metadata. */
@@ -3162,6 +3165,7 @@ async function refresh_room_content(room_id, version, versions, quiet_history = 
       if (!current() || state.room?.free || state.room?.experts) return;
       early_room_applied = true;
       apply_room_read(room, versions, confirmed_members, receipts);
+      sync_loaded_withdrawals();
       load_room_models();
       publish_view();
     }, () => {});
@@ -3169,7 +3173,7 @@ async function refresh_room_content(room_id, version, versions, quiet_history = 
   try {
     const [details, transcript] = await Promise.allSettled([room_read, history_read]);
     if (!current()) { finish_traces(state.room?.id === room_id ? "discarded:superseded" : "discarded:room-changed"); return; }
-    // A 304 hands back the very object already shown; with no overlay to settle there is nothing to rebuild or publish.
+    // A 304 reuses the object. A forced 200 may carry the same snapshot in a new object.
     const room_unchanged = early_room_applied || (details.status === "fulfilled" && room_read_unchanged(details.value, versions, confirmed_members, receipts));
     let clock_only = false, room_changed = !room_unchanged;
     if (details.status === "fulfilled" && !room_unchanged) {
@@ -3186,11 +3190,20 @@ async function refresh_room_content(room_id, version, versions, quiet_history = 
       }
     } else if (details.status === "rejected" && !state.room?.experts) throw details.reason;
     const history = transcript.value && (message_history_for(history_key) || transcript.value);
-    const rebuild = history && (!clock_only || !history_already_shown(history));
+    // An early cold read has already applied a *new* room. Its withdrawals still need projecting.
+    const reuse_history = clock_only || (room_unchanged && !early_room_applied);
+    const rebuild = history && (!reuse_history || !history_already_shown(history));
     if (rebuild) render_messages(history);
+    // Other tabs read only the room. A failed history request can also leave just
+    // the room snapshot. Apply its withdrawals before publishing either outcome.
+    else if (!history && room_changed) sync_loaded_withdrawals();
     if (details.status === "rejected") throw details.reason;
     if (transcript.status === "rejected") throw transcript.reason;
-    if (room_changed || rebuild) publish_view((clock_only && !rebuild) || (state.messages.length > 0 && !early_room_applied) ? { deferrable: true } : undefined);
+    if (room_changed || rebuild) {
+      // Publish the searchable transcript and its ready flag together. The directory read still runs to completion.
+      if (state.opening && state.opening_version === version && !state.messages_loading) state.ready_opening = state.opening;
+      publish_view((clock_only && !rebuild) || (state.messages.length > 0 && !early_room_applied) ? { deferrable: true } : undefined);
+    }
     if (history) schedule_earlier_prefetch(room_id);
     finish_traces("published");
   } catch (error) {
@@ -3211,11 +3224,12 @@ async function refresh_room_content(room_id, version, versions, quiet_history = 
   }
 }
 
-/** Whether a room read is the object already on screen, unchanged by local overlays and with no pending confirmations. */
+/** Reuse the displayed snapshot only if no optimistic changes need reconciliation. */
 function room_read_unchanged(room, versions, confirmed_members, receipts) {
   const shown = room_views.get(room.id);
-  return shown === state.room && (shown === room || room_clock_reads.get(shown) === room)
-    && can_reuse_room_read(room, versions, confirmed_members, receipts);
+  return shown && shown === state.room && can_reuse_room_read(room, versions, confirmed_members, receipts)
+    && (shown === room || room_clock_reads.get(shown) === room
+      || (shown.busy_seconds === room.busy_seconds && same_room_except_clock(room, shown)));
 }
 
 /** Once projected, keep the room identity until its minute label changes. */
@@ -3240,19 +3254,56 @@ function can_reuse_room_read(room, versions, confirmed_members, receipts) {
 function same_room_except_clock(room, previous) {
   // render_host_brief adds derived HTML to the shown object, not to the server snapshot.
   const { rendered_brief, ...previous_read } = previous;
-  return Object.keys(room).length === Object.keys(previous_read).length && Object.keys(room).every(key =>
-    key === "busy_seconds" || Object.hasOwn(previous_read, key) &&
-      (room[key] === previous_read[key] || JSON.stringify(room[key]) === JSON.stringify(previous_read[key])));
+  const keys = Object.keys(room);
+  return keys.length === Object.keys(previous_read).length && keys.every(key => Object.hasOwn(previous_read, key)
+    && (key === "busy_seconds" || room[key] === previous_read[key] || JSON.stringify(room[key]) === JSON.stringify(previous_read[key])));
+}
+
+/** Match render_messages even when a room-only read has advanced past the transcript. */
+function current_withdrawals() {
+  return new Map((state.room?.withdrawals || []).map(item => [item.message_id, item.kind]));
+}
+
+/** Project only the changed flags, preserving pending sends, read failures and lazy Markdown getters. */
+function sync_loaded_withdrawals() {
+  if (!state.messages.length) return;
+  const withdrawn = current_withdrawals();
+  const history = state.message_history?.messages || [];
+  let changed, by_id;
+  for (let index = 0; index < state.messages.length; index++) {
+    const shown = state.messages[index];
+    // A locally acknowledged send may not be in the last history batch yet.
+    const raw = history[index]?.id === shown.id ? history[index]
+      : (by_id ??= new Map(history.map(message => [message.id, message]))).get(shown.id);
+    const kind = withdrawn.get(shown.id) || raw?.withdrawn || "";
+    if ((shown.withdrawn || "") === kind) continue;
+    if (kind && state.remote_rooms) {
+      for (const file of shown.attachments || [])
+        remove_room_cache(`/api/rooms/${encodeURIComponent(file.room_id || state.room.id)}/attachments/${encodeURIComponent(file.id)}/`);
+    }
+    changed ??= state.messages.slice();
+    const copy = Object.defineProperties({}, Object.getOwnPropertyDescriptors(shown));
+    copy.withdrawn = kind;
+    changed[index] = copy;
+  }
+  if (changed) state.messages = changed;
 }
 
 /** A forward transcript read with no new rows or changed cards keeps the current rendered history. */
 function history_already_shown(history) {
   const shown = state.message_history;
+  const withdrawn = current_withdrawals();
   return shown?.key === history.key && !state.messages_loading && !state.messages_failure
     && !state.sending_preview && !state.question_previews.length
     && shown.has_earlier === history.has_earlier && state.messages.length === history.messages.length
     && shown.messages.length === history.messages.length
-    && shown.messages.every((message, index) => message === history.messages[index])
+    && shown.messages.every((message, index) => {
+      const next = history.messages[index];
+      const displayed = state.messages[index];
+      return displayed.id === next.id && !displayed.just_sent
+        && (displayed.withdrawn || "") === (withdrawn.get(next.id) || next.withdrawn || "")
+        && (message === next || (message.id === next.id && JSON.stringify(message) === JSON.stringify(next)));
+    })
     && (shown.cards === history.cards || JSON.stringify(shown.cards) === JSON.stringify(history.cards));
 }
 
@@ -3321,6 +3372,8 @@ async function refresh_room({ room: read_room = true, quiet_history = false, che
   // A room being destroyed is gone from the website; its open conversation stays as it was until it dissolves.
   const reading = state.room && read_room && !state.destroying.has(room_id) ? room_id : null;
   const prioritized = prioritize_room && Boolean(reading) && !check_revision;
+  const perf = prioritized && globalThis.window?.__codiscuss_perf;
+  const started = perf?.recording ? performance.now() : null;
   const directory_read = prioritized ? null : request_json("/api/rooms");
   const versions = { folder: folder_version, archive: archive_version, directory: directory_version };
   const read_content = revision => refresh_current_snapshot(room_id, version, versions, { quiet_history, revision, check_revision });
@@ -3331,12 +3384,21 @@ async function refresh_room({ room: read_room = true, quiet_history = false, che
   content_read?.catch(() => {});
   let directory = null;
   if (prioritized) {
+    state.opening_version = version;
     const active_content = state.opening_content = content_read.finally(() => {
       if (state.opening_content === active_content) state.opening_content = null;
       if (typeof pump_local_read_queue === "function") pump_local_read_queue();
     });
-    active_content.catch(() => {});
-    await active_content.catch(() => {});
+    await active_content.then(() => {
+      if (version !== state.refresh_version || state.room?.id !== room_id) return;
+      if (started != null && perf.recording) perf.mark("room-content", performance.now() - started, room_id);
+      // The transcript can now be searched. Keep the full promise for live-update ordering
+      // and for handling a deleted room or directory failure in select_room.
+      if (state.opening && state.ready_opening !== state.opening && !state.messages_loading) {
+        state.ready_opening = state.opening;
+        publish_view({ deferrable: true });
+      }
+    }, () => {});
     if (rooms_read_seq === state.rooms_read_seq) directory = await request_json("/api/rooms");
   } else {
     directory = await directory_read;
@@ -3416,6 +3478,10 @@ async function refresh_room({ room: read_room = true, quiet_history = false, che
       }
     }
     if (dir_changed) publish_view(state.room ? { deferrable: true } : undefined);
+    if (started != null && perf.recording && version === state.refresh_version && state.room?.id === room_id
+        && !state.directory_pending.size && directory_version === state.directory_version) {
+      perf.mark("room-directory", performance.now() - started, room_id);
+    }
     if (directory.last_room !== undefined && !state.room) state.last_room = directory.last_room;
     // A room being destroyed leaves on its own once it has dissolved; a refresh meanwhile does not switch away under it.
     if (state.room && !state.rooms.some((item) => item.id === state.room.id) && !state.destroying.has(state.room.id)) return select_room(visible_rooms()[0]?.id);
@@ -3611,8 +3677,8 @@ async function select_room(room_id) {
     const opened = state.opening === reading;
     if (opened) state.opening = null;
     if (state.messages_loading && state.room?.id === room_id) state.messages_loading = false;
-    // A cached room shows at once while this read is still out; the page waits for it (`opening`) before locating a newer message.
-    if (opened && state.room?.id === room_id) publish_view({ deferrable: true });
+    if (state.ready_opening === reading) state.ready_opening = null;
+    else if (opened && state.room?.id === room_id) publish_view({ deferrable: true });
     if (!state.opening && !live_updates.running && !live_updates.dirty) schedule_cached_room_sync();
   }
 }
@@ -3628,7 +3694,10 @@ function select_split(tab_name) {
   if (state.split === next) return;
   const was_shown = messages_shown();
   state.split = next;
-  if (!was_shown && messages_shown()) run_action(refresh_room);
+  if (!was_shown && messages_shown()) {
+    sync_loaded_withdrawals();
+    run_action(refresh_room);
+  }
   publish_view();
 }
 
@@ -3642,6 +3711,7 @@ function select_tab(tab_name, { refresh = true } = {}) {
   });
   document.querySelectorAll("[data-panel]").forEach((panel) => { panel.hidden = panel.dataset.panel !== tab_name; });
   if (tab_name === "discussion" && refresh) {
+    sync_loaded_withdrawals();
     const fresh_here = state.connected && state.messages.length > 0
       && state.room?.id
       && state.message_history?.key === message_history_key(state.room.id, state.query)
@@ -5443,8 +5513,8 @@ async function finish_message(result, job) {
   state.query_options = null;
   state.mention_only = false;
   state.host_only = false;
-  state.authors = [];
-  state.card_kinds = [];
+  if (!state.authors || state.authors.length) state.authors = [];
+  if (!state.card_kinds || state.card_kinds.length) state.card_kinds = [];
   element("search-input").value = "";
   element("mention-filter").setAttribute("aria-pressed", "false");
   state.page = 1;
@@ -5477,7 +5547,7 @@ async function finish_message(result, job) {
   job.saved_message = sent_message;
   if (members.length) recipient_previews.set(saved_id, { room_id, message: sent_message, members,
     ordered: job.payload.to?.length > 1 && !job.payload.sequential && job.payload.order !== "auto" });
-  publish_view();
+  publish_view({ receipt: true });
   await shared_room_refresh(true, true, false, result.update).promise.catch(() => {});
   if (state.room?.id === room_id && !state.messages.some(message => message.id === saved_id)) {
     const messages = [...state.messages, sent_message].sort((a, b) => a.id - b.id);
@@ -5921,7 +5991,7 @@ async function deliver_send(job) {
   }
   if (job.preview.waiting) {
     job.preview = { ...job.preview, waiting: false };
-    publish_view();
+    if (state.room?.id === room_id) publish_view();
   }
   let saved = false;
   // Quoted suggestions wait for MOSS before it can read the message; a send that fails puts them back.
@@ -5945,7 +6015,7 @@ async function deliver_send(job) {
         const network = error.unconfirmed || error.offline || ["TypeError", "AbortError", "TimeoutError"].includes(error.name);
         if (!network || attempt >= SEND_RETRY_MS.length) throw error;
         job.preview = { ...job.preview, retrying: attempt + 1 };
-        publish_view();
+        if (state.room?.id === room_id) publish_view();
         await new Promise((resolve) => setTimeout(resolve, SEND_RETRY_MS[attempt]));
       }
     }
@@ -5953,7 +6023,7 @@ async function deliver_send(job) {
     job.debug?.("receipt", { message: result.message?.id ?? result.message_id, queued: Boolean(result.queued) });
     job.finish_submission();
     // The sender's room rises as soon as the message is saved, without waiting for the next directory read.
-    if (result.message?.created_at) patch_directory_room(room_id, { latest_speech_at: result.message.created_at });
+    if (result.message?.created_at) patch_directory_room(room_id, { latest_speech_at: result.message.created_at }, { directory_only: true });
     if (result.queued) {
       job.queued = true;
       await finish_queued(result, room_id);
@@ -15161,6 +15231,7 @@ function arm_deferred_view_publish() {
 }
 
 let view_publish_reason = "";
+let receipt_frame = 0;
 
 function capture_view_publish_reason() {
   try {
@@ -15178,10 +15249,19 @@ function capture_view_publish_reason() {
 
 function publish_view(options) {
   if (view_publish_pending) return;
+  // The local sending preview is immediate. Coalesce a fast read with its receipt before paint,
+  // without waiting on the network or letting a deferred background refresh hold up the receipt.
+  if (options?.receipt && typeof requestAnimationFrame === "function" && !document.hidden) {
+    if (!receipt_frame) receipt_frame = requestAnimationFrame(() => {
+      receipt_frame = 0;
+      publish_view({ reason: "finish_message" });
+    });
+    return;
+  }
   if (globalThis.window?.__codiscuss_perf?.recording) {
     view_publish_reason = options?.reason || capture_view_publish_reason();
   }
-  if (options?.deferrable && view_motion_active()) {
+  if (!receipt_frame && options?.deferrable && view_motion_active()) {
     view_publish_deferred = true;
     arm_deferred_view_publish();
     return;
@@ -15193,7 +15273,8 @@ function publish_view(options) {
 
 /** Finish a queued publication; synchronous bridge operations can make it visible before returning. */
 function flush_view_publish() {
-  if (!view_publish_pending && !view_publish_deferred) return;
+  if (!view_publish_pending && !view_publish_deferred && !receipt_frame) return;
+  if (receipt_frame) { cancelAnimationFrame(receipt_frame); receipt_frame = 0; }
   clear_deferred_view_publish();
   view_publish_pending = false;
   const reason = view_publish_reason;
@@ -15259,7 +15340,7 @@ function view_snapshot() {
     upload_status: state.upload_status, sending_message: send_queue.some(job => job.room_id === state.room?.id), sending_previews, sending_preview: sending_previews[0] || null, queueing_previews: room_queueing_previews(), queue_reading: state.queue_reading, queue_taking: cached_key_list("queue_taking", state.queue_taking),
     failed_sends: state.failed_sends.filter(job => job.room_id === state.room?.id).map((failed) => ({ id: failed.id, ...failed.preview })),
     mention_only: state.mention_only, host_only: state.host_only, authors: state.authors, card_kinds: state.card_kinds, query_options: state.query_options,
-    source_filter: state.mention_only || state.host_only || state.authors.length > 0 || state.card_kinds.length > 0, messages_loading: Boolean(state.messages_loading), opening: Boolean(state.opening), messages_failure: state.messages_failure || "", reply_to: state.reply_to, experience_reference: pending_refine && pending_refine.room_id === state.room?.id ? pending_refine.items : [], queued_taken: state.queued_taken, composer_restored: state.composer_restored,
+    source_filter: state.mention_only || state.host_only || state.authors.length > 0 || state.card_kinds.length > 0, messages_loading: Boolean(state.messages_loading), opening: Boolean(state.opening && state.opening !== state.ready_opening), messages_failure: state.messages_failure || "", reply_to: state.reply_to, experience_reference: pending_refine && pending_refine.room_id === state.room?.id ? pending_refine.items : [], queued_taken: state.queued_taken, composer_restored: state.composer_restored,
     has_earlier: Boolean(transcript?.has_earlier), loading_earlier: Boolean(transcript && earlier_read?.key === transcript.key),
     access: access_snapshot(), admin: admin_snapshot(), entry_account: state.entry_account || "",
     file_cache_scope: file_cache_scope(),

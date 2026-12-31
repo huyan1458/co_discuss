@@ -1350,6 +1350,7 @@ CREATE TABLE IF NOT EXISTS free_relay_steps (
     batch_id INTEGER NOT NULL,
     PRIMARY KEY (room_id,batch_id)
 );
+CREATE INDEX IF NOT EXISTS free_relay_steps_batch ON free_relay_steps(batch_id);
 -- A discussion is a switch on a room, not a room type: one thin record per started discussion.
 -- Session status is written by the application.
 CREATE TABLE IF NOT EXISTS discussion_sessions (

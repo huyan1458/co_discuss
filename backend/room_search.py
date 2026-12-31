@@ -28,7 +28,7 @@ WORD_CHAR = re.compile(r"\w")
 # the layout lookup to executions that actually matched a progress note or a failure.
 EXECUTION_HITS = f"""
 WITH executions AS MATERIALIZED (
-    SELECT e.* FROM member_executions e
+    SELECT e.id,e.status,e.result,e.finished_at FROM member_executions e
     WHERE e.room_id=:room AND (:cutoff IS NULL OR e.member_id=:reader)
 ), hits AS (
     SELECT n.execution_id,n.seq,n.text,n.created_at FROM executions e JOIN execution_notes n ON n.execution_id=e.id
@@ -279,7 +279,6 @@ def format_hits(items, pattern, names, cache):
 
 def search_transcript(connection, scope, pattern, message_query, limit, newest=False, both_orders=False):
     """Search one room, count all matching fields and return the earliest matches, or the newest first."""
-    connection.create_function("regexp", 2, pattern.matches, deterministic=True)
     room = scope["room"]
     messages = message_rows(connection, room, scope["cutoff"], message_query)
     roots, positions = timeline_positions(messages)
@@ -320,6 +319,8 @@ def search(connection, scopes, params, message_query, grouped):
     pattern = SearchPattern(params)
     if not pattern.query or not pattern.patterns:
         return {"rooms" if grouped else "matches": [], "total": 0, "truncated": False}
+    # Re-registering per room invalidates SQLite's prepared statements for the next room.
+    connection.create_function("regexp", 2, pattern.matches, deterministic=True)
     if not grouped:
         return search_transcript(connection, scopes[0][1], pattern, message_query, ROOM_LIMIT)
     newest = params.get("order") == "recent"

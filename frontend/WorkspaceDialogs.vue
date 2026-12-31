@@ -28,6 +28,17 @@ const card_text = defineModel("cardText", { type: String, default: "medium" });
 const room_archive = defineModel("roomArchive", { type: String, default: "menu" });
 // The settings category on the right; a caller may open Settings at one (e.g. 通知), otherwise the last one stays.
 const settings_section = defineModel("settingsSection", { type: String, default: "account" });
+// Reka puts pointer-events:none on body. While the full-screen settings backdrop covers
+// the isolated channel shell, keep that inherited change out of the transcript. Only the
+// shell is shielded; the overlay, portal layers, focus trap and scroll lock stay with Reka.
+const vSettingsBackdrop = {
+  beforeMount() {
+    document.querySelector("#modern-root > .channel-shell")?.setAttribute("data-under-settings", "");
+  },
+  unmounted() {
+    document.querySelector("#modern-root > .channel-shell")?.removeAttribute("data-under-settings");
+  },
+};
 const rendered_mode = ref(mode.value);
 watch(mode, (value) => { if (value) rendered_mode.value = value; });
 // 新建房间 has two steps (room #35873): 选成员, then 房间设置; it opens at the first each time.
@@ -47,7 +58,18 @@ watch(
 );
 // Nor does opening 新建房间 on a touch screen (phone or tablet) focus the topic: the on-screen keyboard would cover the roster
 // before anything is chosen (room #37279, #37289). Checked when the panel opens, so no listener is needed.
-const skip_autofocus = (event) => { if (mode.value === "create" && globalThis.matchMedia?.("(pointer: coarse)").matches) event.preventDefault(); };
+function skip_autofocus(event) {
+  if (mode.value === "create" && globalThis.matchMedia?.("(pointer: coarse)").matches) event.preventDefault();
+  if (mode.value !== "settings") return;
+  const tab = event.target.querySelector('.settings-nav-item[aria-selected="true"]');
+  if (!tab) return;
+  event.preventDefault();
+  const previous = document.activeElement;
+  // Let the shell paint before focus, without taking focus back from an early click or Tab.
+  requestAnimationFrame(() => setTimeout(() => {
+    if (mode.value === "settings" && tab.isConnected && document.activeElement === previous) tab.focus({ preventScroll: true });
+  }, 0));
+}
 const open = computed({ get: () => Boolean(mode.value), set: (value) => { if (!value) mode.value = ""; } });
 const titles = { settings: t("设置"), create: t("新建房间"), folder: t("新建文件夹"), "rename-folder": t("编辑文件夹"), "delete-folder": t("移除文件夹"), "archive-folder": t("存档文件夹"), edit: t("编辑议题") };
 Object.assign(titles, { restore: t("恢复房间"), delete: t("销毁房间") });
@@ -285,7 +307,7 @@ const topic_limits = ref(null);
 const limits_locked = computed(() => ["active", "paused"].includes(view.value.room?.session?.status));
 const pending_theme = ref(null);
 // 设置: categories on the left, the chosen one's title and its content on the right (room #37022; no explanation line, #37187).
-// Every category's content stays mounted (v-show), so switching keeps drafts and loaded data and never reloads.
+// Keep the ARIA panels in place, but only mount visited content. Switching back preserves drafts.
 // Most used first (#37272): the account with its paired devices (one page; a hosted account's shows no devices), then the
 // AI software, then the preferences.
 const settings_groups = computed(() => [
@@ -301,6 +323,12 @@ const settings_groups = computed(() => [
 ]);
 const settings_items = computed(() => settings_groups.value.flatMap(group => group.items));
 const settings_current = computed(() => settings_items.value.find(item => item.key === settings_section.value) || settings_items.value[0]);
+const visited = ref(new Set());
+watch([mode, () => settings_current.value.key], ([dialog, key], [previous]) => {
+  if (dialog !== "settings") return;
+  if (previous !== dialog) visited.value.clear();
+  visited.value.add(key);
+}, { immediate: true });
 // Each category opens at its top, not where the previous one was scrolled to.
 const settings_body = ref(null);
 watch(() => settings_current.value.key, () => { if (settings_body.value) settings_body.value.scrollTop = 0; });
@@ -438,7 +466,7 @@ const keep_open = (event) => event.preventDefault();
         </template>
         <div class="dialog-actions"><UButton :label="t('取消')" color="neutral" variant="ghost" @click="mode = ''" /><UButton type="submit" :label="rendered_mode === 'delete' ? t('立即销毁') : titles[rendered_mode]" :color="rendered_mode === 'delete' ? 'error' : 'primary'" :loading="is_running('manage_channel') || view.directory_pending.includes(`delete:${targetRoom?.id}`)" /></div>
       </form>
-      <div v-else-if="rendered_mode === 'settings' && !is_trial" class="settings-layout">
+      <div v-else-if="rendered_mode === 'settings' && !is_trial" v-settings-backdrop class="settings-layout">
         <nav class="settings-nav" role="tablist" aria-orientation="vertical" :aria-label="t('设置分类')">
           <template v-for="group in settings_groups" :key="group.label">
             <p class="settings-nav-group">{{ group.label }}</p>
@@ -448,8 +476,9 @@ const keep_open = (event) => event.preventDefault();
         <div class="settings-pane">
           <header class="settings-pane-header"><h2>{{ settings_current.label }}</h2></header>
           <div ref="settings_body" class="settings-pane-body">
-        <section v-show="settings_current.key === 'account'" id="settings-panel-account" role="tabpanel" aria-labelledby="settings-tab-account"><AccountSettings /></section>
+        <section v-show="settings_current.key === 'account'" id="settings-panel-account" role="tabpanel" aria-labelledby="settings-tab-account"><AccountSettings v-if="visited.has('account')" /></section>
         <section v-show="settings_current.key === 'appearance'" id="settings-panel-appearance" role="tabpanel" aria-labelledby="settings-tab-appearance">
+        <template v-if="visited.has('appearance')">
         <div class="theme-choices"><button v-for="theme in themes" :key="theme.value" :class="{ chosen: view.theme === theme.value }" :aria-pressed="view.theme === theme.value" @click="choose_theme(theme.value)"><span class="theme-preview" :class="theme.value" aria-hidden="true"><i class="theme-preview-side"></i><i class="theme-preview-main"><b></b><b></b><b></b></i></span><span><strong>{{ theme.title }}</strong><small>{{ theme.description }}</small></span><span class="theme-check"><UIcon v-if="view.theme === theme.value" name="i-lucide-check" /></span></button></div>
         <!-- Each setting is one row: its name on the left, its choices on the right; a note, if any, runs below both. -->
         <div class="channel-settings-group">
@@ -494,13 +523,16 @@ const keep_open = (event) => event.preventDefault();
             </div>
           </section>
         </div>
+        </template>
         </section>
-        <section v-show="settings_current.key === 'speech'" id="settings-panel-speech" role="tabpanel" aria-labelledby="settings-tab-speech"><SpeechSettings :active="settings_current.key === 'speech'" /></section>
+        <section v-show="settings_current.key === 'speech'" id="settings-panel-speech" role="tabpanel" aria-labelledby="settings-tab-speech"><SpeechSettings v-if="visited.has('speech')" :active="settings_current.key === 'speech'" /></section>
         <section v-show="settings_current.key === 'agents'" id="settings-panel-agents" role="tabpanel" aria-labelledby="settings-tab-agents">
-          <AgentSoftwareSettings v-if="AgentSoftwareSettings" />
-          <p v-else class="fine-print">{{ t("AI 软件页正在开发中。") }}</p>
+          <template v-if="visited.has('agents')">
+            <AgentSoftwareSettings v-if="AgentSoftwareSettings" />
+            <p v-else class="fine-print">{{ t("AI 软件页正在开发中。") }}</p>
+          </template>
         </section>
-        <section v-show="settings_current.key === 'notify'" id="settings-panel-notify" role="tabpanel" aria-labelledby="settings-tab-notify"><WeixinSettings /></section>
+        <section v-show="settings_current.key === 'notify'" id="settings-panel-notify" role="tabpanel" aria-labelledby="settings-tab-notify"><WeixinSettings v-if="visited.has('notify')" /></section>
           </div>
         </div>
       </div>
@@ -541,6 +573,7 @@ const keep_open = (event) => event.preventDefault();
 </template>
 
 <style scoped>
+:global(#modern-root > .channel-shell[data-under-settings]) { pointer-events: auto; }
 /* 新建房间's title: the name, then the topic input and the steps that CreateDiscussion places in the slot (#35996). */
 .create-modal-title { display: flex; align-items: center; gap: 18px; min-width: 0; width: 100%; }
 .create-title-slot { display: flex; flex: 1; align-items: center; gap: 22px; min-width: 0; }

@@ -242,8 +242,8 @@ function flush_hud() {
     set_level_class(max_el.value, metrics.max ? frame_ms_level(metrics.max, 33.4, 50) : -1);
   }
   if (lng_el.value) {
-    lng_el.value.textContent = `${metrics.long_count}`;
-    set_level_class(lng_el.value, metrics.long_count === 0 ? 0 : metrics.max >= 50 ? 2 : 1);
+    lng_el.value.textContent = metrics.longtask_supported ? `${metrics.long_count}` : "--";
+    set_level_class(lng_el.value, !metrics.longtask_supported ? -1 : metrics.long_count === 0 ? 0 : metrics.long_max >= 50 ? 2 : 1);
   }
   if (dom_el.value) dom_el.value.textContent = compact_num(metrics.dom_nodes);
   if (ani_el.value) ani_el.value.textContent = `${metrics.running_anims}`;
@@ -292,6 +292,8 @@ const menu_content = computed(() => ({
   collisionPadding: 10,
 }));
 
+// Plain commands only. Skip the description, shortcut and checkbox slots on mount.
+const menu_ui = { content: "channel-menu perf-hud-menu" };
 const menu_items = computed(() => [
   [
     {
@@ -403,8 +405,15 @@ onBeforeUnmount(() => {
         :modal="false"
         :items="menu_items"
         :content="menu_content"
-        :ui="{ content: 'channel-menu perf-hud-menu' }"
+        :ui="menu_ui"
       >
+        <template #item="{ item, ui }">
+          <UIcon :name="item.icon" data-slot="itemLeadingIcon" :class="ui.itemLeadingIcon({ color: item.color })" />
+          <span data-slot="itemWrapper" :class="ui.itemWrapper()">
+            <span data-slot="itemLabel" :class="ui.itemLabel()">{{ item.label }}</span>
+          </span>
+          <span data-slot="itemTrailing" :class="ui.itemTrailing()" />
+        </template>
         <button
           type="button"
           class="perf-osd-panel"
@@ -421,7 +430,7 @@ onBeforeUnmount(() => {
             <span class="perf-lbl">MAX</span>
             <span ref="max_el" class="perf-val">--</span>
             <span class="perf-lbl">LNG</span>
-            <span ref="lng_el" class="perf-val">0</span>
+            <span ref="lng_el" class="perf-val">--</span>
             <span class="perf-lbl">DOM</span>
             <span ref="dom_el" class="perf-val">--</span>
             <span class="perf-lbl">ANI</span>

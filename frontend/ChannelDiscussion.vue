@@ -132,7 +132,10 @@ import MossAssistCard from "./MossAssistCard.vue";
 const pending_seat = ref(null), pending_seat_open = ref(false);
 const emit = defineEmits(["detail", "edit", "open-room-message", "return-room", "dismiss-room-return"]);
 /** After a `#123` led to another room, the room it came from (ChannelWorkspace.vue room_return); its pill leads back. */
-const props = defineProps({ roomReturn: { type: Object, default: null } });
+const props = defineProps({
+  roomReturn: { type: Object, default: null },
+  covered: { type: Boolean, default: false },
+});
 let topic_card = null;
 const { view, bridge, field, act, is_running } = inject("discussion");
 // The 设置 → 外观 folding level (ChannelWorkspace.vue FOLD_LEVELS); read where messages fold.
@@ -643,12 +646,18 @@ function estimated_block_height(block, width) {
 }
 
 /** Estimate how tall rendered message content stands at `width`, without laying it out: this runs for every message. */
-function estimated_blocks_height(parent, width) {
+function estimated_blocks_height(parent, width, heights, limit = Infinity) {
   let height = 0, inline = "";
   const end_inline = () => { if (inline.trim()) height += estimated_text_height(inline, width); inline = ""; };
   for (const node of parent.childNodes) {
-    if (node.nodeType === Node.ELEMENT_NODE && MESSAGE_BLOCK_TAGS.test(node.tagName)) { end_inline(); height += estimated_block_height(node, width); }
-    else inline += node.textContent;
+    if (node.nodeType === Node.ELEMENT_NODE && MESSAGE_BLOCK_TAGS.test(node.tagName)) {
+      end_inline();
+      if (height > limit) return height;
+      const block_height = estimated_block_height(node, width);
+      heights?.set(node, block_height);
+      height += block_height;
+      if (height > limit) return height;
+    } else inline += node.textContent;
   }
   end_inline();
   return height;
@@ -682,16 +691,29 @@ watch(narrow, () => update_fold_area(true));
 onMounted(() => fold_style_observer.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme", "data-card-text", "style"] }));
 onBeforeUnmount(() => fold_style_observer.disconnect());
 const answer_preview_cache = new WeakMap();
-/** Reuse immutable message excerpts while the room refreshes; they are made again for a screen of another size. */
 /**
  * A message's folded preview, built when its card is drawn (#8162): building one for every message parsed the whole
  * history's HTML and rendered all its Markdown as the room opened, though only the newest cards are mounted.
  */
 function answer_preview(message) {
   if (!message) return null;
+  const html = message.rendered_text, area = fold_area.value;
   let cached = answer_preview_cache.get(message);
-  if (cached?.area !== fold_area.value) answer_preview_cache.set(message, cached = { area: fold_area.value, preview: build_answer_preview(message, fold_area.value) });
-  return cached.preview;
+  if (!cached || cached.html !== html || cached.kind !== message.kind) {
+    cached = { html, kind: message.kind, previews: [], text: new Map() };
+    answer_preview_cache.set(message, cached);
+  }
+  // Opening and closing a diff alternates between two widths. Compare values, not
+  // the identity of the newly computed fold area. Never retain detached DOM trees.
+  const phone = narrow.value;
+  const index = cached.previews.findIndex(item => item.phone === phone && item.width === area.width
+    && item.limit === area.limit && item.keep_height === area.keep_height);
+  if (index === 0) return cached.previews[0].preview;
+  const item = index > 0 ? cached.previews.splice(index, 1)[0]
+    : { ...area, phone, preview: build_answer_preview(message, area, cached.text) };
+  cached.previews.unshift(item);
+  if (cached.previews.length > 2) cached.previews.pop();
+  return item.preview;
 }
 const message_map = ref(null);
 const navigation_keyboard = ref(false);
@@ -792,7 +814,8 @@ let debug_log = null;
 /** Follow growing status cards until scrolling farther would hide the sent message's heading. */
 function follow_destination(element) {
   // An empty room reads from the top (#25166): the topic card first, then the welcome and its workflow choice.
-  if (!sent_position && element.querySelector(".channel-empty")) return 0;
+  // The empty state, when present, immediately precedes the permanent end marker.
+  if (!sent_position && element.lastElementChild?.previousElementSibling?.classList.contains("channel-empty")) return 0;
   const bottom = !sent_position && transcript_end.value
     ? Math.max(0, snap_device_pixel(element.scrollTop + visual_tail_room(element)))
     : element.scrollHeight - element.clientHeight;
@@ -823,15 +846,16 @@ const FOLLOW_TAIL_THRESHOLD = 70;
 // reader leaving the end (2026-11-16: first opening a room stopped 70–358px short, with "回到最新" shown).
 const ROOM_SETTLE_MS = 8000;
 let settle_until = performance.now() + ROOM_SETTLE_MS, moved_by_hand = false;
-// Keep a few screens mounted on either side of the reader and use measured heights for evicted rows.
-// On room switch, mount the visible viewport first so the sidebar highlight and first frame paint immediately,
-// then progressively fill up to WINDOW_MIN_ROWS across idle frames to preserve zero mid-scroll expansion.
-const WINDOW_OVERSCAN = 3;
-const WINDOW_OPEN_MIN_ROWS = 8;
-const WINDOW_OPEN_STEP = 6;
-const WINDOW_MIN_ROWS = 44;
-const WINDOW_MAX_ROWS = 100;
+// Size the buffer in screens. A row may be an entire report, so never fill a fixed page offscreen.
+const WINDOW_OVERSCAN = 2;
+const WINDOW_FIRST_PAINT_MAX = 4;
+const WINDOW_OPEN_STEP = 2;
+const WINDOW_MIN_ROWS = 6;
+const WINDOW_MAX_ROWS = 40;
+const REVERSAL_ROWS = 2;
 const ESTIMATED_ROW_HEIGHT = 200;
+// A compact withdrawal has a 20px line, 14px padding/border and a 12–16px margin.
+const WITHDRAWN_ROW_HEIGHT = 46;
 const LOAD_EARLIER_MARGIN = 2000;
 // The reader is still scrolling until this long (ms) after their last scroll event. iOS sends scroll events only for
 // whole-pixel moves, so the slow end of a swipe's momentum can go quiet for longer than a frame or two.
@@ -1579,14 +1603,16 @@ const media_key_for = (scope, mode) => JSON.stringify([scope, mode]);
 const media_key = computed(() => media_key_for(composer_media_scope.value, composer_mode.value));
 const media_job = computed(() => composer_media_jobs.value.get(media_key.value));
 const media_discard = ref(null);
+const NO_MEDIA_JOBS = Object.freeze([]);
 const visible_media_jobs = computed(() => {
-  if (!media_can_manage.value || view.value.query || view.value.source_filter) return [];
+  if (!media_can_manage.value || view.value.query || view.value.source_filter) return NO_MEDIA_JOBS;
   const messages = view.value.messages;
-  return MEDIA_MODES.flatMap(mode => {
+  const jobs = MEDIA_MODES.flatMap(mode => {
     const key = media_key_for(composer_media_scope.value, mode);
     const job = composer_media_jobs.value.get(key);
     return job && !messages.some(message => media_message_matches(job, message)) ? [{ key, job }] : [];
   }).sort((left, right) => (left.job.created_at || "").localeCompare(right.job.created_at || ""));
+  return jobs.length ? jobs : NO_MEDIA_JOBS;
 });
 
 function media_message_matches(job, message) {
@@ -2608,9 +2634,6 @@ function mention_composition(event) {
   update_mention(event);
 }
 
-/** The autocomplete never moves focus away from the draft. */
-function keep_mention_focus(event) { event.preventDefault(); }
-
 const MIRROR_STYLES = ["boxSizing", "width", "paddingTop", "paddingRight", "paddingBottom", "paddingLeft", "borderTopWidth", "borderRightWidth", "borderBottomWidth", "borderLeftWidth",
   "fontFamily", "fontSize", "fontWeight", "fontStyle", "letterSpacing", "lineHeight", "textIndent", "textTransform", "wordSpacing", "tabSize"];
 /** Top of the line holding `index`, measured from the textarea's border edge, by laying the text out in a hidden copy. */
@@ -2632,42 +2655,103 @@ function caret_line_top(editor, index) {
  * The popup sits above the line being typed, not above the whole composer: with a long draft and the phone keyboard
  * up, the space above the composer is only a row or two. On the first line it stays above the composer as before.
  */
-const mention_anchor = computed(() => {
+function place_mention(menu) {
   const start = mention_context.value?.start;
   const box = prompt.value?.$el;
   const editor = prompt.value?.textareaRef;
-  if (start == null || !box || !editor) return box;
-  return {
-    contextElement: box,
-    getBoundingClientRect() {
-      const outer = box.getBoundingClientRect();
-      const field = editor.getBoundingClientRect();
-      const first_line = parseFloat(getComputedStyle(editor).paddingTop) || 0;
-      const line = caret_line_top(editor, start);
-      const top = line <= first_line ? outer.top : Math.min(Math.max(field.top + line, field.top), field.bottom);
-      return new DOMRect(outer.left, top, outer.width, outer.bottom - top);
-    },
-  };
-});
+  if (start == null || !box || !editor) return;
+  const outer = box.getBoundingClientRect(), field = editor.getBoundingClientRect();
+  const style = getComputedStyle(editor);
+  const first_line = parseFloat(style.paddingTop) || 0;
+  // Even the first line has a font-dependent baseline. Reuse the measured position on the
+  // observer's initial delivery, but remeasure when wrapping or the token's prefix changes.
+  const key = [editor.value.slice(0, start), field.width, style.font, style.lineHeight, style.letterSpacing,
+    style.padding, style.borderWidth, style.tabSize];
+  if (!menu.caret || !same_value(menu.caret.key, key)) {
+    menu.caret = { key, top: caret_line_top(editor, start) + editor.scrollTop };
+  }
+  const line = menu.caret.top - editor.scrollTop;
+  const top = line <= first_line ? outer.top : Math.min(Math.max(field.top + line, field.top), field.bottom);
+  const viewport = window.visualViewport;
+  const left = viewport?.offsetLeft || 0, above = viewport?.offsetTop || 0;
+  const width = viewport?.width || window.innerWidth, height = viewport?.height || window.innerHeight;
+  const available = top - above - 16, below = above + height - outer.bottom - 16;
+  const flip = available < 424 && below > available;
+  const menu_width = Math.min(outer.width, width - 16);
+  Object.assign(menu.style, {
+    width: menu_width + "px", left: Math.max(left + 8, Math.min(outer.left, left + width - menu_width - 8)) + "px",
+    top: flip ? outer.bottom + 8 + "px" : "auto", bottom: flip ? "auto" : window.innerHeight - top + 8 + "px",
+  });
+  menu.querySelector(".channel-mention-list").style.maxHeight = Math.max(0, Math.min(380, (flip ? below : available) - 44)) + "px";
+}
+
+// This is a combobox listbox. Its keyboard handler and focus stay on the editor.
+// Position the list once per geometry change, without probing every option for each placement pass.
+const vMentionPopup = {
+  // Set the final width while detached so the first layout needn't wrap a full list twice.
+  beforeMount: place_mention,
+  mounted(menu) {
+    const editor = prompt.value?.textareaRef;
+    if (!editor) return;
+    const place = () => place_mention(menu);
+    const dismiss = event => {
+      if (event.target !== editor && !menu.contains(event.target)) mention_context.value = null;
+    };
+    const resize = new ResizeObserver(place);
+    resize.observe(prompt.value.$el);
+    resize.observe(editor);
+    const stop = watch(() => mention_context.value?.start, place, { flush: "post" });
+    const listeners = new AbortController();
+    const options = { signal: listeners.signal, capture: true };
+    for (const name of ["pointerdown", "focusin"]) document.addEventListener(name, dismiss, options);
+    for (const target of [window, window.visualViewport]) {
+      target?.addEventListener("resize", place, options);
+      target?.addEventListener("scroll", event => {
+        if (event.target === editor || event.target === document || event.target === target) place();
+      }, options);
+    }
+    menu.dispose = () => {
+      stop();
+      resize.disconnect();
+      listeners.abort();
+    };
+  },
+  beforeUnmount(menu) { menu.dispose?.(); },
+};
 
 /**
  * Clip the text under `root` to about `limit` characters while keeping valid markup. Unless `exact`, end at a sentence
  * boundary when one falls late enough, and mark a cut mid-sentence with an ellipsis.
  */
-function clip_text(root, limit, exact = false) {
+function clip_text(root, limit, exact = false, stats, part) {
   const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
     acceptNode: (node) => node.parentElement?.closest('.katex-mathml') ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT,
   });
-  const nodes = [];
-  while (walker.nextNode()) nodes.push(walker.currentNode);
-  const characters = [...nodes.map((node) => node.textContent).join("").trimEnd()];
+  // The same block can be cut at a different line on resize. Cache its visible text
+  // (without KaTeX's duplicate MathML), then visit only nodes up to the actual cut.
+  let text = stats?.get(part);
+  if (text === undefined) {
+    const chunks = [];
+    while (walker.nextNode()) chunks.push(walker.currentNode.textContent);
+    text = chunks.join("").trimEnd();
+    if (stats) {
+      if (stats.size >= 2) stats.delete(stats.keys().next().value);
+      stats.set(part, text);
+    }
+    walker.currentNode = root;
+  }
+  if (text.length <= limit) return;
+  // A code point occupies at most two UTF-16 units. Avoid expanding the entire
+  // unshown suffix into a character array just to take a short prefix.
+  const characters = [...text.slice(0, 2 * limit + 1)];
   if (characters.length <= limit) return;
   const prefix = characters.slice(0, limit).join("");
   const boundary = exact ? null : [...prefix.matchAll(/[。！？；]\s*|[.!?;](?:\s|$)|\n/gu)].at(-1);
   const boundary_end = boundary ? boundary.index + boundary[0].length : 0;
   const natural_end = exact || [...prefix.slice(0, boundary_end)].length >= limit * MESSAGE_PREVIEW_BOUNDARY_SHARE;
   let remaining = exact ? prefix.length : natural_end ? boundary_end : prefix.length;
-  for (const node of nodes) {
+  while (walker.nextNode()) {
+    const node = walker.currentNode;
     if (remaining > node.textContent.length) { remaining -= node.textContent.length; continue; }
     const range = document.createRange();
     const formula = node.parentElement?.closest('.katex');
@@ -2695,7 +2779,7 @@ function clip_preview(block, room) {
   return true;
 }
 
-function clip_block(block, area, room) {
+function clip_block(block, area, room, stats, part) {
   const lines = Math.floor(room / MESSAGE_LINE_PX);
   const tag = block.tagName;
   // A visual or a table cut by the fold stays whole and only shows its top, clipped at the fold and fading out, so the
@@ -2734,7 +2818,7 @@ function clip_block(block, area, room) {
     const code = block.querySelector("code") || block;
     const fit = lines - 2; // A code block's padding and margins take about two lines.
     if (fit < MESSAGE_PREVIEW_PART_MIN_LINES) return false;
-    clip_text(code, code.textContent.split("\n").slice(0, fit).join("\n").length, true);
+    clip_text(code, code.textContent.split("\n", fit).join("\n").length, true, stats, part);
     return true;
   }
   if (tag === "UL" || tag === "OL") {
@@ -2750,7 +2834,7 @@ function clip_block(block, area, room) {
   }
   if (tag === "P" || tag === "BLOCKQUOTE") {
     if (lines < MESSAGE_PREVIEW_PART_MIN_LINES) return false;
-    clip_text(block, characters_within(block.textContent, lines * (tag === "P" ? area.width : area.width - 35)));
+    clip_text(block, characters_within(block.textContent, lines * (tag === "P" ? area.width : area.width - 35)), false, stats, part);
     return true;
   }
   return false;
@@ -2760,12 +2844,10 @@ function clip_block(block, area, room) {
  * Put back the rows an excerpt cut from its last table, hidden: a table's columns are as wide as all its rows need, so
  * without them the table changed width on expanding (user 2026-11-18, #4885).
  */
-function keep_table_columns(fragment, html) {
+function keep_table_columns(fragment, source) {
   const tables = fragment.querySelectorAll("table");
   if (!tables.length) return;
-  const source = document.createElement("template");
-  source.innerHTML = html;
-  const whole = source.content.querySelectorAll("table")[tables.length - 1];
+  const whole = source.content.querySelectorAll("table")[tables.length - 1].cloneNode(true);
   const clipped = tables[tables.length - 1], shown = clipped.querySelectorAll("tr").length;
   const rows = [...whole.querySelectorAll("tr")];
   if (rows.length <= shown) return;
@@ -2777,15 +2859,19 @@ function keep_table_columns(fragment, html) {
  * Fold a message too tall for this screen: keep whole blocks from its start while they fit the excerpt's height, then
  * whatever part of the next block can still be read on its own, so the excerpt never ends inside a structure.
  */
-function build_answer_preview(message, area) {
+function build_answer_preview(message, area, stats) {
   const full = { truncated: false, html: message.rendered_text };
   if (message.kind === "receipt") return full;
   const template = document.createElement("template");
   template.innerHTML = message.rendered_text;
-  const height = estimated_blocks_height(template.content, area.width);
+  // Once the fold is certain, skip the suffix and reuse the measurements of
+  // the prefix when deciding where to cut. These nodes never enter the cache.
+  const heights = new Map();
+  const height = estimated_blocks_height(template.content, area.width, heights, area.limit);
   if (height <= area.limit) return full;
   const parts = [...template.content.childNodes].filter((node) => node.nodeType === Node.ELEMENT_NODE || node.textContent.trim());
-  const part_height = (node) => node.nodeType === Node.ELEMENT_NODE ? estimated_block_height(node, area.width) : estimated_text_height(node.textContent, area.width);
+  const part_height = (node) => heights.get(node) ?? (node.nodeType === Node.ELEMENT_NODE
+    ? estimated_block_height(node, area.width) : estimated_text_height(node.textContent, area.width));
   let used = 0, index = 0;
   for (; index < parts.length; index += 1) {
     const next = part_height(parts[index]);
@@ -2794,8 +2880,9 @@ function build_answer_preview(message, area) {
   }
   if (index >= parts.length) return full;
   const cut = parts[index];
-  const partial = cut.nodeType === Node.ELEMENT_NODE && (clip_block(cut, area, area.keep_height - used)
-    || (used < area.keep_height / 2 && clip_block(cut, area, area.keep_height * MESSAGE_PREVIEW_STRETCH - used)));
+  const complete = template.cloneNode(true);
+  const partial = cut.nodeType === Node.ELEMENT_NODE && (clip_block(cut, area, area.keep_height - used, stats, index)
+    || (used < area.keep_height / 2 && clip_block(cut, area, area.keep_height * MESSAGE_PREVIEW_STRETCH - used, stats, index)));
   const range = document.createRange();
   if (partial) range.setStartAfter(cut); else range.setStartBefore(cut);
   range.setEnd(template.content, template.content.childNodes.length);
@@ -2806,12 +2893,10 @@ function build_answer_preview(message, area) {
   if (!template.content.textContent.trim()) {
     // The first block alone is taller than the excerpt and cannot be clipped whole: fall back to characters.
     template.innerHTML = message.rendered_text;
-    clip_text(template.content, characters_within(template.content.textContent, area.keep_height / MESSAGE_LINE_PX * area.width));
+    clip_text(template.content, characters_within(template.content.textContent, area.keep_height / MESSAGE_LINE_PX * area.width), false, stats, "full");
   }
-  keep_table_columns(template.content, message.rendered_text);
+  keep_table_columns(template.content, complete);
   // Keep shared blocks (especially live visual slots) in the DOM across both states.
-  const complete = document.createElement("template");
-  complete.innerHTML = message.rendered_text;
   const excerpt = [...template.content.children];
   for (const [position, block] of [...complete.content.children].entries()) {
     const folded = excerpt[position];
@@ -2833,8 +2918,8 @@ function build_answer_preview(message, area) {
 // Keep offsets, day dividers and navigation on one snapshot during a desktop
 // history scroll. Only a pure append may wait: a prepend, replacement or
 // withdrawal must reach the current window. The controller always stays live.
-const question_layout = computed(() => questionLayout(view.value.source_filter
-  ? free_layout.value.filter(matches_filter) : free_layout.value));
+const question_layout = computed(previous => questionLayout(view.value.source_filter
+  ? free_layout.value.filter(matches_filter) : free_layout.value, previous));
 const transcript_messages = computed((previous) => {
   const layout = question_layout.value.rows;
   if (view.value.source_filter) return layout;
@@ -2933,7 +3018,11 @@ let peek_serial = 0;
 onBeforeUnmount(() => { peek_serial += 1; });
 watch(() => room.value?.id, () => { peek_serial += 1; peek_origin.value = null; }, { flush: "sync" });
 // The transcript is on screen as the main tab or as one pane of a desktop split view (ChannelWorkspace.vue).
-const messages_shown = computed(() => view.value.tab === "discussion" || view.value.split === "discussion");
+const messages_shown = computed(() => !props.covered && (view.value.tab === "discussion" || view.value.split === "discussion"));
+// A narrow resize can hide the side pane one patch before the controller receives its new split choice.
+function can_measure_transcript() {
+  return messages_shown.value && !conversation.value?.classList.contains("is-pane-hidden");
+}
 watch(messages_shown, (shown) => { if (!shown) peek_serial += 1; }, { flush: "sync" });
 /** Show one message in place in the full transcript, keeping the first origin while the reader follows further references.
  * `way_back: false` shows it without the 返回原位置 pill (the room switch already has its own way back). */
@@ -3383,7 +3472,8 @@ const window_offsets = computed(() => {
   const offsets = [0], positions = new Map();
   for (const message of transcript_messages.value) {
     positions.set(message.id, offsets.length - 1);
-    offsets.push(offsets.at(-1) + (row_heights.get(message.id) ?? ESTIMATED_ROW_HEIGHT));
+    const estimate = message.withdrawn && !message.slot_card ? WITHDRAWN_ROW_HEIGHT : ESTIMATED_ROW_HEIGHT;
+    offsets.push(offsets.at(-1) + (row_heights.get(message.id) ?? estimate));
   }
   return { offsets, positions };
 });
@@ -3410,22 +3500,17 @@ const settled_window = stable_computed(() => {
   const height = window_height.value || ESTIMATED_ROW_HEIGHT * 3;
   const focus = positions.get(window_focus.value);
   const top = focus == null ? Math.max(0, offsets[count] - height) : offsets[focus];
-  const opening_room = open_min_rows.value < WINDOW_MIN_ROWS;
-  const margin = height * (opening_room ? 0.5 : WINDOW_OVERSCAN);
-  let start = Math.max(0, row_at(offsets, top - margin), (focus ?? count - 1) - Math.floor(WINDOW_MAX_ROWS / 2));
+  const margin = height * WINDOW_OVERSCAN;
   const bottom = focus == null ? top + height : Math.max(top + height, offsets[focus + 1]);
+  // Reserve space for the visible rows before splitting the remaining budget between the two margins.
+  // At the tail all of the budget can be used above the last row.
+  const visible_end = focus == null ? count : row_at(offsets, bottom) + 1;
+  const earliest = focus == null ? count - WINDOW_MAX_ROWS
+    : Math.min(focus, Math.max(focus - Math.floor(WINDOW_MAX_ROWS / 2), visible_end - WINDOW_MAX_ROWS));
+  let start = Math.max(0, row_at(offsets, top - margin), earliest);
   let end = Math.min(count, Math.max(start + 1, row_at(offsets, bottom + margin) + 1), start + WINDOW_MAX_ROWS);
-  const min_rows = Math.min(count, open_min_rows.value);
-  if (opening_room && end - start > min_rows) {
-    if (focus == null) {
-      start = Math.max(0, end - min_rows);
-    } else {
-      const before_rows = Math.floor((min_rows - 1) / 2);
-      start = Math.max(0, Math.min(start, focus - before_rows));
-      end = Math.min(count, start + min_rows);
-      if (end - start < min_rows) start = Math.max(0, end - min_rows);
-    }
-  } else if (end - start < min_rows) {
+  const min_rows = Math.min(count, WINDOW_MIN_ROWS);
+  if (end - start < min_rows) {
     if (focus == null) {
       end = count;
       start = Math.max(0, end - min_rows);
@@ -3439,202 +3524,181 @@ const settled_window = stable_computed(() => {
   return { start, end, before: Math.max(0, snap_device_pixel(offsets[start])), after: Math.max(0, snap_device_pixel(offsets[count] - offsets[end])) };
 });
 
-// Keep the visible anchor mounted through settlement, then retire only surplus rows.
-const open_min_rows = ref(WINDOW_OPEN_MIN_ROWS);
-const GROW_FRAME_BUDGET_MS = 7;
+// settled_window is a destination, never an instruction to mount an entire page in one patch.
+// Keep one contiguous span so both spacers remain exact and keyed cards survive reversals.
+const mounted_span = shallowRef({ start: 0, end: 0 });
+const render_window = stable_computed(() => {
+  if (gesture_window.value) return gesture_window.value.range;
+  if (is_share.value) return settled_window.value;
+  const { start, end } = mounted_span.value;
+  const { offsets } = window_offsets.value;
+  return { start, end, before: snap_device_pixel(offsets[start] || 0),
+    after: snap_device_pixel(offsets.at(-1) - (offsets[end] ?? offsets.at(-1))) };
+});
+const GROW_FRAME_BUDGET_MS = 4;
 const GROW_INPUT_YIELD_MS = 180;
-let grow_frame = 0;
-let grow_resume_timer = 0;
-let grow_paused_until = 0;
-let grow_last_batch_ms = 0;
-let grow_step = Math.min(WINDOW_OPEN_STEP, 4);
-let grow_token = 0;
+let grow_token = 0, grow_frame = 0, grow_resume_timer = 0, grow_paused_until = 0;
+let grow_step = 1, grow_batch = null, scroll_direction = 0, last_window_top = 0;
+let retained_span = null;
 function cancel_open_rows() {
-  grow_token += 1;
+  grow_token++;
   cancelAnimationFrame(grow_frame);
-  grow_frame = 0;
-  if (grow_resume_timer) {
-    clearTimeout(grow_resume_timer);
-    grow_resume_timer = 0;
-  }
-}
-function schedule_grow_resume(delay_ms) {
-  if (grow_resume_timer) clearTimeout(grow_resume_timer);
-  grow_resume_timer = setTimeout(() => {
-    grow_resume_timer = 0;
-    if (open_min_rows.value >= WINDOW_MIN_ROWS || !transcript_messages.value.length) return;
-    if (reader_busy() || performance.now() < grow_paused_until) {
-      schedule_grow_resume(120);
-      return;
-    }
-    if (!grow_frame) grow_frame = requestAnimationFrame(grow_rows);
-  }, Math.max(16, delay_ms));
+  clearTimeout(grow_resume_timer);
+  grow_frame = grow_resume_timer = 0;
+  grow_batch = null;
 }
 function pause_open_rows_for_input() {
-  if (open_min_rows.value >= WINDOW_MIN_ROWS) return;
   grow_paused_until = performance.now() + GROW_INPUT_YIELD_MS;
-  cancel_open_rows();
-  schedule_grow_resume(GROW_INPUT_YIELD_MS);
 }
-function finish_open_rows() {
-  cancel_open_rows();
-  if (open_min_rows.value < WINDOW_MIN_ROWS) open_min_rows.value = WINDOW_MIN_ROWS;
-}
-function grow_rows() {
-  grow_frame = 0;
-  if (open_min_rows.value >= WINDOW_MIN_ROWS) return;
-  const count = transcript_messages.value.length;
-  if (!count) return;
-  if (open_min_rows.value >= count) {
-    open_min_rows.value = WINDOW_MIN_ROWS;
-    return;
-  }
-  if (reader_busy() || performance.now() < grow_paused_until) {
-    schedule_grow_resume(120);
-    return;
-  }
-  const token = grow_token;
-  const batch_started = performance.now();
-  const before_rows = open_min_rows.value;
-  const step = Math.max(1, Math.min(WINDOW_OPEN_STEP, grow_step));
-  const element = transcript.value;
-  const marker = transcript_end.value;
-  const keep_tail = Boolean(element && marker && follow_tail.value && !prepend_anchor && !toggle_hold && !reader_busy() && !glide.isAnimating());
-  const before_top = keep_tail ? marker.getBoundingClientRect().top : 0;
-  open_min_rows.value = Math.min(WINDOW_MIN_ROWS, open_min_rows.value + step);
-  // Align before paint using the exact fractional delta of the bottom marker,
-  // avoiding scrollHeight integer rounding drift when older rows prepend above the viewport.
-  nextTick(() => {
+function schedule_growth(token) {
+  if (token !== grow_token || grow_frame || grow_resume_timer || grow_batch || !messages_shown.value || is_share.value) return;
+  const { start, end } = mounted_span.value, target = settled_window.value;
+  // Don't evict the last couple of rows only to recreate them on the next short reversal.
+  if (start <= target.start && end >= target.end
+      && target.start - start <= REVERSAL_ROWS && end - target.end <= REVERSAL_ROWS) return;
+  if (reader_scrolling.value && (!SCROLL_ANCHORING || prepend_anchor
+      || (start <= target.start && end >= target.end))) return;
+  grow_frame = requestAnimationFrame(() => {
     if (token !== grow_token) return;
-    if (keep_tail && element === transcript.value && marker.isConnected && follow_tail.value && !prepend_anchor && !toggle_hold && !reader_busy() && !glide.isAnimating()) {
-      // Record newly mounted rows synchronously before ResizeObserver runs so estimates stay aligned.
-      let heights_changed = false;
-      for (const row of element.children) {
-        if (row.dataset.transcriptRow == null) continue;
-        const id = row_id(row.dataset.transcriptRow);
-        const measured = snap_device_pixel(row.getBoundingClientRect().height);
-        if (measured && measured !== row_heights.get(id)) {
-          row_heights.set(id, measured);
-          heights_changed = true;
-        }
-      }
-      if (heights_changed) height_revision.value += 1;
-      if (!sent_position && !element.querySelector(".channel-empty")) {
-        const room = visual_tail_room(element);
-        const threshold = SCROLL_ANCHORING ? device_pixel() * 0.5 : 0.5;
-        if (!(element.scrollTop <= 0 && room <= 0) && Math.abs(room) > threshold) {
-          write_scroll(element, Math.max(0, element.scrollTop + room));
-        }
-      } else {
-        const drift = marker.getBoundingClientRect().top - before_top;
-        if (Math.abs(drift) > (SCROLL_ANCHORING ? device_pixel() * 0.5 : 0.5)) write_scroll(element, element.scrollTop + drift);
-      }
+    grow_frame = 0;
+    // A current gesture may need its leading buffer now. Unrelated input wins over idle filling.
+    const delay = grow_paused_until - performance.now();
+    if (delay > 0 && !reader_scrolling.value && !realign_jump && aligning_jump == null) {
+      grow_resume_timer = setTimeout(() => { grow_resume_timer = 0; schedule_growth(token); }, delay);
+      return;
     }
-    const dur = performance.now() - batch_started;
-    grow_last_batch_ms = dur;
-    if (dur > GROW_FRAME_BUDGET_MS) {
-      grow_step = Math.max(1, Math.floor(step / 2));
-    } else if (dur < GROW_FRAME_BUDGET_MS * 0.5 && step < WINDOW_OPEN_STEP) {
-      grow_step = Math.min(WINDOW_OPEN_STEP, step + 1);
-    }
-    if (is_perf_recording()) {
-      mark_perf("grow-rows", dur, `rows=${open_min_rows.value}/${WINDOW_MIN_ROWS} (+${step})`, {
-        from: before_rows,
-        to: open_min_rows.value,
-        step,
-        target: WINDOW_MIN_ROWS,
-        budget_ms: GROW_FRAME_BUDGET_MS,
+    grow_rows(token);
+  });
+}
+// The observer runs after style/layout. For removals without a resize use the Vue commit time.
+function finish_grow_batch(finished = performance.now()) {
+  const batch = grow_batch;
+  if (!batch) return;
+  grow_batch = null;
+  cancelAnimationFrame(grow_frame);
+  grow_frame = 0;
+  const dur = finished - batch.started;
+  grow_step = dur > GROW_FRAME_BUDGET_MS ? 1 : dur < GROW_FRAME_BUDGET_MS / 2
+    ? Math.min(WINDOW_OPEN_STEP, batch.step + 1) : batch.step;
+  if (is_perf_recording()) mark_perf("grow-rows", dur, `rows=${batch.to}/${batch.target}`, {
+    from: batch.from, to: batch.to, step: batch.step, target: batch.target, budget_ms: GROW_FRAME_BUDGET_MS,
+  });
+  if (dur > GROW_FRAME_BUDGET_MS && !reader_scrolling.value && !(realign_jump && lower_spacer_visible())) {
+    grow_frame = requestAnimationFrame(() => { grow_frame = 0; schedule_growth(batch.token); });
+  } else schedule_growth(batch.token);
+}
+function grow_rows(token) {
+  if (!can_measure_transcript() || gesture_window.value || prepend_anchor || (!SCROLL_ANCHORING && reader_busy())) return;
+  // A scroll callback queued behind this batch would force layout immediately after the Vue patch.
+  // Sample the old DOM once first. A new focal row outside the span is seeded by start_open_rows.
+  if (scroll_frame) {
+    cancelAnimationFrame(scroll_frame);
+    flush_track_scroll();
+  }
+  const target = settled_window.value, current = mounted_span.value;
+  let { start, end } = current;
+  const focus = window_offsets.value.positions.get(window_focus.value);
+  if (focus != null && (focus < start || focus >= end)) return;
+  const before = start - target.start, after = target.end - end;
+  // Actual short rows can expose the lower spacer, even on an upward jump. Fill it before overscan.
+  const forward = after > 0 && (before <= 0 || lower_spacer_visible() || scroll_direction > 0
+    || (!scroll_direction && after >= before));
+  // Trim the distant edge as we advance. Keep a little extra for reversals, never the whole fling.
+  if (forward) {
+    end += Math.min(after, grow_step);
+    start = Math.max(start, end - WINDOW_MAX_ROWS, Math.min(start + grow_step, target.start - REVERSAL_ROWS));
+  } else if (before > 0) {
+    start -= Math.min(before, grow_step);
+    end = Math.min(end, start + WINDOW_MAX_ROWS, Math.max(end - grow_step, target.end + REVERSAL_ROWS));
+  } else if (!reader_busy()) {
+    if (before < -REVERSAL_ROWS) start += Math.min(-before - REVERSAL_ROWS, 2);
+    else if (after < -REVERSAL_ROWS) end -= Math.min(-after - REVERSAL_ROWS, 2);
+  }
+  if (start === current.start && end === current.end) return;
+  const step = Math.max(Math.abs(start - current.start), Math.abs(end - current.end));
+  const batch = grow_batch = { token, started: performance.now(), step, from: current.end - current.start,
+    to: end - start, target: target.end - target.start };
+  mounted_span.value = { start, end };
+  nextTick(() => {
+    if (grow_batch !== batch) return;
+    if (start >= current.start && end <= current.end) finish_grow_batch();
+    // A hidden/zero-size row may not notify. Never block the next batch on that notification.
+    else {
+      const committed = performance.now();
+      grow_frame = requestAnimationFrame(() => {
+        if (grow_batch === batch) finish_grow_batch(committed);
       });
-    }
-    if (open_min_rows.value < WINDOW_MIN_ROWS && !grow_frame && !grow_resume_timer) {
-      if (reader_busy() || performance.now() < grow_paused_until) {
-        schedule_grow_resume(120);
-      } else if (grow_last_batch_ms > GROW_FRAME_BUDGET_MS) {
-        grow_frame = requestAnimationFrame(() => {
-          if (token !== grow_token) return;
-          grow_frame = requestAnimationFrame(grow_rows);
-        });
-      } else {
-        grow_frame = requestAnimationFrame(grow_rows);
-      }
     }
   });
 }
-function start_open_rows() {
+function lower_spacer_visible() {
+  const element = transcript.value, spacer = after_window.value;
+  return element && spacer && spacer.getBoundingClientRect().top < element.getBoundingClientRect().bottom;
+}
+function start_open_rows([room_id, rows, focus, shown, target], [old_room, old_rows]) {
   cancel_open_rows();
-  grow_step = Math.min(WINDOW_OPEN_STEP, 4);
-  grow_last_batch_ms = 0;
-  grow_paused_until = 0;
-  const count = transcript_messages.value.length;
-  // Mount the initial window in one pass when WebKit lacks native scroll anchoring or the room fits in WINDOW_MIN_ROWS,
-  // avoiding multi-frame post-paint prepend bounces on refresh and room switches.
-  if (!SCROLL_ANCHORING || (count && count <= WINDOW_MIN_ROWS)) {
-    open_min_rows.value = WINDOW_MIN_ROWS;
-    return;
+  if (is_share.value) return;
+  const { offsets, positions } = window_offsets.value;
+  const anchor = positions.get(focus) ?? rows.length - 1;
+  let { start, end } = mounted_span.value;
+  if (room_id !== old_room || !rows.length) {
+    start = end = 0;
+    grow_paused_until = scroll_direction = last_window_top = 0;
+    grow_step = 1;
+  } else if (retained_span) {
+    ({ start, end } = retained_span);
+  } else if (rows !== old_rows) {
+    // A prepend shifts every index. Retain the old cards by id, including when one edge was withdrawn.
+    const first = positions.get(old_rows?.[start]?.id), last = positions.get(old_rows?.[end - 1]?.id);
+    const size = end - start;
+    start = first ?? (last == null ? 0 : Math.max(0, last + 1 - size));
+    end = last == null ? (first == null ? 0 : Math.min(rows.length, start + size)) : last + 1;
+    if (focus == null && end + 1 === rows.length) end++;
   }
-  open_min_rows.value = WINDOW_OPEN_MIN_ROWS;
-  if (count) grow_frame = requestAnimationFrame(() => { grow_frame = requestAnimationFrame(grow_rows); });
+  retained_span = null;
+  // After aligning a jump, the reading line can lie just above the destination. Moving
+  // the focus back one row must preserve the viewport that has already been filled.
+  if (start < end && rows === old_rows && room_id === old_room) {
+    if (anchor < start && start - anchor <= WINDOW_FIRST_PAINT_MAX) {
+      start = anchor;
+      end = Math.min(end, start + WINDOW_MAX_ROWS);
+    } else if (anchor >= end && anchor - end < WINDOW_FIRST_PAINT_MAX) {
+      end = anchor + 1;
+      start = Math.max(start, end - WINDOW_MAX_ROWS);
+    }
+  }
+  if (rows.length && (anchor < start || anchor >= end || end - start > WINDOW_MAX_ROWS)) {
+    // First paint covers the viewport. Limit expensive unknown cards, but count measured
+    // or compact rows by their pixel height instead of stopping after four short notices.
+    const height = window_height.value || ESTIMATED_ROW_HEIGHT * 3;
+    if (focus == null || !positions.has(focus)) {
+      end = rows.length;
+      start = Math.max(target.start, row_at(offsets, offsets[end] - height));
+    } else {
+      const first = row_at(offsets, offsets.at(-1) - height);
+      start = Math.max(target.start, Math.min(first, anchor));
+      end = Math.min(target.end, row_at(offsets, offsets[start] + height) + 1);
+    }
+    let unknown = 0;
+    for (let i = anchor; i < end; i++) {
+      if (!rows[i].withdrawn && !row_heights.has(rows[i].id) && ++unknown > WINDOW_FIRST_PAINT_MAX) { end = i; break; }
+    }
+    for (let i = anchor - 1; i >= start; i--) {
+      if (!rows[i].withdrawn && !row_heights.has(rows[i].id) && ++unknown > WINDOW_FIRST_PAINT_MAX) { start = i + 1; break; }
+    }
+    grow_step = 1;
+  }
+  if (start !== mounted_span.value.start || end !== mounted_span.value.end) mounted_span.value = { start, end };
+  if (shown && rows.length) schedule_growth(grow_token);
 }
 onMounted(() => {
   document.addEventListener("pointerdown", pause_open_rows_for_input, { passive: true, capture: true });
   document.addEventListener("wheel", pause_open_rows_for_input, { passive: true, capture: true });
 });
-watch(current_room_id, start_open_rows, { flush: "sync", immediate: true });
-watch(() => transcript_messages.value.length, (count, before) => {
-  if (!before && count && open_min_rows.value < WINDOW_MIN_ROWS && !grow_frame) {
-    if (!SCROLL_ANCHORING || count <= WINDOW_MIN_ROWS) {
-      open_min_rows.value = WINDOW_MIN_ROWS;
-      return;
-    }
-    grow_frame = requestAnimationFrame(() => { grow_frame = requestAnimationFrame(grow_rows); });
-  }
-});
 onBeforeUnmount(() => {
   cancel_open_rows();
   document.removeEventListener("pointerdown", pause_open_rows_for_input, { capture: true });
   document.removeEventListener("wheel", pause_open_rows_for_input, { capture: true });
-});
-
-const retiring = shallowRef(null);
-let trim_frame = 0;
-function cancel_trim() {
-  cancelAnimationFrame(trim_frame);
-  trim_frame = 0;
-  retiring.value = null;
-}
-function trim_rows() {
-  const { start, end } = render_window.value;
-  const target = settled_window.value;
-  if (reader_scrolling.value || (start === target.start && end === target.end)) return cancel_trim();
-  retiring.value = { start: Math.min(start + 2, target.start), end: Math.max(end - 2, target.end) };
-  trim_frame = requestAnimationFrame(trim_rows);
-}
-watch(transcript_messages, cancel_trim, { flush: "sync" });
-onBeforeUnmount(cancel_trim);
-
-// Keep recently passed rows mounted during a desktop gesture. A short reversal
-// then reuses the cards (including code and images) without mounting them again.
-// Trim back to the usual overscan at rest. WebKit owns its gesture range separately.
-const render_window = computed((previous) => {
-  const range = gesture_window.value?.range ?? settled_window.value;
-  const kept = retiring.value;
-  if (kept && !reader_scrolling.value && kept.start < range.end && kept.end > range.start) {
-    const start = Math.min(kept.start, range.start), end = Math.max(kept.end, range.end);
-    if (end - start <= WINDOW_MAX_ROWS) {
-      const { offsets } = window_offsets.value;
-      return { start, end, before: snap_device_pixel(offsets[start]), after: snap_device_pixel(offsets.at(-1) - offsets[end]) };
-    }
-  }
-  if (!SCROLL_ANCHORING || is_share.value || !reader_scrolling.value || !previous
-      || previous.end <= range.start || previous.start >= range.end) return range;
-  const { offsets } = window_offsets.value;
-  const extra = window_height.value * WINDOW_OVERSCAN;
-  const start = Math.min(range.start, Math.max(previous.start, range.end - WINDOW_MAX_ROWS,
-    row_at(offsets, offsets[range.start] - extra)));
-  const end = Math.max(range.end, Math.min(previous.end, start + WINDOW_MAX_ROWS,
-    row_at(offsets, offsets[range.end] + extra) + 1));
-  if (start === range.start && end === range.end) return range;
-  return { start, end, before: snap_device_pixel(offsets[start]), after: snap_device_pixel(offsets.at(-1) - offsets[end]) };
 });
 const top_topic_visible = computed(() => !order_mode && (gesture_window.value?.topic
   ?? (!view_query.value && !view_source_filter.value && !topic_anchor.value && !view.value.has_earlier && render_window.value.start === 0)));
@@ -3659,7 +3723,7 @@ function notify_history_error(error) {
 /** Sample the displayed row before Vue patches in the earlier page. */
 function visible_anchor() {
   const element = transcript.value;
-  if (!element?.clientHeight) return null;
+  if (!can_measure_transcript() || !element?.clientHeight) return null;
   const top = reading_top(element);
   const rows = element.querySelectorAll("[data-transcript-row]");
   const row = [...rows].find((item) => item.getBoundingClientRect().bottom > top);
@@ -3686,7 +3750,7 @@ watch([() => view.value.messages, current_room_id, view_query, view_source_filte
 /** Restore before tracking reads the new scroll geometry, including at scrollTop=0 and on WebKit. */
 function restore_prepend() {
   const anchor = prepend_anchor, element = transcript.value;
-  if (!anchor || !element || reader_busy()) return;
+  if (!anchor || !element || !messages_shown.value || reader_busy()) return;
   prepend_anchor = null;
   earlier_intent = false;
   const id = CSS.escape(String(fold_target(anchor.id) ?? anchor.id));
@@ -3694,6 +3758,7 @@ function restore_prepend() {
   const card = card_element(element, anchor.id) ?? row;
   if (card) scroll_by_drift(element, card.getBoundingClientRect().top - anchor.top);
   reading_position?.mark();
+  schedule_growth(grow_token);
   track_scroll();
 }
 
@@ -3707,18 +3772,15 @@ function read_earlier(from_transcript = false) {
   }).finally(() => nextTick(() => { if (earlier_loading === job) earlier_loading = null; }));
 }
 
-function maybe_load_earlier(element) {
-  const margin = Math.max(LOAD_EARLIER_MARGIN, Math.round(element.clientHeight * 2.5));
-  if (!earlier_intent || element.scrollTop > margin || prepend_anchor) return;
+function maybe_load_earlier(element, height) {
+  if (!earlier_intent || prepend_anchor || !messages_shown.value) return;
+  const margin = Math.max(LOAD_EARLIER_MARGIN, Math.round((height ?? element.clientHeight) * 2.5));
+  if (element.scrollTop > margin) return;
   earlier_intent = false;
   read_earlier(true);
 }
-/** Keep a mounted leading row at its actual offset; use the frozen estimates only inside a spacer. */
-function gesture_leading_row(rows, range, offsets, top, first, last) {
-  if (top >= first && top < last) {
-    const index = rows.findIndex((row) => row.getBoundingClientRect().bottom > top);
-    if (index >= 0) return { start: range.start + index, before: range.before + rows[index].getBoundingClientRect().top - first };
-  }
+/** Estimate the destination of a scrollbar jump into an unmounted spacer. */
+function gesture_leading_row(range, offsets, top, first, last) {
   const above = top < first;
   const edge = above ? range.start : range.end;
   const edge_top = above ? first : last;
@@ -3731,25 +3793,45 @@ function gesture_leading_row(rows, range, offsets, top, first, last) {
 function track_webkit_gesture(element) {
   if (SCROLL_ANCHORING || is_share.value || !reader_scrolling.value || !drawn_history || !after_window.value) return;
   const { range, history, offsets } = drawn_history;
-  const rows = [...element.querySelectorAll("[data-transcript-row]")];
-  if (!rows.length || rows.length !== range.end - range.start) return;
   const top = reading_top(element), bottom = element.getBoundingClientRect().bottom;
-  const first = rows[0].getBoundingClientRect().top;
+  const first_row = element.querySelector("[data-transcript-row]");
+  if (!first_row) return;
+  const first = first_row.getBoundingClientRect().top;
   const last = after_window.value.getBoundingClientRect().top;
-  if ((top >= first || range.start === 0) && (bottom <= last || range.end >= history.length)) return;
-  const { start, before, pixel } = gesture_leading_row(rows, range, offsets, top, first, last);
-  const end_pixel = pixel == null ? offsets[range.end] + bottom - last : pixel + bottom - top;
-  const end = Math.min(history.length, Math.max(start + 1, row_at(offsets, end_pixel) + 1), start + WINDOW_MAX_ROWS);
+  const margin = bottom - top;
+  const up = range.start > 0 && (top < first || (scroll_direction < 0 && top - first < margin));
+  const down = range.end < history.length && (bottom > last || (scroll_direction > 0 && last - bottom < margin));
+  if (!up && !down) return;
+  let { start, end, before } = range;
+  if (top >= last || bottom <= first) {
+    // A scrollbar jump beyond the mounted span needs a new viewport, not all intervening rows.
+    const leading = gesture_leading_row(range, offsets, top, first, last);
+    start = leading.start;
+    before = leading.before;
+    end = Math.min(history.length, start + WINDOW_FIRST_PAINT_MAX, row_at(offsets, leading.pixel + margin) + 1);
+  } else if (up && (!down || scroll_direction < 0)) {
+    start--;
+    before = Math.max(0, before - (offsets[start + 1] - offsets[start]));
+    end = Math.min(end, start + WINDOW_MAX_ROWS);
+  } else {
+    end++;
+    start = Math.max(start, end - WINDOW_MAX_ROWS);
+    if (start > range.start) {
+      const next = first_row.nextElementSibling;
+      if (!next) return;
+      before += next.getBoundingClientRect().top - first;
+    }
+  }
   if (start === range.start && end === range.end) return;
   // Rows mounted above an exposed spacer take their estimated places, but their real heights differ (an action line is
   // ~40px against the 200px estimate), so the card the reader saw below the spacer moved by the difference. Mid-fling that
   // threw the page 150–350px back every few frames and an upward swipe got nowhere (2026-11-28 recording, #15517). The
   // spacer above takes the difference instead: scrollTop stays the fling's, and that card stays where it was.
-  const kept = top < first && start < range.start && end > range.start ? rows[0] : null;
+  const kept = start < range.start && end > range.start ? first_row : null;
   const next = { ...drawn_history, range: { start, end, before, after: offsets.at(-1) - offsets[end] } };
   gesture_window.value = next;
   nextTick(() => {
-    if (kept?.isConnected && gesture_window.value === next) {
+    if (messages_shown.value && kept?.isConnected && gesture_window.value === next) {
       const pixel = device_pixel();
       const moved = Math.round((kept.getBoundingClientRect().top - first) / pixel) * pixel;
       const adjusted = Math.max(0, before - moved);
@@ -3761,14 +3843,15 @@ function track_webkit_gesture(element) {
 }
 
 /** Retarget only when the reader nears the edge of the overscan, so ordinary scrolls keep the DOM intact. */
-function track_window(element, near_end, top) {
+function track_window(element, near_end, top, height) {
   if (is_share.value || (!SCROLL_ANCHORING && reader_busy())) return;
   const { start, end } = render_window.value;
   if (near_end && !reader_busy()) { window_focus.value = null; return; }
   const first = before_window.value?.getBoundingClientRect().bottom ?? top;
   const last = after_window.value?.getBoundingClientRect().top ?? top;
-  const height = element.clientHeight;
-  if ((!start || top - first > height) && (end === transcript_messages.value.length || last - top > height * 2)) return;
+  const ahead = scroll_direction < 0 ? 1.5 : 0.75;
+  const behind = scroll_direction > 0 ? 2.5 : 1.75;
+  if ((!start || top - first > height * ahead) && (end === transcript_messages.value.length || last - top > height * behind)) return;
   const { offsets } = window_offsets.value;
   // Inside the window, real DOM positions are more accurate than estimates for newly mounted rows.
   const rows = [...element.querySelectorAll("[data-transcript-row]")];
@@ -3798,7 +3881,7 @@ function shift_window(element, id, inside, estimated) {
   nextTick(() => {
     if (webkit_shift !== shift) return;
     webkit_shift = null;
-    if (element !== transcript.value || reader_busy()) return;
+    if (!messages_shown.value || element !== transcript.value || reader_busy()) return;
     const row = element.querySelector('[data-transcript-row="' + CSS.escape(String(shift.id)) + '"]');
     if (row) {
       const rect = row.getBoundingClientRect();
@@ -3851,8 +3934,51 @@ function write_scroll(element, top) {
 }
 // The last position the page wrote, kept until a scroll of someone else's: its scroll event records no reading position.
 let own_top = null;
+// Track the nodes that actually animate. The document flag remains the shared JS signal,
+// but toggling it no longer invalidates styles on every possible (usually idle) indicator.
+const ambient_selector = [
+  ".channel-room-dot", ".pb-dot", ".analytics-live-dot", ".channel-working-jump > .channel-jump-tick",
+  ".moss-avatar.is-running", ".moss-window-card-lamp", ".moss-window-tab-dot", ".island-dot",
+  ".working-char", ".working-dot", ".card-pet-breath", ".card-pet-body", ".card-pet-body-box",
+  ".card-pet-shadow", ".card-pet-eyes", ".card-pet-eye", ".card-pet-zzz", ".pet-own-eye-shape",
+  ".preview-loading-page > span", ".channel-sidebar .animate-pulse", ".channel-inspector .animate-pulse",
+].join(",");
+const ambient_nodes = new Set();
+function register_ambient(node) {
+  if (!node?.matches?.(ambient_selector)) return;
+  ambient_nodes.add(node);
+  node.toggleAttribute("data-reader-paused", reader_scrolling.value);
+}
+function ambient_changed(event) {
+  if (event.type === "animationstart") register_ambient(event.target);
+  else if (ambient_nodes.delete(event.target)) event.target.removeAttribute("data-reader-paused");
+}
+const ambient_events = ["animationstart", "animationend", "animationcancel"];
+onMounted(() => {
+  for (const name of ambient_events) document.addEventListener(name, ambient_changed, true);
+  // The sidebar may predate this pane. Seed it once after layout, never during scroll input.
+  const seed = new ResizeObserver(() => {
+    seed.disconnect();
+    for (const animation of document.getAnimations?.() || []) {
+      if (animation.animationName) register_ambient(animation.effect?.target);
+    }
+  });
+  seed.observe(document.documentElement);
+  stop_ambient_seed = () => seed.disconnect();
+});
+let stop_ambient_seed;
+onBeforeUnmount(() => {
+  stop_ambient_seed?.();
+  for (const name of ambient_events) document.removeEventListener(name, ambient_changed, true);
+  for (const node of ambient_nodes) node.removeAttribute("data-reader-paused");
+  ambient_nodes.clear();
+});
 /** Broadcast active transcript scrolling so ambient animations and deferrable background ticks stand aside. */
 function set_global_reader_scrolling(active) {
+  for (const node of ambient_nodes) {
+    node.toggleAttribute("data-reader-paused", active && node.isConnected);
+    if (!node.isConnected) ambient_nodes.delete(node);
+  }
   if (typeof document !== "undefined") {
     document.documentElement?.toggleAttribute?.("data-reader-scrolling", active);
   }
@@ -3866,8 +3992,6 @@ function mark_reader_scroll() {
   if (touch_active) { touch_scrolled = true; touch_at = last_scroll_at; }
   if (!reader_scrolling.value) {
     reader_scrolling.value = true;
-    cancel_trim();
-    finish_open_rows();
     transcript.value?.setAttribute("data-reader-scrolling", "");
     set_global_reader_scrolling(true);
   }
@@ -3897,7 +4021,7 @@ function release_reader() {
   }
   if (reader_scrolling.value) {
     // A reversal may have stopped on a retained row outside the smaller range.
-    if (SCROLL_ANCHORING && !is_share.value && !follow_tail.value && render_window.value !== settled_window.value) {
+    if (messages_shown.value && !is_share.value && !follow_tail.value) {
       // A prepended page can move every index while v-memo still shows the old DOM.
       // Only retain rows actually mounted, never the new occupants of the old indices.
       const mounted = element?.querySelectorAll("[data-transcript-row]");
@@ -3905,13 +4029,12 @@ function release_reader() {
         const { positions } = window_offsets.value;
         const start = positions.get(row_id(mounted[0].dataset.transcriptRow));
         const last = positions.get(row_id(mounted[mounted.length - 1].dataset.transcriptRow));
-        if (start != null && last - start + 1 === mounted.length) retiring.value = { start, end: last + 1 };
+        if (start != null && last - start + 1 === mounted.length) retained_span = { start, end: last + 1 };
       }
       if (!prepend_anchor) {
         const anchor = visible_anchor();
         if (anchor) window_focus.value = anchor.id;
       }
-      if (retiring.value) trim_frame = requestAnimationFrame(() => { trim_frame = requestAnimationFrame(trim_rows); });
     }
     reader_scrolling.value = false;
     cached_topbar_height = NaN;
@@ -3922,13 +4045,16 @@ function release_reader() {
     // Relayed images wait for this before taking their size (web/app.js load_relay_media).
     element?.dispatchEvent(new Event("reader-settled"));
   }
+  if (!messages_shown.value) { follow_pending = true; return; }
   reading_position?.settle();
   if (follow_pending) { follow_pending = false; follow_messages(); }
   if (keep_pending) keep_reading();
   apply_row_measurements();
-  if (element?.clientHeight) nextTick(() => {
+  if (element) nextTick(() => {
+    if (!messages_shown.value) return;
     if (prepend_anchor) restore_prepend();
-    else { keep_reading(); track_scroll(); }
+    else { keep_reading(); queue_track_scroll(); }
+    schedule_growth(grow_token);
   });
 }
 // Unlike incoming activity, a changed display preference must refresh even a held scroll snapshot.
@@ -3963,7 +4089,7 @@ function transcript_memo(memo) {
  */
 function keep_reading() {
   const element = transcript.value;
-  if (SCROLL_ANCHORING || !element || !reading_position || follow_tail.value || toggle_hold || prepend_anchor || webkit_shift) return;
+  if (!messages_shown.value || SCROLL_ANCHORING || !element || !reading_position || follow_tail.value || toggle_hold || prepend_anchor || webkit_shift) return;
   if (reader_busy() || glide.isAnimating()) { keep_pending = true; if (reader_busy()) arm_settle(); return; }
   keep_pending = false;
   scroll_by_drift(element, reading_position.drift());
@@ -3993,7 +4119,7 @@ function scroll_by_drift(element, drift) {
 }
 /** Apply measurements after user scrolling, keeping spacer estimates stable during a gesture. */
 function apply_row_measurements() {
-  if (reader_busy() || (!row_heights_stale && !row_measurements.size)) return;
+  if (!can_measure_transcript() || reader_busy() || (!row_heights_stale && !row_measurements.size)) return;
   let changed = row_heights_stale;
   if (row_heights_stale) {
     const element = transcript.value;
@@ -4023,7 +4149,7 @@ function sync_row_width(element) {
 }
 const resize_rows = new ResizeObserver((entries) => {
   const element = transcript.value;
-  if (!element?.clientHeight || !element.clientWidth) return;
+  if (!can_measure_transcript() || !element?.clientHeight || !element.clientWidth) return;
   sync_row_width(element);
   for (const entry of entries) {
     const target = entry.target;
@@ -4033,6 +4159,7 @@ const resize_rows = new ResizeObserver((entries) => {
     row_measurements.set(row_id(target.dataset.transcriptRow), snap_device_pixel(raw_height));
   }
   apply_row_measurements();
+  finish_grow_batch();
 });
 onMounted(() => { if (!is_share.value && transcript.value) resize_rows.observe(transcript.value); });
 // Vue `<script setup>` only registers camelCase `v*` bindings as template directives (`v-measure-row`).
@@ -4208,7 +4335,9 @@ function update_room_viewports(entries) {
     void reveal_reading_position();
   }
 }
-const viewport_observer = new ResizeObserver(update_room_viewports);
+const viewport_observer = new ResizeObserver(entries => {
+  if (messages_shown.value) update_room_viewports(entries);
+});
 watch([message_map, transcript], (targets, previous) => {
   if (targets[0] !== previous[0]) { nav_scroll.value = 0; nav_height.value = 0; nav_measured = false; }
   targets.forEach((target, index) => {
@@ -4257,37 +4386,55 @@ function message_nodes(element) {
 }
 onBeforeUnmount(() => card_observer?.disconnect());
 
+watch([current_room_id, transcript_messages, window_focus, messages_shown, settled_window, reader_scrolling],
+  start_open_rows, { immediate: true });
 /** Polling follows new messages only while the reader is near the end. */
 function track_scroll(capture = false) {
+  if (!can_measure_transcript()) { follow_pending = true; return; }
+  if (aligning_jump === jump_align_token) return;
   const element = transcript.value;
   // Mid-glide the distance to the end is the glide's, not the reader's; following stays on.
-  if (!element || !element.clientHeight || glide.isAnimating() || (follow_frame && !reader_busy()) || toggle_hold || webkit_shift) return;
+  if (!element || glide.isAnimating() || (follow_frame && !reader_busy()) || toggle_hold || webkit_shift) return;
+  const height = element.clientHeight;
+  if (!height) return;
+  if (element.scrollTop !== last_window_top) {
+    if (own_top === null && written_top === null && reader_busy()) {
+      scroll_direction = Math.sign(element.scrollTop - last_window_top);
+    }
+    last_window_top = element.scrollTop;
+  }
   track_webkit_gesture(element);
   if (prepend_anchor) return;
-  maybe_load_earlier(element);
+  maybe_load_earlier(element, height);
   // After a resize the cards have rewrapped; until the reading position is restored this scrollTop is not the reader's.
   if (reading_position?.stale()) return;
   const top = reading_top(element);
   if (capture && (own_top === null || element.scrollTop !== own_top)) reading_position?.capture(top);
-  if (SCROLL_ANCHORING || !reader_busy()) window_height.value = element.clientHeight;
+  if (SCROLL_ANCHORING || !reader_busy()) window_height.value = height;
   release_visual_tail_space(element);
   const destination = follow_destination(element);
-  send_clipped.value = element.scrollHeight - element.clientHeight - destination > 1;
+  send_clipped.value = element.scrollHeight - height - destination > 1;
   const distance = destination - element.scrollTop - visual_tail_space;
   if (distance <= 1) toggle_pinned_end = false;
-  const near_end = !visual_tail_space && distance < (toggle_pinned_end ? 1 : FOLLOW_TAIL_THRESHOLD);
+  // A clamped jump has not necessarily reached the real end. Keep its focal row until measured.
+  const correcting = realign_jump && !reader_busy();
+  const near_end = !correcting && !visual_tail_space && distance < (toggle_pinned_end ? 1 : FOLLOW_TAIL_THRESHOLD);
   if (!near_end && follow_tail.value && !moved_by_hand && !reader_busy() && performance.now() < settle_until && jump_target.value == null && awaiting_jump == null) {
     queue_follow_scroll();
     return;
   }
   // A share is growing downward in local batches, not receiving new replies. Do not follow its temporary bottom.
   follow_tail.value = near_end && (!is_share.value || share_limit.value >= transcript_messages.value.length);
-  track_window(element, near_end, top);
-  const bounds = element.getBoundingClientRect();
-  const messages = message_nodes(element);
+  if (!correcting) track_window(element, near_end, top, height);
+  const messages = near_end && jump_target.value == null ? null : message_nodes(element);
   const target = jump_target.value != null && messages.find((item) => Number(item.dataset.messageId) === jump_target.value);
-  if (target && target.getBoundingClientRect().bottom > top && target.getBoundingClientRect().top < bounds.bottom) {
+  // Cache the line while the pane is visible. Switching rooms later from a hidden tab must not measure it.
+  const room_id = current_room_id.value;
+  if (near_end) room_reading.delete(room_id);
+  const target_rect = target && target.getBoundingClientRect();
+  if (target_rect && target_rect.bottom > top && target_rect.top < element.getBoundingClientRect().bottom) {
     active_message.value = jump_target.value;
+    if (!near_end) room_reading.set(room_id, { room_id, id: active_message.value, offset: target_rect.top - top, scroll_top: element.scrollTop });
     return;
   }
   jump_target.value = null;
@@ -4297,41 +4444,47 @@ function track_scroll(capture = false) {
     return;
   }
   // Cards run top to bottom, so a binary search finds the first one reaching the reading line in a few measurements.
-  let low = 0, high = messages.length;
+  let low = 0, high = messages.length, card_top = 0;
   while (low < high) {
     const middle = (low + high) >> 1;
-    if (messages[middle].getBoundingClientRect().bottom > top + READING_OFFSET) high = middle;
+    const rect = messages[middle].getBoundingClientRect();
+    if (rect.bottom > top + READING_OFFSET) { high = middle; card_top = rect.top; }
     else low = middle + 1;
   }
   active_message.value = messages[low] ? Number(messages[low].dataset.messageId) : null;
+  if (messages[low]) room_reading.set(room_id, { room_id, id: active_message.value, offset: card_top - top, scroll_top: element.scrollTop });
 }
 
 // Scroll events can outnumber frames; measuring once per frame keeps the reading position current without stalling the scroll.
 let scroll_frame = 0, capture_scroll = false;
 function schedule_track_scroll() {
+  if (!messages_shown.value) return;
   note_scroll();
   capture_scroll = true;
   queue_track_scroll();
 }
+function flush_track_scroll() {
+  scroll_frame = 0;
+  const capture = capture_scroll;
+  capture_scroll = false;
+  track_scroll(capture);
+}
 function queue_track_scroll() {
-  if (!scroll_frame) scroll_frame = requestAnimationFrame(() => {
-    scroll_frame = 0;
-    const capture = capture_scroll;
-    capture_scroll = false;
-    track_scroll(capture);
-  });
+  if (!scroll_frame) scroll_frame = requestAnimationFrame(flush_track_scroll);
 }
 onBeforeUnmount(() => cancelAnimationFrame(scroll_frame));
 
 // Rotation and window resizes rewrap every card; reopen the message being read, or the end while following it.
 let reading_position = null;
-onMounted(() => {
-  const element = transcript.value;
-  if (!element) return;
+// The anchor helper owns a ResizeObserver that measures before calling take_resize.
+// Disconnect it while covered, so even its first clientHeight read cannot force layout.
+watch([transcript, () => props.covered], ([element, covered], _, onCleanup) => {
+  if (!element || covered) return;
   reading_position = keep_reading_position(element, {
     reading_top: () => reading_top(element), stick_bottom: () => false, after_restore: track_scroll,
-    can_write: () => !reader_busy(),
+    can_write: () => messages_shown.value && !reader_busy(),
     take_resize: () => {
+      if (!messages_shown.value) { follow_pending = true; return true; }
       if (toggle_hold) { toggle_hold.align_notes?.(); return true; }
       if (!follow_tail.value && !glide.isAnimating()) return false;
       follow_resized_transcript(element);
@@ -4340,8 +4493,11 @@ onMounted(() => {
     },
     shared_frame: true,
   });
-});
-onBeforeUnmount(() => reading_position?.disconnect());
+  onCleanup(() => {
+    reading_position.disconnect();
+    reading_position = null;
+  });
+}, { flush: "post" });
 onBeforeUnmount(() => {
   clearTimeout(settle_timer);
   if (reader_scrolling.value) set_global_reader_scrolling(false);
@@ -4377,7 +4533,7 @@ function stop_glide() {
 }
 /** Guard tiny tail-follow writes against integer scrollHeight/clientHeight rounding jitter. */
 function follow_needs_scroll(element, target) {
-  if (!sent_position && transcript_end.value && !element.querySelector(".channel-empty")) {
+  if (!sent_position && transcript_end.value && !transcript_end.value.previousElementSibling?.classList.contains("channel-empty")) {
     const room = visual_tail_room(element);
     if (element.scrollTop <= 0 && room <= 0) return false;
     return Math.abs(room) > (SCROLL_ANCHORING ? device_pixel() * 0.5 : 0.5);
@@ -4392,6 +4548,7 @@ function queue_follow_scroll(value = null) {
     follow_frame = 0;
     const element = transcript.value, spring_top = glide_top;
     glide_top = null;
+    if (!messages_shown.value) { follow_pending = true; return; }
     if (!element || !follow_tail.value || prepend_anchor || toggle_hold) return;
     if (reader_busy()) { follow_pending = true; arm_settle(); return; }
     const animating = glide.isAnimating();
@@ -4409,6 +4566,7 @@ glide.on("change", (value) => { if (glide.isAnimating()) queue_follow_scroll(val
 
 /** A resize must update the same destination as a send, without jumping ahead of its active glide. */
 function follow_resized_transcript(element) {
+  if (!can_measure_transcript()) { follow_pending = true; return; }
   if (!follow_tail.value || toggle_hold) return;
   if (reader_busy()) { follow_pending = true; arm_settle(); return; }
   const destination = follow_destination(element);
@@ -4421,6 +4579,7 @@ function follow_resized_transcript(element) {
 glide.on("animationComplete", () => {
   glide_goal = null;
   set_send_gliding(false);
+  if (!messages_shown.value) { follow_pending = true; return; }
   const element = transcript.value;
   const bottom = element && follow_destination(element);
   if (element && follow_tail.value && Math.abs(element.scrollTop - bottom) > device_pixel()) queue_follow_scroll();
@@ -4432,6 +4591,7 @@ glide.on("animationCancel", () => { glide_goal = null; set_send_gliding(false); 
 /** Reveal saved messages without interrupting a reader of earlier records; `smooth` glides there on the send spring. */
 async function follow_messages(smooth = false) {
   await nextTick();
+  if (!can_measure_transcript()) { follow_pending = true; return; }
   const element = transcript.value;
   if (prepend_anchor || (toggle_hold && smooth !== true)) return;
   // A reader scrolling near the end is still scrolling: the follow waits until they stop (release_reader). Only the glide
@@ -4441,7 +4601,7 @@ async function follow_messages(smooth = false) {
     if (window_focus.value != null) {
       window_focus.value = null;
       await nextTick();
-      if (element !== transcript.value || !follow_tail.value) return;
+      if (!messages_shown.value || element !== transcript.value || !follow_tail.value) return;
       if (before_window.value?.getBoundingClientRect().bottom > element.getBoundingClientRect().bottom) {
         write_scroll(element, Math.max(0, follow_destination(element) - element.clientHeight));
       }
@@ -4459,10 +4619,10 @@ async function follow_messages(smooth = false) {
       }
     } else queue_follow_scroll();
   }
-  if (open_min_rows.value < WINDOW_MIN_ROWS) queue_track_scroll();
-  else track_scroll();
+  queue_track_scroll();
 }
 watch([() => view.value.messages, free_working_slots, free_failures], () => {
+  if (!messages_shown.value) { follow_pending = true; return; }
   // The scroll handler already measures the reading line once per frame.
   // Do not force another layout just after patching an incoming snapshot.
   if (SCROLL_ANCHORING && !is_share.value && reader_scrolling.value) {
@@ -4581,6 +4741,7 @@ watch(view, (current, previous) => {
   for (const card of added) start_send_entry(card.id);
   const id = added.at(-1)?.id;
   if (!id) return;
+  realign_jump = null;
   follow_tail.value = true;
   moved_by_hand = false;
   sent_position = { id };
@@ -4596,6 +4757,7 @@ watch(view, (current, previous) => {
 // transcript back to its newest cards and refilled it, so the page collapsed and jumped after every send.
 watch([() => view.value.room?.id, () => view.value.query, () => view.value.source_filter, () => (view.value.authors || []).join(","), () => (view.value.card_kinds || []).join(",")], () => {
   jump_align_token += 1;
+  realign_jump = null;
   jump_target.value = null;
   active_message.value = null;
   locating.value = null;
@@ -4631,7 +4793,7 @@ watch([() => view.value.room?.id, () => view.value.query, () => view.value.sourc
   transcript.value?.style.removeProperty("--preload-pad");
   // Another room or filter opens its newest window without inheriting the previous scroll hold.
   release_reader();
-  nextTick(() => sync_composer_height());
+  nextTick(request_composer_measure);
 });
 /** Place the transcript at its end before the first painted frame when opening a room. */
 function align_tail_now() {
@@ -4644,17 +4806,32 @@ function align_tail_now() {
 }
 watch([() => view.value.tab, messages_shown], ([, shown], [, was_shown]) => {
   reset_preview();
-  if (shown && !was_shown) {
-    sync_composer_height();
-    align_tail_now();
+  if (!shown && was_shown) {
+    if (reader_scrolling.value) release_reader();
+    follow_pending = true;
+  } else if (shown && !was_shown) {
+    follow_pending = false;
+    request_composer_measure();
+    if (prepend_anchor) restore_prepend();
+    else if (follow_tail.value) align_tail_now();
+    else { keep_reading(); queue_track_scroll(); }
   }
 }, { flush: "post" });
 // Each room keeps its reading place while another room is open, MOSS's windows included (#24119): the card on the
 // reading line and how far its top sits from that line. A room left at its end reopens at its end as before.
 const pending_reading = ref(view.value.room?.id ? room_reading.get(view.value.room.id) || null : null);
+watch(() => props.covered, covered => {
+  if (!covered) return;
+  // track_scroll already saved the visible card and offset. Don't read a hidden
+  // pane to save it again. Recheck newly wrapped rows when the cover goes away.
+  row_heights_stale = true;
+  if (!follow_tail.value && !pending_reading.value) {
+    pending_reading.value = room_reading.get(current_room_id.value) || null;
+  }
+}, { flush: "sync" });
 function save_room_reading(room_id) {
   const element = transcript.value;
-  if (!room_id || !element) return;
+  if (!room_id || !element || !messages_shown.value || element.closest(".is-pane-hidden")) return;
   const distance = element.scrollHeight - element.clientHeight - element.scrollTop;
   if (follow_tail.value || (!visual_tail_space && distance < FOLLOW_TAIL_THRESHOLD)) {
     room_reading.delete(room_id);
@@ -4683,9 +4860,9 @@ watch(() => view.value.room?.id, (next, previous) => {
   pending_reading.value = next ? room_reading.get(next) || null : null;
 }, { flush: "sync" });
 watch(
-  () => [pending_reading.value, view.value.room?.id, view.value.messages_loading, view.value.messages.length],
+  () => [pending_reading.value, view.value.room?.id, view.value.messages_loading, view.value.messages.length, messages_shown.value],
   async ([spot, current_id, loading, count]) => {
-    if (!spot || spot.room_id !== current_id || loading || !count) return;
+    if (!messages_shown.value || !spot || spot.room_id !== current_id || loading || !count) return;
     pending_reading.value = null;
     await nextTick();
     if (view.value.room?.id !== current_id) return;
@@ -4721,14 +4898,14 @@ async function toggle_answer(message, event) {
   if (collapsing) expanded_answers.value.delete(message.id);
   else expanded_answers.value.add(message.id);
   reset_preview();
-  await nextTick();
-  if (toggle_hold !== hold) return;
-  const drift = anchor.getBoundingClientRect().top - top;
-  if (anchor.isConnected && drift) write_scroll(transcript.value, transcript.value.scrollTop + drift);
   await new Promise(requestAnimationFrame);
   if (toggle_hold !== hold) return;
+  if (messages_shown.value && anchor.isConnected) {
+    const drift = anchor.getBoundingClientRect().top - top;
+    if (drift) write_scroll(transcript.value, transcript.value.scrollTop + drift);
+  }
   toggle_hold = null;
-  track_scroll();
+  queue_track_scroll();
 }
 
 /** Locate either a normal message card or a slot card (working, queued, failed, stopped) in the rendered transcript. */
@@ -4745,6 +4922,8 @@ function card_element(element, id) {
 /** Bring message `id` on screen and focus it; `keep_focus` leaves focus where it is (the find bar keeps its box). */
 async function jump_to(id, { keep_focus = false, offset = READING_OFFSET } = {}) {
   const token = ++jump_align_token;
+  scroll_direction = 0;
+  realign_jump = null;
   awaiting_jump = null;
   const requested = id;
   if (!view.value.messages.some((message) => message.id === id) && !window_offsets.value.positions.has(id)
@@ -4771,11 +4950,15 @@ async function jump_to(id, { keep_focus = false, offset = READING_OFFSET } = {})
   webkit_shift = null;
   if (reader_scrolling.value) release_reader();
   stop_glide();
+  scroll_direction = 0;
+  grow_paused_until = 0;
   moved_by_hand = true;
   follow_tail.value = false;
+  aligning_jump = token;
   window_focus.value = id;
-  await nextTick();
-  if (token !== jump_align_token) return;
+  await new Promise(requestAnimationFrame);
+  if (aligning_jump === token) aligning_jump = null;
+  if (token !== jump_align_token || !messages_shown.value) return;
   const element = transcript.value;
   const row = element?.querySelector('[data-transcript-row="' + CSS.escape(String(id)) + '"]');
   const nested = requested !== id ? row?.querySelector('[data-message-id="' + CSS.escape(String(requested)) + '"]') : null;
@@ -4795,20 +4978,32 @@ async function jump_to(id, { keep_focus = false, offset = READING_OFFSET } = {})
     if (Math.abs(next - element.scrollTop) > device_pixel()) write_scroll(element, next);
   };
   align();
-  // Layout can settle after mounting nearby rows; re-align unless the reader has moved on.
-  const realign = (remaining) => requestAnimationFrame(() => {
-    if (token !== jump_align_token || !message.isConnected || reader_busy()) return;
+  // The first resize may only prepend an offscreen row. Keep correcting through viewport fill,
+  // including the final resize which releases a scroll clamped by the estimated tail.
+  let elapsed = false;
+  const correct = realign_jump = () => {
+    if (token !== jump_align_token || !message.isConnected || !can_measure_transcript() || reader_busy()) {
+      realign_jump = null;
+      return;
+    }
     align();
-    track_scroll();
-    if (remaining > 1) realign(remaining - 1);
-  });
-  realign(4);
+    if (elapsed && (mounted_span.value.end >= settled_window.value.end || !lower_spacer_visible())) {
+      realign_jump = null;
+      queue_track_scroll();
+    }
+  };
+  // A fully mounted window may not resize again. Release the correction even in that case.
+  setTimeout(() => {
+    elapsed = true;
+    if (realign_jump === correct) correct();
+  }, 160);
   debug_log?.("jump", { message: id, phase: "landed", actual: element.scrollTop });
   if (typeof id === "number" && !keep_focus) message.focus({ preventScroll: true });
   if (located_id === requested) { located_id = null; flash_located(message); }
-  track_scroll();
+  queue_track_scroll();
 }
 let jump_align_token = 0;
+let aligning_jump = null, realign_jump = null;
 
 function clear_locating(id) {
   if (locating.value !== id) return;
@@ -4916,6 +5111,7 @@ function resume_tracking(event) {
   clear_locating(awaiting_jump ?? awaiting_member_locate);
   awaiting_jump = awaiting_member_locate = null;
   jump_align_token += 1;
+  realign_jump = null;
   if (is_scroll_input) jump_target.value = null;
 }
 
@@ -5193,6 +5389,7 @@ function return_to_latest() {
   prepend_anchor = null;
   awaiting_jump = null;
   jump_align_token += 1;
+  realign_jump = null;
   follow_messages();
 }
 
@@ -5289,6 +5486,7 @@ function fit_editor() {
 }
 let editor_width = 0;
 const editor_observer = new ResizeObserver(([entry]) => {
+  if (!messages_shown.value || !entry.contentRect.width) { editor_width = 0; return; }
   if (Math.round(entry.contentRect.width) === editor_width) return;
   editor_width = Math.round(entry.contentRect.width);
   fit_editor();
@@ -5307,29 +5505,47 @@ let composer_height = -1;
 let dock_overflowing = false;
 /** Measure the composer dock and keep the transcript's bottom clearance in sync; ignore hidden (0px) layouts. */
 function sync_composer_height(dock = composer_dock.value) {
-  if (!dock || !dock.offsetHeight) return;
+  if (!dock || dock.closest?.(".is-pane-hidden")) return;
+  const dock_height = dock.offsetHeight;
+  if (!dock_height) return;
   // The question card floats: the dock stays see-through down to the card's lower edge and turns solid only below it.
   const card = dock.querySelector(".question-card");
   const float = card ? Math.ceil(card.getBoundingClientRect().bottom - dock.getBoundingClientRect().top) : 0;
+  // Read all geometry before touching style, including the overflow correction.
+  const scroll_height = dock.scrollHeight;
+  const overflowing = scroll_height > dock.clientHeight + 1;
+  const overflow_top = Math.min(0, parseFloat(getComputedStyle(dock).marginTop) || 0);
+  const height = Math.ceil((dock_height + overflow_top) / COMPOSER_ROOM_STEP) * COMPOSER_ROOM_STEP;
+  const reset_scroll = !overflowing && dock.scrollTop;
   dock.style.setProperty("--channel-float-height", `${float}px`);
   // When the keyboard first caps the dock below its content, open on the draft's end and the send key instead of the
   // files above; do not pull the dock back down once the user has scrolled it themselves.
-  const overflowing = dock.scrollHeight > dock.clientHeight + 1;
   dock.classList?.toggle("is-overflowing", overflowing);
   if (overflowing && !dock_overflowing && dock.contains(document.activeElement)) {
-    dock.scrollTop = dock.scrollHeight;
-  } else if (!overflowing && dock.scrollTop) {
+    dock.scrollTop = scroll_height;
+  } else if (reset_scroll) {
     dock.scrollTop = 0;
   }
   dock_overflowing = overflowing;
-  const overflow_top = Math.min(0, parseFloat(getComputedStyle(dock).marginTop) || 0);
-  const height = Math.ceil((dock.offsetHeight + overflow_top) / COMPOSER_ROOM_STEP) * COMPOSER_ROOM_STEP;
   if (height === composer_height) return;
   composer_height = height;
-  dock.parentElement?.style.setProperty("--channel-composer-height", `${height}px`);
-  if (transcript.value) follow_resized_transcript(transcript.value);
+  const element = transcript.value;
+  if (element) {
+    element.style.paddingBottom = `calc(${height}px + var(--visual-tail-space, 0px))`;
+    follow_resized_transcript(element);
+  }
 }
-const dock_observer = new ResizeObserver(([entry]) => sync_composer_height(entry.target));
+const dock_observer = new ResizeObserver(([entry]) => {
+  if (can_measure_transcript() && entry.contentRect.width) sync_composer_height(entry.target);
+});
+// A switch can change the floating question without changing the dock's height.
+// Request one post-layout sample together with any pending resize, before paint.
+function request_composer_measure() {
+  const dock = composer_dock.value;
+  if (!dock || !can_measure_transcript()) return;
+  dock_observer.unobserve(dock);
+  dock_observer.observe(dock);
+}
 onMounted(() => composer_dock.value && dock_observer.observe(composer_dock.value));
 /** On a phone the comment sheet is at least as tall as the composer, so it covers it whole (two input boxes never show at once). */
 function docked_sheet_style() {
@@ -5347,18 +5563,23 @@ function docked_sheet_style() {
 // (2026-11-17 recording); both run once they stop (release_reader). A send glide keeps its course, retargeted to the
 // end as it moves, so it lands at the end rather than where the end was when it set out.
 const growth_observer = new ResizeObserver(() => {
+  if (!can_measure_transcript()) { follow_pending = true; return; }
   const element = transcript.value;
   if (!element) return;
   if (toggle_hold) { toggle_hold.align_notes?.(); return; }
+  if (realign_jump) { realign_jump(); return; }
   if (glide.isAnimating()) { if (follow_tail.value) glide.set(follow_destination(element)); return; }
   if (!follow_tail.value) { keep_reading(); return; }
   follow_resized_transcript(element);
 });
-const group_observer = new MutationObserver(() => {
-  growth_observer.disconnect();
-  for (const group of transcript.value?.children || []) growth_observer.observe(group);
+const group_observer = new MutationObserver(records => {
+  for (const record of records) {
+    for (const node of record.removedNodes) if (node.nodeType === 1) growth_observer.unobserve(node);
+    for (const node of record.addedNodes) if (node.nodeType === 1) growth_observer.observe(node);
+  }
 });
 function follow_visual_resize() {
+  if (!messages_shown.value) return;
   const element = transcript.value;
   if (!element || !follow_tail.value || prepend_anchor || toggle_hold || reader_busy() || glide.isAnimating()) return;
   const target = follow_destination(element);
@@ -5372,6 +5593,7 @@ onMounted(() => {
   group_observer.observe(transcript.value, { childList: true });
 });
 onBeforeUnmount(() => {
+  realign_jump = null;
   transcript.value?.removeEventListener("codiscuss-visual-resized", follow_visual_resize);
   group_observer.disconnect();
   growth_observer.disconnect();
@@ -5720,6 +5942,22 @@ const KEY_TIP_UI = { content: "channel-key-tip" };
 const CHAT_MESSAGE_UI = { root: () => "relative w-full scroll-mt-4 sm:scroll-mt-6", header: "channel-message-header", container: "channel-message-container", body: "channel-message-body" };
 const armed_cards = reactive(new Set());
 const menu_open_id = ref(0);
+watch(current_room_id, () => { menu_open_id.value = 0; }, { flush: "sync" });
+// The portalled content lives through the exit animation, unlike the trigger's open flag.
+// Keep the modal shield tied to that lifetime without a body-wide :has() selector.
+let mounted_menus = 0;
+const CardMenuShield = {
+  setup() {
+    const shell = transcript.value?.closest(".channel-shell");
+    if (shell) {
+      if (++mounted_menus === 1) shell.setAttribute("data-card-menu", "");
+      onBeforeUnmount(() => {
+        if (--mounted_menus === 0) shell.removeAttribute("data-card-menu");
+      });
+    }
+    return () => null;
+  },
+};
 /** Renders its slot as is: the stand-in for a tooltip on a card no mouse has entered. */
 const BareSlot = (_props, { slots }) => slots.default?.();
 function arm_card(id, event) {
@@ -5755,7 +5993,7 @@ function cached_card_attachments(message) {
   }
   return cached.value;
 }
-function message_card(message) {
+function message_card(message, menu_open = menu_open_id.value === message.id) {
   const execution = answer_execution(message);
   const reports = execution_reports.value.get(message.id);
   const edited = editing.value.id === message.id;
@@ -5791,7 +6029,7 @@ function message_card(message) {
     delivered_files: execution?.delivered_files, notes_count: execution?.notes, steps: execution?.steps,
     reports: reports || NO_ITEMS,
     report_failures,
-    armed: armed_cards.has(message.id), menu_open: menu_open_id.value === message.id, locate: view_source_filter.value,
+    armed: armed_cards.has(message.id), menu_open, locate: view_source_filter.value,
     // Only the owner rates a host dispatch.
     rate_dispatch: Boolean(message.host_dispatch && view.value.access?.can_manage && !is_share.value),
     basis_expanded: expanded_basis.has(message.id),
@@ -5831,10 +6069,12 @@ function cached_card(message) {
   const key = `${room.value?.id || ""}:${message.id}`;
   let entry = card_cache.get(key);
   if (entry?.message !== message) {
+    // Only the old and new menu owners need to rebuild their card and action list.
+    const menu_open = computed(() => menu_open_id.value === message.id);
     entry = {
       message,
       card: computed((previous) => {
-        const next = message_card(message);
+        const next = message_card(message, menu_open.value);
         return previous && same_value(previous.deps, next.deps) ? previous : next;
       }),
     };
@@ -6654,7 +6894,7 @@ function copy_message(message) { act("copy", `${view.value.room_site}/r/${room.v
             </div>
             <LiveClock v-slot="{ now }"><span class="channel-message-provenance channel-working-time-top" :title="working_elapsed(message, now, { show_replaced: true })">{{ working_elapsed(message, now, { compact: true }) }}</span></LiveClock>
             <template v-if="can_manage && shows_progress(message) && message.execution_id">
-              <UDropdownMenu v-if="narrow" :items="[[{ label: t('私聊'), icon: 'i-lucide-message-square', onSelect: () => open_private_chat(act, message.author, message.execution_id) }]]" :content="{ align: 'end', sideOffset: 5 }" :ui="{ content: 'channel-menu channel-card-menu' }"><UButton icon="i-lucide-ellipsis" class="channel-corner-key channel-working-more-key" size="xs" variant="ghost" color="neutral" :aria-label="t('{value1} 的更多操作', { value1: bridge.display_name(message.author) })" /></UDropdownMenu>
+              <UDropdownMenu v-if="narrow" :items="[[{ label: t('私聊'), icon: 'i-lucide-message-square', onSelect: () => open_private_chat(act, message.author, message.execution_id) }]]" :content="{ align: 'end', sideOffset: 5 }" :ui="{ content: 'channel-menu channel-card-menu' }"><UButton icon="i-lucide-ellipsis" class="channel-corner-key channel-working-more-key" size="xs" variant="ghost" color="neutral" :aria-label="t('{value1} 的更多操作', { value1: bridge.display_name(message.author) })" /><template #content-top><CardMenuShield /></template></UDropdownMenu>
               <UTooltip v-else :text="t('私聊：查看它正在做什么')"><UButton icon="i-lucide-message-square" class="channel-private-chat-key channel-corner-key" size="xs" variant="ghost" color="neutral" :aria-label="t('私聊 {value1}：查看本次执行过程', { value1: bridge.display_name(message.author) })" @click="open_private_chat(act, message.author, message.execution_id)" /></UTooltip>
             </template>
           </div>
@@ -6941,7 +7181,7 @@ function copy_message(message) { act("copy", `${view.value.room_site}/r/${room.v
             <button v-if="card.can_branch && message.author !== '用户'" type="button" class="channel-toolbar-key" :title="t('从这里分支')" :aria-label="t('从这里分支')" @click="act('fork_room', message.id)"><UIcon name="i-lucide-git-branch" aria-hidden="true" /></button>
             <button v-if="card.can_take_back && !card.editing" type="button" class="channel-toolbar-key" :title="t('从这里回退')" :aria-label="t('从消息 #{value1} 回退', { value1: message.id })" aria-expanded="false" @click="start_edit(message)"><UIcon name="i-lucide-history" aria-hidden="true" /></button>
             <button v-if="card.can_retract && !card.editing" type="button" class="channel-toolbar-key channel-retract-key" :disabled="card.retracting" :title="t('撤回')" :aria-label="t('撤回 #{value1}', { value1: message.id })" @click="retract(message.id)"><UIcon :name="card.retracting ? 'i-lucide-loader-circle' : 'i-lucide-undo-2'" :class="{ 'animate-spin': card.retracting }" aria-hidden="true" /></button>
-            <UDropdownMenu v-if="card.armed" :open="card.menu_open" :items="card.actions" :content="{ align: narrow ? 'end' : 'start', sideOffset: 5, onCloseAutoFocus: menu_close_focus }" :ui="{ content: 'channel-menu channel-card-menu' }" @update:open="(open) => menu_open_id = open ? message.id : 0"><button type="button" class="channel-toolbar-key channel-more-key" :aria-label="t('消息 #{value1} 的更多操作', { value1: message.id })"><UIcon name="i-lucide-ellipsis" aria-hidden="true" /></button></UDropdownMenu>
+            <UDropdownMenu v-if="card.armed" :open="card.menu_open" :items="card.actions" :content="{ align: narrow ? 'end' : 'start', sideOffset: 5, onCloseAutoFocus: menu_close_focus }" :ui="{ content: 'channel-menu channel-card-menu' }" @update:open="(open) => menu_open_id = open ? message.id : 0"><button type="button" class="channel-toolbar-key channel-more-key" :aria-label="t('消息 #{value1} 的更多操作', { value1: message.id })"><UIcon name="i-lucide-ellipsis" aria-hidden="true" /></button><template #content-top><CardMenuShield /></template></UDropdownMenu>
             <button v-else type="button" class="channel-toolbar-key channel-more-key" :aria-label="t('消息 #{value1} 的更多操作', { value1: message.id })" aria-haspopup="menu" @click="open_card_menu(message.id)"><UIcon name="i-lucide-ellipsis" aria-hidden="true" /></button>
           </div></div></div></template>
         </UChatMessage>
@@ -7049,8 +7289,8 @@ function copy_message(message) { act("copy", `${view.value.room_site}/r/${room.v
       <!-- The same (empty) note line as the other MOSS windows' box, so the box sits at the same height in every window (§12.2). -->
       <div v-if="is_group_window" class="channel-composer-note" aria-hidden="true"></div>
     </div><div v-else class="channel-composer-column" :class="{ 'has-composer-rail': media_controls }" @dragover="bridge.drop_attachments" @dragleave="bridge.drop_attachments" @drop="bridge.drop_attachments" @paste="bridge.paste_attachments" @pointerdown="track_token_tap($event, view.attachment_drafts)" @focusin="snap_caret($event, view.attachment_drafts)" @focusout="cancel_token_tap" @keydown.capture="mention_keydown($event); attachment_shortcut($event); step_over_token($event, view.attachment_drafts)" @cut="select_cut_tokens($event, view.attachment_drafts)" @beforeinput="guard_token_edit($event, view.attachment_drafts)" @input.capture="hold_transcript" @input="release_transcript(); update_mention($event)" @click="snap_caret($event, view.attachment_drafts); update_mention($event)" @keyup="snap_caret($event, view.attachment_drafts); update_mention($event)" @select="update_mention" @compositionstart="cancel_token_tap(); mention_composition($event)" @compositionupdate="mention_composition" @compositionend="mention_composition" @scroll.capture="sync_mirror">
-      <UPopover :open="mention_open" :reference="mention_anchor" :content="{ side: 'top', align: 'start', sideOffset: 8, onOpenAutoFocus: keep_mention_focus, onCloseAutoFocus: keep_mention_focus }" :ui="{ content: 'channel-select-menu channel-mention-menu' }" @update:open="!$event && (mention_context = null)">
-        <template #content>
+      <Teleport v-if="mention_open" to="body">
+        <div v-mention-popup class="channel-select-menu channel-mention-menu bg-default shadow-lg rounded-md ring ring-default">
           <div class="channel-mention-heading"><span>{{ mention_heading }}</span><small>{{ t('↑↓ 选择 · Enter 确认') }}</small></div>
           <div id="channel-mention-list" ref="mention_list" role="listbox" :aria-label="mention_heading" class="channel-mention-list">
             <template v-for="(option, index) in mention_options" :key="option.key">
@@ -7115,8 +7355,8 @@ function copy_message(message) { act("copy", `${view.value.room_site}/r/${room.v
             <p v-else-if="mention_files_loading" class="channel-mention-empty flex items-center gap-2" role="status"><UIcon name="i-lucide-loader-circle" class="size-3 shrink-0 animate-spin" aria-hidden="true" />{{ t('正在读取项目目录…') }}</p>
             <p v-else-if="!mention_options.length" class="channel-mention-empty">{{ mention_context?.command ? t('没有匹配的工作流或技能') : project_directory ? t('没有匹配的成员或文件') : t('没有匹配的成员') }}</p>
           </div>
-        </template>
-      </UPopover>
+        </div>
+      </Teleport>
       <WeixinFailureNotice :room="room" />
       <QuestionCard v-if="room.free?.questions?.length" :questions="room.free.questions" />
       <!-- The queue tray stays tucked behind the box's top edge, not in the float above: detached, it read as a

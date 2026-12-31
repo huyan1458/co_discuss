@@ -1286,6 +1286,31 @@ class DiscussionTests(unittest.TestCase):
         self.assertEqual(status, 400)
         self.assertIn("unterminated character set", error["error"])
 
+    def test_search_rebinds_once_per_query_on_a_reused_connection(self):
+        """A grouped search shares its matcher across rooms, never across consecutive queries."""
+        if self.external:
+            self.skipTest("requires the local SQLite fixture")
+        from backend.room_search import search
+        from backend.server import MESSAGE_QUERY, search_scope
+
+        first = self.room["id"]
+        self.post("alpha", "search-first-alpha")
+        self.post("beta", "search-first-beta")
+        self.room = self.request("/api/rooms", {"title": "alpha", "goal": "second room"})[1]
+        second = self.room["id"]
+        self.post("alpha again", "search-second-alpha")
+        with closing(connect_db(self.database)) as db, patch.object(db, "create_function", wraps=db.create_function) as bind:
+            scopes = [({"room_id": room, "title": title}, search_scope(db, room, "", None))
+                      for room, title in ((first, "first"), (second, "alpha"))]
+            grouped = search(db, scopes, {"q": "alpha"}, MESSAGE_QUERY, True)
+            self.assertEqual(bind.call_count, 1)
+            self.assertEqual([group["room_id"] for group in grouped["rooms"]], [second, first])
+            single = search(db, scopes[:1], {"q": "beta"}, MESSAGE_QUERY, False)
+            self.assertEqual([hit["snippet"] for hit in single["matches"]], ["beta"])
+            again = search(db, scopes, {"q": "alpha"}, MESSAGE_QUERY, True)
+            self.assertEqual(again, grouped)
+            self.assertEqual(bind.call_count, 3)
+
     def test_search_matches_all_whitespace_separated_terms_in_one_result(self):
         """Both search scopes highlight every visible term in either order, without combining results."""
         texts = ["🐈 Grok 目前有哪些套餐？", "这个套餐支持 Grok", "只有 GROK", "只有套餐"]
@@ -1369,6 +1394,68 @@ class DiscussionTests(unittest.TestCase):
         self.assertEqual({item["id"] for item in page["messages"]}, {item["anchor_message_id"] for item in hits})
         legacy = self.request(base + "/messages?q=search-needle")[1]["messages"]
         self.assertNotIn(message_id, {item["id"] for item in legacy})
+
+    def test_search_preserves_relay_retry_anchors_across_index_upgrade_and_withdrawal(self):
+        """A failed second step and its retry share a root until their request is withdrawn."""
+        if self.external:
+            self.skipTest("requires the local SQLite fixture")
+        from backend.room_search import search
+        from backend.server import MESSAGE_QUERY, search_scope
+
+        self.runner_members.update(("Antigravity", "Claude"))
+        self.configure_host(start=False, experts={name: "cli" for name in ("Codex", "Antigravity", "Claude")})
+        room = self.room["id"]
+        base = f"/api/rooms/{room}"
+
+        def answer(name, **options):
+            status, saved = self.request(base + "/messages", {"author": name, "text": name,
+                "submission_id": f"relay-answer-{name}", **self.reserve_member(name), **options})
+            self.assertEqual(status, 201, saved)
+            return saved["message"]["id"]
+
+        root = self.post("接力", "search-relay-root")[1]["message"]["id"]
+        dispatch = answer("Codex", to=["Antigravity", "Claude"], sequential=True)
+        step = answer("Antigravity")
+        failed = self.reserve_member("Claude")["execution_id"]
+        url = f"{base}/executions/{failed}"
+        self.assertEqual(self.request(url, {"action": "fail", "reason": "step-hit failure"})[0], 200)
+        self.assertEqual(self.request(url, {"action": "retry"})[0], 200)
+        retry = self.reserve_member("Claude")["execution_id"]
+        self.assertEqual(self.request(f"{base}/executions/{retry}", {"action": "renew",
+            "notes": [{"seq": 1, "text": "step-hit progress"}]})[0], 200)
+        status, saved = self.request(base + "/messages", {"author": "Claude", "text": "完成",
+            "execution_id": retry, "submission_id": "relay-retry-answer"})
+        self.assertEqual(status, 201, saved)
+        answer_id = saved["message"]["id"]
+        with closing(connect_db(self.database)) as db, db:
+            self.assertIsNotNone(db.execute("SELECT 1 FROM free_relay_steps WHERE room_id=? AND batch_id=?",
+                                            (room, step)).fetchone())
+            db.execute("DROP INDEX free_relay_steps_batch")
+        path = "/search?q=step-hit"
+        original = self.request(base + path)[1]
+        self.assertEqual([(hit["execution_id"], hit["message_id"], hit["anchor_message_id"])
+                          for hit in original["matches"]], [(failed, step, root), (retry, answer_id, root)])
+        init_database(self.database, seed=False)
+        with closing(connect_db(self.database)) as db:
+            self.assertEqual([row["name"] for row in db.execute("PRAGMA index_info(free_relay_steps_batch)")],
+                             ["batch_id"])
+        self.assertEqual(self.request(base + path)[1], original)
+        self.assertEqual(self.request("/api" + path)[1]["rooms"][0]["matches"], original["matches"])
+        with closing(connect_db(self.database)) as db, db:
+            # During independent answers, only the reader's own executions up to the cutoff are visible.
+            for reader, cutoff, expected in (("Claude", dispatch, []), ("Antigravity", step, []),
+                                             ("Claude", step, [failed, retry])):
+                scope = search_scope(db, room, self.member_tokens[reader], cutoff)
+                for grouped in (False, True):
+                    result = search(db, [({}, scope)], {"q": "step-hit"}, MESSAGE_QUERY, grouped)
+                    self.assertEqual(result["total"], len(expected))
+                    if expected:
+                        hits = result["rooms"][0]["matches"] if grouped else result["matches"]
+                        self.assertEqual([hit["execution_id"] for hit in hits], expected)
+                        self.assertTrue(all(hit["message_id"] == step for hit in hits))
+            db.execute("INSERT INTO message_withdrawals(message_id,kind,created_at) VALUES (?,'rewound',0)", (step,))
+        for prefix in (base, "/api"):
+            self.assertEqual(self.request(prefix + path)[1]["total"], 0)
 
     def test_search_preserves_discussion_cutoff_and_excludes_internal_and_private_text(self):
         """Neither search endpoint can turn hidden content into matches or counts."""

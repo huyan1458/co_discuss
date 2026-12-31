@@ -1,6 +1,6 @@
 <script setup>
 import { format_clock_time } from "./timezone.js";
-import { computed, shallowRef, watch } from "vue";
+import { computed, nextTick, shallowRef, watch } from "vue";
 import { use_detail_popover } from "./detail-popover.js";
 import { t } from "./i18n.js";
 import { execution_stages, format_duration, PHASE_KINDS, PHASE_LABELS, row_breakdown } from "./timeline-model.js";
@@ -13,6 +13,19 @@ const props = defineProps({
   startedAt: Number,
 });
 const { open, content: popover_content, remember_trigger } = use_detail_popover();
+const activated = shallowRef(false);
+const trigger = shallowRef(null);
+// Mount Reka on activation. Bind the replacement button before measuring and listening for scroll.
+async function first_open(event) {
+  const focused = document.activeElement === event.currentTarget;
+  activated.value = true;
+  await nextTick();
+  if (!trigger.value) return;
+  if (focused) trigger.value.focus({ preventScroll: true });
+  remember_trigger({ currentTarget: trigger.value });
+  open.value = true;
+}
+
 const segments = shallowRef(null);
 const failed = shallowRef(false);
 const retry = shallowRef(0);
@@ -68,8 +81,9 @@ const percent = (share) => share < .01 ? "<1%" : `${Math.round(share * 100)}%`;
 </script>
 
 <template>
-  <UPopover v-model:open="open" :content="popover_content">
-    <button type="button" class="token-usage" @pointerdown="remember_trigger" @focus="remember_trigger" @click.stop="remember_trigger">{{ label }}</button>
+  <button v-if="!activated" type="button" class="token-usage" aria-haspopup="dialog" aria-expanded="false" data-state="closed" @click.stop="first_open">{{ label }}</button>
+  <UPopover v-else v-model:open="open" :content="popover_content">
+    <button ref="trigger" type="button" class="token-usage" @pointerdown="remember_trigger" @focus="remember_trigger" @click.stop="remember_trigger">{{ label }}</button>
     <template #content>
       <div class="context-meter-panel">
         <div class="context-meter-head">

@@ -12,7 +12,7 @@ import { t } from './i18n.js';
  * buttons do the rest. A line sent while the member works goes into that turn as an
  * interjection; otherwise it runs as the next turn of the member's session.
  */
-import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch, withMemo } from "vue";
 import { adapter_capabilities, terminal_style } from "../runner/adapters/profiles.mjs";
 import { ENTER_SENDS } from "./enter-sends.js";
 import { cache_scope } from "./latest-guard.js";
@@ -33,7 +33,7 @@ const LIVE_RECONNECT_MS = 1000;
 const READ_CONCURRENCY = 4;
 const ERROR_RETRY_S = 30;
 const SHOWN_EXECUTIONS = 30;
-const OPEN_TURN_BATCH = 6;
+const OPEN_TURN_BATCH = 4;
 // Output lines a step shows before folding to `… +N 行`, as the CLIs do.
 const OUTPUT_LINES = 3;
 const PROMPT_LINES = 6;
@@ -71,18 +71,38 @@ function attachments_sig(list) {
   }
   return out;
 }
-function turn_height_style(key) {
-  const height = turn_heights.get(key);
-  return height ? { containIntrinsicBlockSize: `auto ${height}px` } : undefined;
-}
-function record_turn_heights() {
-  const root = content.value;
-  if (!root) return;
-  const turns = root.querySelectorAll(".term-turn[data-key]");
-  for (let i = 0; i < turns.length; i++) {
-    const el = turns[i];
-    const h = Math.round(el.getBoundingClientRect().height);
-    if (h > 0) turn_heights.set(`${session_key}\0${el.dataset.key}`, h);
+// The observer supplies border-box sizes after layout. Saving a session
+// (including hiding the pane) never needs to measure a hidden subtree.
+const vMeasureTurn = {
+  mounted(el) { observer.observe(el, { box: "border-box" }); },
+  beforeUnmount(el) { observer.unobserve(el); },
+};
+function record_turn_heights(entries) {
+  let changed = false, drift = 0;
+  for (const entry of entries) {
+    const key = entry.target.dataset.key;
+    const height = entry.borderBoxSize?.[0]?.blockSize;
+    if (!key || !height || !content.value.contains(entry.target)) continue;
+    const id = `${session_key}\0${key}`;
+    const size = height + TURN_GAP;
+    if (turn_heights.get(id) === size) continue;
+    const i = shown_items.value.findIndex(item => item.key === key);
+    if (i < 0) continue;
+    // A fast swipe can already be inside a newly prepended estimate. Its
+    // bottom may be visible, but the following real rows must not move.
+    if (stream_top + offsets[start + i] + spacer_adjustment < last_top) {
+      drift += size - (turn_heights.get(id) || ESTIMATED_TURN);
+    }
+    turn_heights.set(id, size);
+    changed = true;
+  }
+  if (!changed) return;
+  index_heights();
+  // Keep the first visible turn stationary during a swipe without touching
+  // scrollTop (a write would interrupt WebKit momentum).
+  if (!stick && drift && scroll_idle_remaining() > 0) {
+    spacer_adjustment = Math.max(-offsets[start], spacer_adjustment - drift);
+    before_turns.value = offsets[start] + spacer_adjustment;
   }
 }
 let last_mount_key = "";
@@ -100,7 +120,23 @@ function emit_private_mount(phase, mount_started, snapshot_ms) {
     total: items.value.length,
   });
 }
-const markdown = (text) => window.discuss_markdown.render_markdown(text, [], { message_refs: true });
+// Content, including streamed edits, is the cache key. Bound both the entry
+// count and total string size, and drop private text when changing members.
+const rendered = new Map();
+let rendered_chars = 0;
+function markdown(text) {
+  text ??= "";
+  if (rendered.has(text)) return rendered.get(text);
+  const html = window.discuss_markdown.render_markdown(text, [], { message_refs: true });
+  rendered.set(text, html);
+  rendered_chars += text.length + html.length;
+  while (rendered.size > 128 || rendered_chars > 2_000_000) {
+    const key = rendered.keys().next().value;
+    rendered_chars -= key.length + rendered.get(key).length;
+    rendered.delete(key);
+  }
+  return html;
+}
 // The spinner the CLI cycles while it works.
 const SPINNER = ["·", "✢", "✳", "✶", "✻", "✽", "✻", "✶", "✳", "✢"];
 const SPIN_MS = 120;
@@ -179,6 +215,7 @@ const now = ref(Date.now() / 1000);
 let timer = null;
 let live_read = null;
 let live_key = "";
+let detail_batch;
 // Whether the screen follows new output (false once the owner scrolls up to read).
 let stick = true;
 let serial = 0;
@@ -202,7 +239,8 @@ let last_layout = "";
 let last_top = 0;
 let anchor_frame = 0;
 let anchor_pending = false;
-let observer = null;
+let cached_aside_width = -1;
+const observer = new ResizeObserver(on_resize);
 // The screen's lines in order, read again only after the content changes size, not on every scroll.
 let anchor_lines = null;
 // More than a screen above the newest output, when a button offers the way back.
@@ -224,13 +262,20 @@ let settled = false;
 let session_key = "";
 // The turn a message card asked for: kept on the screen even when older than the last SHOWN_EXECUTIONS, and marked.
 const kept_execution = ref(null);
+// Keep the saved reading turn even if it aged out of the recent 30 tasks.
+// It still has to exist in this member's current room data.
+const reading_key = ref("");
+const first_read = ref(false);
+const opening_history = computed(() => first_read.value && !unsupported.value && !kept_execution.value
+  && !jump_id.value && !composer.value.pending && !chats.value.length);
 const target = ref("");
 let target_timer = null;
 
 /** The room tasks this member ran and its chat lines, oldest first, as one session. */
 const items = computed(() => {
   const executions = (room.value?.free?.executions || []).filter((item) => item.member === name.value)
-    .sort((a, b) => a.id - b.id).filter((item, index, all) => index >= all.length - SHOWN_EXECUTIONS || item.id === kept_execution.value);
+    .sort((a, b) => a.id - b.id).filter((item, index, all) => index >= all.length - SHOWN_EXECUTIONS
+      || item.id === kept_execution.value || `exec-${item.id}` === reading_key.value);
   return [...executions.map((execution) => ({ key: `exec-${execution.id}`, at: execution.created_at, execution })),
     ...[...chats.value, ...(composer.value.pending ? [composer.value.pending] : [])]
       .map((chat) => ({ key: `chat-${chat.id}`, at: chat.created_at, chat }))].sort((a, b) => a.at - b.at);
@@ -238,115 +283,145 @@ const items = computed(() => {
 // The turns on screen, with what the owner said and the final reply: as of the last moment the screen was still (see
 // when_still), so a turn added or dropped, or a room message leaving the page's window, does not move the screen
 // mid-swipe. Polls and the status line use items itself.
-const shown_items = ref([]);
-const open_turn_limit = ref(OPEN_TURN_BATCH);
-const GROW_TURN_BUDGET_MS = 7;
-const GROW_TURN_YIELD_MS = 180;
-let grow_turn_frame = 0;
-let grow_turn_timer = 0;
-let grow_turn_paused_until = 0;
-let grow_turn_step = Math.min(OPEN_TURN_BATCH, 4);
-let grow_turn_token = 0;
-function stop_grow_turns() {
-  grow_turn_token += 1;
-  if (grow_turn_frame) { cancelAnimationFrame(grow_turn_frame); grow_turn_frame = 0; }
-  if (grow_turn_timer) { clearTimeout(grow_turn_timer); grow_turn_timer = 0; }
-}
-function schedule_grow_turns_resume(delay_ms) {
-  if (grow_turn_timer) clearTimeout(grow_turn_timer);
-  grow_turn_timer = setTimeout(() => {
-    grow_turn_timer = 0;
-    if (!props.active || open_turn_limit.value >= items.value.length) return;
-    if (scroll_idle_remaining() > 0 || performance.now() < grow_turn_paused_until) {
-      schedule_grow_turns_resume(120);
-      return;
-    }
-    schedule_grow_turns();
-  }, Math.max(16, delay_ms));
-}
-function pause_grow_turns_for_input() {
-  if (!props.active || open_turn_limit.value >= items.value.length) return;
-  grow_turn_paused_until = performance.now() + GROW_TURN_YIELD_MS;
-  stop_grow_turns();
-  schedule_grow_turns_resume(GROW_TURN_YIELD_MS);
-}
-function schedule_grow_turns() {
-  if (grow_turn_frame || !props.active) return;
-  if (open_turn_limit.value >= items.value.length) return;
-  if (scroll_idle_remaining() > 0 || performance.now() < grow_turn_paused_until) {
-    schedule_grow_turns_resume(120);
-    return;
+const shown_items = shallowRef([]);
+const before_turns = ref(0), after_turns = ref(0);
+const GROW_TURN_BUDGET_MS = 4;
+const TURN_GAP = 24; // .term-turn margin-bottom
+const ESTIMATED_TURN = 180 + TURN_GAP;
+let history = [], offsets = [0], start = 0, end = 0;
+let viewport = 0, stream_top = 0;
+let grow_turn_frame = 0, grow_turn_token = 0;
+let spacer_adjustment = 0;
+
+// Vue's v-for memo is indexed by position. Give each keyed instance its own
+// memo slot so prepending a turn doesn't re-render the existing bodies.
+const MemoTurn = {
+  props: { deps: Array },
+  setup(props, { slots }) {
+    const cache = [];
+    return () => withMemo(props.deps, () => slots.default()[0], cache, 0);
+  },
+};
+function index_heights() {
+  offsets = [0];
+  for (const item of history) {
+    const size = turn_heights.get(`${session_key}\0${item.key}`) || ESTIMATED_TURN;
+    offsets.push(offsets.at(-1) + size);
   }
-  const token = grow_turn_token;
-  grow_turn_frame = requestAnimationFrame(() => {
-    grow_turn_frame = 0;
-    if (token !== grow_turn_token || !props.active) return;
-    if (scroll_idle_remaining() > 0 || performance.now() < grow_turn_paused_until) {
-      schedule_grow_turns_resume(120);
-      return;
-    }
-    const batch_started = performance.now();
-    const before_limit = open_turn_limit.value;
-    const step = Math.max(1, Math.min(OPEN_TURN_BATCH, grow_turn_step));
-    open_turn_limit.value += step;
-    shown_items.value = snapshot();
-    nextTick(() => {
-      if (token !== grow_turn_token || !props.active) return;
-      const dur = performance.now() - batch_started;
-      if (dur > GROW_TURN_BUDGET_MS) {
-        grow_turn_step = Math.max(1, Math.floor(step / 2));
-      } else if (dur < GROW_TURN_BUDGET_MS * 0.5 && step < OPEN_TURN_BATCH) {
-        grow_turn_step = Math.min(OPEN_TURN_BATCH, step + 1);
-      }
-      if (is_perf_recording()) {
-        mark_perf("grow-turns", dur, `turns=${Math.min(open_turn_limit.value, items.value.length)}/${items.value.length} (+${step})`, {
-          from: before_limit,
-          to: Math.min(open_turn_limit.value, items.value.length),
-          total: items.value.length,
-          step,
-          budget_ms: GROW_TURN_BUDGET_MS,
-        });
-      }
-      if (open_turn_limit.value < items.value.length) {
-        if (dur > GROW_TURN_BUDGET_MS) {
-          grow_turn_frame = requestAnimationFrame(() => {
-            grow_turn_frame = 0;
-            if (token !== grow_turn_token || !props.active) return;
-            schedule_grow_turns();
-          });
-        } else {
-          schedule_grow_turns();
-        }
-      }
-    });
-  });
 }
-const snapshot = () => {
-  const all = items.value;
-  const visible = jump_id.value || open_turn_limit.value >= all.length
-    ? all
-    : all.slice(all.length - open_turn_limit.value);
-  return visible.map((item) => {
+function turn_at(y) {
+  let low = 0, high = history.length;
+  while (low < high) {
+    const mid = (low + high) >> 1;
+    if (offsets[mid + 1] <= y) low = mid + 1;
+    else high = mid;
+  }
+  return Math.max(0, Math.min(low, history.length - 1));
+}
+function snapshot(from, to) {
+  start = from;
+  end = to;
+  before_turns.value = Math.max(0, offsets[start] + spacer_adjustment);
+  after_turns.value = offsets.at(-1) - offsets[end];
+  anchor_lines = null;
+  shown_items.value = history.slice(start, end).map(item => {
     const reply = reply_of(item);
     return { ...item, prompt: prompt_of(item), reply, tail: tail_of(item, reply) };
   });
-};
-watch(() => [items.value, view.value.messages], () => {
+}
+function stop_grow_turns() {
+  grow_turn_token++;
+  cancelAnimationFrame(grow_turn_frame);
+  grow_turn_frame = 0;
+}
+// An initial tail, a saved line, or a deep link can be displayed directly,
+// without materializing any of the preceding history.
+function reset_window(position) {
+  stop_grow_turns();
+  spacer_adjustment = 0;
+  // The room tasks are known before the first private read. They may be far
+  // from the actual tail, so don't render or fetch their entire first window.
+  history = opening_history.value ? [] : items.value;
+  index_heights();
+  const key = jump_id.value ? `exec-${jump_id.value}` : position?.line?.key;
+  const at = key ? history.findIndex(item => item.key === key) : -1;
+  const bottom = at < 0 && stick;
+  const focus = at >= 0 ? at : turn_at((position?.top ?? last_top) - stream_top);
+  const first = bottom ? Math.max(0, history.length - OPEN_TURN_BATCH) : Math.max(0, focus - 1);
+  const mounting = !shown_items.value.length;
+  snapshot(first, Math.min(history.length, first + OPEN_TURN_BATCH));
+  // Every newly mounted turn reports its size before paint. Don't prepend
+  // more Markdown based on estimates while the first measurements are due.
+  if (!mounting) schedule_grow_turns();
+}
+function refresh_window(position) {
+  const first = shown_items.value[0]?.key;
+  const next = items.value;
+  const at = next.findIndex(item => item.key === first);
+  // A virtual spacer changing size isn't new output. Track actual additions
+  // even when the newest turn isn't mounted.
+  if (!stick && settled && history.length && next.length) {
+    const old = history.at(-1), last = next.at(-1);
+    if ((last.key !== old.key && last.at >= old.at) || (last.key === old.key && last.chat?.reply !== old.chat?.reply)
+      || (last.key === old.key && last.execution?.answer_id !== old.execution?.answer_id)) unread.value = true;
+  }
+  const saved = position?.line?.key;
+  const outside = saved && at >= 0 && !next.slice(at, at + shown_items.value.length).some(item => item.key === saved);
+  if (jump_id.value || at < 0 || outside || (stick && history.at(-1)?.key !== next.at(-1)?.key)) {
+    reset_window(position);
+    return;
+  }
+  history = next;
+  index_heights();
+  snapshot(at, Math.min(history.length, at + shown_items.value.length));
+  schedule_grow_turns();
+}
+function schedule_grow_turns() {
+  if (grow_turn_frame || !props.active || !history.length) return;
+  const token = grow_turn_token;
+  grow_turn_frame = requestAnimationFrame(async () => {
+    const began = performance.now();
+    let added = 0;
+    const previous = shown_items.value.length;
+    while (token === grow_turn_token && props.active && viewport) {
+      const length = history.length;
+      const top = stick ? offsets[length] - viewport : last_top - stream_top - spacer_adjustment;
+      const buffer = Math.max(240, viewport * .65);
+      const low = turn_at(top - buffer), high = turn_at(top + viewport + buffer) + 1;
+      if (start === low && end === high) break;
+      if (end <= low || start >= high) {
+        // A scrollbar drag can jump thousands of pixels. Start inside the new viewport.
+        const at = turn_at(top);
+        spacer_adjustment = 0;
+        snapshot(at, at + 1);
+      } else {
+        // Fill the exposed edge before adding offscreen buffer on the other side.
+        const prepend = start > low && (end >= high || offsets[start] > top || offsets[end] >= top + viewport);
+        const from = prepend ? start - 1 : Math.max(start, low);
+        const to = !prepend && end < high ? end + 1 : Math.min(end, high);
+        snapshot(from, to);
+      }
+      added++;
+      await nextTick();
+      // Include Vue's patch cost. Leave room for the next turn's estimated
+      // cost, and let layout report new heights before doing any more work.
+      const spent = performance.now() - began;
+      if (spent + spent / added >= GROW_TURN_BUDGET_MS || added >= 3) break;
+    }
+    if (token !== grow_turn_token) return;
+    grow_turn_frame = 0;
+    if (!added) return;
+    if (is_perf_recording()) mark_perf("grow-turns", performance.now() - began,
+      `turns=${end - start}/${history.length}`, { from: previous, to: end - start, total: history.length, step: added, budget_ms: GROW_TURN_BUDGET_MS });
+    schedule_grow_turns();
+  });
+}
+watch(() => [items.value, view.value.messages, opening_history.value], () => {
   if (!props.active) return;
   when_still(() => {
-    if (!props.active) return;
-    shown_items.value = snapshot();
-    // Late async history (e.g. read_member_chat returning > OPEN_TURN_BATCH turns) triggers budgeted backfill.
-    if (open_turn_limit.value < items.value.length) schedule_grow_turns();
+    if (props.active) refresh_window();
   });
-}, { immediate: true });
-// Cold opens receive the history and its steps after the initial position has been set.
-// Place each rendered batch before paint while the reader is still following it.
-watch([shown_items, details], () => {
-  if (!props.active) return;
-  const element = screen.value;
-  if (element && stick && !jump_id.value && scroll_idle_remaining() <= 0 && distance_to_bottom(element) > BOTTOM_ROUNDING_PX) follow_bottom(element);
-}, { flush: "post" });
+});
 const running = (item) => item.chat ? item.chat.status === "running" : ACTIVE.includes(item.execution.status);
 const running_item = computed(() => [...items.value].reverse().find((item) => running(item) || item.chat?.status === "pending") || null);
 // A room task the owner paused here: its software stopped, the task itself goes on with the owner's next line.
@@ -375,7 +450,7 @@ function elapsed(seconds) {
 }
 
 /**
- * Read the chat from the website and the steps of every turn not read yet. The room's tasks are already known from the
+ * Read the chat and the steps of visible and running turns. The room's tasks are already known from the
  * room, so their steps are read alongside the chat rather than after it (through the relay each read is a round trip);
  * the chat's own turns follow once the chat is in. The turn a message card opened goes first, then newest first so the
  * latest show soonest, a few at a time. The selected running turn watches its log. A hidden page catches up when shown.
@@ -388,9 +463,10 @@ async function refresh() {
   const previous = live_key;
   live_key = "";
   const read = new Set();
+  detail_batch = null;
   const chat_read = (async () => {
     try {
-      // Replaced only when something changed, so an unchanged poll renders nothing (see the v-memo on each turn).
+      // Unchanged polls leave each keyed turn memo intact.
       if (!unsupported.value || chats.value.length) {
         const { chats: next, running_members = [], approvals: next_approvals = [] } = await bridge.read_member_chat(room_id, target.id);
         if (current !== serial) return;
@@ -402,6 +478,8 @@ async function refresh() {
       error.value = "";
     } catch (failure) {
       if (current === serial && !private_session(session_key).read) error.value = failure.message || t('未能读取私聊');
+    } finally {
+      if (current === serial) first_read.value = false;
     }
   })();
   await Promise.all([chat_read, read_due(room_id, current, read, (item) => item.execution, previous)]);
@@ -409,6 +487,8 @@ async function refresh() {
   await read_due(room_id, current, read, () => true, previous);
   if (current !== serial) return;
   settled = true;
+  detail_batch = { room_id, current, read, pending: false };
+  read_window_details();
   const active = [...items.value].reverse().find(item => running(item) && item.chat?.kind !== "compact");
   if (active) watch_output(active, room_id, current);
 }
@@ -427,19 +507,39 @@ async function watch_output(item, room_id, current) {
       if (controller.signal.aborted || serial !== current) return;
       if (typeof next.revision !== "string") throw new Error("Missing log revision");
       revision = next.revision;
-      if (!next.unchanged) when_still(() => { details.value = new Map(details.value).set(item.key, next); });
+      if (!next.unchanged) when_still(() => {
+        if (!stick && settled) unread.value = true;
+        details.value = new Map(details.value).set(item.key, next);
+      });
     } catch {
       if (!controller.signal.aborted && current === serial) timer = setTimeout(refresh, LIVE_RECONNECT_MS);
       return;
     }
   }
 }
+// Re-evaluate after each batch so a long drag doesn't queue requests for
+// windows the reader has already passed. Live reads stay with refresh().
+async function read_window_details() {
+  const batch = detail_batch;
+  if (!batch || batch.current !== serial || document.hidden) return;
+  batch.dirty = true;
+  if (batch.pending || scroll_idle_remaining() > 0) return;
+  batch.pending = true;
+  while (batch.dirty && batch.current === serial) {
+    batch.dirty = false;
+    await read_due(batch.room_id, batch.current, batch.read, item => !running(item), "");
+  }
+  batch.pending = false;
+}
+watch(shown_items, read_window_details);
 /** Read the steps of the turns `pick` chooses that are due and not yet `read` this round, a few at a time. */
 async function read_due(room_id, current, read, pick, previous) {
   const retry_after = Date.now() / 1000 - ERROR_RETRY_S;
   const due = (item) => pick(item) && item.chat?.kind !== "compact" && !read.has(item.key)
     && (item.key === previous || running(item) || (!details.value.has(item.key) && !waiting.has(item.key) && !(errors.value.get(item.key)?.at > retry_after)));
-  const queue = [...items.value].reverse().filter(due);
+  const visible = new Set(shown_items.value.map(item => item.key));
+  const queue = [...items.value].reverse().filter(item =>
+    (visible.has(item.key) || running(item) || item.key === previous) && due(item));
   const first = (item) => Number(item.execution?.id === kept_execution.value);
   queue.sort((a, b) => first(b) - first(a));
   queue.forEach((item) => read.add(item.key));
@@ -487,9 +587,20 @@ function apply_when_still() {
     return;
   }
   if (anchor_pending) remember_anchor();
+  if (spacer_adjustment) {
+    const token = grow_turn_token;
+    spacer_adjustment = 0;
+    before_turns.value = offsets[start];
+    // Restore the anchor as soon as Vue patches the spacer. Waiting for
+    // ResizeObserver lets a growth frame evict the row at the old scrollTop.
+    nextTick(() => {
+      if (token === grow_turn_token) on_resize();
+    });
+  }
   const changes = deferred;
   deferred = [];
   changes.forEach((change) => change());
+  if (detail_batch?.dirty) read_window_details();
 }
 
 function scroll_idle_remaining() {
@@ -511,26 +622,25 @@ watch(member_key, (key) => {
   chats.value = saved.chats; approvals.value = saved.approvals; details.value = saved.details; errors.value = new Map();
   error.value = ""; deferred = []; history_index = -1;
   kept_execution.value = jump_id.value;
-  open_turn_limit.value = jump_id.value || scroll_positions.get(key)?.stick === false ? SHOWN_EXECUTIONS + 100 : OPEN_TURN_BATCH;
-  grow_turn_step = Math.min(OPEN_TURN_BATCH, 4);
-  grow_turn_paused_until = 0;
-  stop_grow_turns();
-  open_output.value = saved.open_output; anchor = null; anchor_lines = null; unread.value = false; settled = saved.read; waiting.clear(); shown_items.value = snapshot();
-  const snapshot_ms = perf_on ? performance.now() - mount_started : 0;
-  if (props.active && open_turn_limit.value < items.value.length) schedule_grow_turns();
+  rendered.clear();
+  rendered_chars = 0;
+  open_output.value = saved.open_output; anchor = null; anchor_lines = null; unread.value = false; settled = saved.read; waiting.clear();
   const position = scroll_positions.get(key);
+  reading_key.value = position?.line?.key || "";
+  first_read.value = !saved.read && !saved.chats.length && !position?.line;
   last_height = last_top = 0;
   last_layout = "";
   scrolled_at = -Infinity;
   touching = anchor_pending = scroll_event_pending = false;
   touch_point = placed_top = null;
   stick = !position || position.stick;
+  reset_window(position);
+  const snapshot_ms = perf_on ? performance.now() - mount_started : 0;
   positioning.value = stick ? "bottom" : "reading";
   cancelAnimationFrame(position_frame);
   nextTick(() => {
-    if (session_key === key && screen.value) {
+    if (props.active && session_key === key && screen.value) {
       restore_position(position);
-      record_turn_heights();
     }
     if (perf_on) emit_private_mount("member-switch", mount_started, snapshot_ms);
   });
@@ -550,26 +660,31 @@ function stop_timers() {
   if (clock) { clearInterval(clock); clock = 0; }
   if (spinner) { clearInterval(spinner); spinner = 0; }
 }
-watch(() => props.active, (active) => {
+watch(() => props.active, (active, previous) => {
   if (active) {
+    start_timers();
+    if (previous === undefined) return; // member_key already opened the initial session.
     const perf_on = is_perf_recording();
     const mount_started = perf_on ? performance.now() : 0;
     now.value = Date.now() / 1000;
     cached_aside_width = -1;
-    shown_items.value = snapshot();
+    const key = session_key;
+    const position = scroll_positions.get(key);
+    reading_key.value = position?.line?.key || "";
+    refresh_window(position);
     const snapshot_ms = perf_on ? performance.now() - mount_started : 0;
-    start_timers();
-    if (open_turn_limit.value < items.value.length) schedule_grow_turns();
     nextTick(() => {
-      if (props.active && screen.value && session_key) {
-        restore_position(scroll_positions.get(session_key));
-        record_turn_heights();
+      if (props.active && screen.value && key === session_key) {
+        restore_position(position);
       }
       if (perf_on) emit_private_mount("activate", mount_started, snapshot_ms);
     });
     refresh();
   } else {
     stop_grow_turns();
+    cancelAnimationFrame(anchor_frame);
+    anchor_frame = 0;
+    touching = scroll_event_pending = false;
     if (session_key && screen.value) scroll_positions.set(session_key, remember_position());
     save_session();
     serial++;
@@ -750,6 +865,11 @@ function remember_anchor(remainder = 0) {
     turn: turn ? { key: turn.dataset.key, top: turn.getBoundingClientRect().top - top - remainder } : null,
   };
 }
+function on_viewport_scroll() {
+  if (!props.active) return;
+  on_scroll();
+  schedule_grow_turns();
+}
 function on_scroll() {
   if (placed_top === null) scrolled_at = performance.now();
   scroll_event_pending = true;
@@ -758,7 +878,6 @@ function on_scroll() {
 /** Read the scroll geometry once per frame, outside the native scroll event. */
 function update_scroll_position() {
   anchor_frame = 0;
-  if (!props.active) return;
   const element = screen.value;
   if (!element) return;
   const top = element.scrollTop, height = element.clientHeight;
@@ -847,17 +966,19 @@ function anchor_shift(element, max_top) {
   return turn ? turn.getBoundingClientRect().top - viewport_top - anchor.turn.top + scrolled : 0;
 }
 /** The rendered height changed: follow to the bottom, or keep the reader's line in place. */
-let cached_aside_width = -1;
-let cached_aside_pad = 0;
-function on_resize() {
+function on_resize(entries = []) {
   const element = screen.value;
   if (!props.active || !element || !content.value) return;
   const ch = element.clientHeight;
   if (!ch) return;
+  viewport = ch;
+  stream_top = element.scrollTop + content.value.querySelector(".term-before").getBoundingClientRect().top - element.getBoundingClientRect().top;
+  record_turn_heights(entries);
+  schedule_grow_turns();
   const cw = element.clientWidth;
   if (cw !== cached_aside_width) {
     cached_aside_width = cw;
-    cached_aside_pad = parseFloat(getComputedStyle(content.value).paddingRight) || 0;
+    const cached_aside_pad = parseFloat(getComputedStyle(content.value).paddingRight) || 0;
     screen_width.value = cw;
     const screen_rect = element.getBoundingClientRect();
     const content_rect = content.value.getBoundingClientRect();
@@ -866,12 +987,12 @@ function on_resize() {
   }
   anchor_lines = null;
   const sh = element.scrollHeight;
-  const grew = sh > last_height;
   last_height = sh;
   let remainder = 0;
   if (scroll_idle_remaining() > 0) {
     // Intrinsic sizes can change during a gesture even with Vue updates deferred.
     // Let the scheduled frame read the position and refresh the anchor only once idle.
+    if (!stick) last_layout = screen_layout(element);
     anchor_pending = !stick;
     anchor_frame ||= requestAnimationFrame(update_scroll_position);
     if (stick && sh - element.scrollTop - ch > 0) when_still(() => {
@@ -896,8 +1017,6 @@ function on_resize() {
       // Retain an in-range fraction even if the browser rounds it to zero, but not an out-of-range target.
       if (target > 0 && target < max_top) remainder = target - element.scrollTop;
     }
-    // Steps still arriving for the turns already there are not new output.
-    if (grew && settled) unread.value = true;
   }
   away.value = element.scrollHeight - element.scrollTop - ch > ch;
   cancelAnimationFrame(anchor_frame);
@@ -918,13 +1037,10 @@ function follow_bottom(element) {
 /** Keep a line reference across members, even if unmeasured turns before it change the scroll range. */
 function remember_position() {
   if (stick) return { top: 0, stick: true, unread: false, line: null };
-  const element = screen.value;
-  if (!element || !element.clientHeight) return scroll_positions.get(session_key) || { top: last_top, stick: false, unread: unread.value, line: null };
-  if (anchor?.scroll_top !== element.scrollTop) remember_anchor();
   const turn = anchor?.line.closest(".term-turn");
   return {
-    top: element.scrollTop, stick, unread: unread.value,
-    line: turn && anchor.scroll_top === element.scrollTop
+    top: last_top, stick, unread: unread.value,
+    line: turn && anchor.scroll_top === last_top
       ? { key: turn.dataset.key, index: Array.prototype.indexOf.call(turn.children, anchor.line), offset: anchor.top }
       : null,
   };
@@ -932,8 +1048,16 @@ function remember_position() {
 /** Measure the new DOM and set its reading position before the browser paints the selected member. */
 function restore_position(position) {
   const element = screen.value;
+  // The first-read shell fits the viewport. Let ResizeObserver place the
+  // actual history before paint instead of forcing layout on the empty shell.
+  if (opening_history.value) {
+    placed_top = 0; // The previous member's scroll position clamps to the shell.
+    positioning.value = "";
+    return;
+  }
   if (stick) follow_bottom(element);
   else if (position) {
+    anchor = null;
     const saved = position.line;
     const line = saved && content.value.querySelector(`.term-turn[data-key="${CSS.escape(saved.key)}"]`)?.children[saved.index];
     const top = line
@@ -943,7 +1067,7 @@ function restore_position(position) {
     unread.value = position.unread;
   }
   on_resize();
-  // Keep those turns laid out through the first paint, then let offscreen turns skip layout again.
+  // Ignore scroll events from restoration through the first paint.
   position_frame = requestAnimationFrame(() => {
     position_frame = requestAnimationFrame(() => { positioning.value = ""; });
   });
@@ -953,44 +1077,43 @@ function to_bottom() {
   stick = true;
   unread.value = false;
   away.value = false;
-  nextTick(() => { if (screen.value) follow_bottom(screen.value); });
+  reset_window();
+  nextTick(() => { if (props.active && screen.value && stick) follow_bottom(screen.value); });
 }
 /** Keep this member's lines and steps, so coming back to it (or to this page) shows them at once. */
 function save_session() {
   if (!session_key) return;
-  record_turn_heights();
   Object.assign(private_session(session_key), { chats: chats.value, approvals: approvals.value, details: details.value, open_output: open_output.value });
 }
 /** Open the turn a message card asked for ("查看这次执行的过程") at the top of the screen, marked for a moment. */
 function jump_to_execution() {
+  if (!props.active) return;
   const id = jump_id.value;
   const section = id && screen.value && content.value?.querySelector(`[data-key="exec-${id}"]`);
   if (!section) return;
   private_chat.execution_id = null;
+  anchor = null;
   stick = false;
   const element = screen.value;
   place_scroll(element, element.scrollTop + section.getBoundingClientRect().top - element.getBoundingClientRect().top - JUMP_GAP_PX);
   update_away();
-  remember_anchor();
+  on_resize();
   target.value = section.dataset.key;
   clearTimeout(target_timer);
   target_timer = setTimeout(() => { target.value = ""; }, TARGET_MS);
 }
-watch(() => [jump_id.value, shown_items.value.length], () => {
-  if (jump_id.value) kept_execution.value = jump_id.value;
+watch([jump_id, () => props.active, items], () => {
+  if (!jump_id.value || !props.active) return;
+  kept_execution.value = jump_id.value;
+  reset_window();
   nextTick(jump_to_execution);
 }, { immediate: true });
 onMounted(() => {
-  observer = new ResizeObserver(on_resize);
   observer.observe(screen.value);
   observer.observe(content.value);
-  document.addEventListener("pointerdown", pause_grow_turns_for_input, { passive: true, capture: true });
-  document.addEventListener("wheel", pause_grow_turns_for_input, { passive: true, capture: true });
 });
 onBeforeUnmount(() => {
   observer?.disconnect();
-  document.removeEventListener("pointerdown", pause_grow_turns_for_input, { capture: true });
-  document.removeEventListener("wheel", pause_grow_turns_for_input, { capture: true });
   cancelAnimationFrame(anchor_frame);
   cancelAnimationFrame(position_frame);
   clearTimeout(target_timer);
@@ -1172,16 +1295,18 @@ function recall(event, step) {
     </nav>
     </div>
     <div class="term-stage">
-    <div ref="screen" class="term-screen" :class="{ 'has-aside': aside }" @scroll.passive="on_scroll" @wheel="on_wheel"
+    <div ref="screen" class="term-screen" :class="{ 'has-aside': aside }" @scroll.passive="on_viewport_scroll" @wheel="on_wheel"
       @touchstart.passive="on_touch_start" @touchmove="on_touch_move" @touchend="on_touch_end" @touchcancel="on_touch_end">
-      <div ref="content" class="term-content" :class="{ 'is-restoring': positioning === 'reading' }">
-      <div v-if="member" class="term-welcome">
+      <div ref="content" class="term-content" :aria-busy="opening_history" :class="{ 'is-opening': opening_history }">
+      <div v-if="member && !opening_history" class="term-welcome">
         <div><span class="term-accent">✻</span> {{ t('和') }} <b>{{ bridge.display_name(name) }}</b> {{ t('私聊') }}</div>
         <div class="term-dim">{{ external ? t('它在对方电脑上运行，这里只显示它在房间里收到的任务和回答') : group_window ? t('私聊只在这里，不会发到群；MOSS 正在群里回复时，私聊会等它回复完再处理') : t('用它在房间里的同一个会话回答，记录只有你看得到') }}</div>
       </div>
-      <p v-else class="term-dim">{{ t('房间里还没有 AI 成员') }}</p>
-      <section v-for="item in shown_items" :key="item.key" class="term-turn" :class="{ 'is-target': target === item.key }" :data-key="item.key" :style="turn_height_style(`${session_key}\0${item.key}`)"
-        v-memo="[display_timezone(), item.at, item.prompt, item.reply, tail_sig(item.tail), running(item), item.chat && chat_note(item.chat), attachments_sig(item.chat?.attachments), details.get(item.key), errors.get(item.key), open_output, terminal, target === item.key, approvals_by_chat.get(item.chat?.id), approvals_by_chat.get(item.chat?.id)?.some(card => ['pending', 'queued'].includes(card.status)) ? now : null, deciding.size, can_read_wakeup_text]">
+      <p v-else-if="!member" class="term-dim">{{ t('房间里还没有 AI 成员') }}</p>
+      <div class="term-before" :class="{ 'has-history': before_turns > 0 }" aria-hidden="true" :style="{ height: opening_history ? '100%' : before_turns + 'px' }" />
+      <MemoTurn v-for="item in shown_items" :key="session_key + '/' + item.key"
+        :deps="[display_timezone(), item.at, item.chat?.updated_at, item.prompt, item.reply, tail_sig(item.tail), running(item), item.chat && chat_note(item.chat), attachments_sig(item.chat?.attachments), details.get(item.key), errors.get(item.key), open_output, terminal, target === item.key, approvals_by_chat.get(item.chat?.id), approvals_by_chat.get(item.chat?.id)?.some(card => ['pending', 'queued'].includes(card.status)) ? now : null, deciding.size, can_read_wakeup_text]">
+      <section v-measure-turn class="term-turn" :class="{ 'is-target': target === item.key }" :data-key="item.key">
         <div v-for="meta in [turn_meta(item)]" :key="'meta'" class="term-meta">
           <time :title="meta.sent_title">{{ meta.sent }}</time><span>{{ meta.source }}</span>
           <span v-if="meta.replied" class="term-meta-end">{{ t('回复于') }} <time :title="meta.replied_title">{{ meta.replied }}</time></span>
@@ -1238,6 +1363,8 @@ function recall(event, step) {
         </template>
         <div v-if="item.chat && chat_note(item.chat)" class="term-sub" :class="{ 'term-error': item.chat.status === 'failed' }"><span class="term-corner">⎿</span><span class="term-body">{{ chat_note(item.chat) }}</span></div>
       </section>
+      </MemoTurn>
+      <div aria-hidden="true" :style="{ height: after_turns + 'px' }" />
       </div>
     </div>
     </div>
@@ -1334,6 +1461,16 @@ function recall(event, step) {
 .term-stage { position: relative; display: flex; flex: 1; min-height: 0; }
 .term-screen { flex: 1; min-width: 0; overflow-y: auto; scrollbar-gutter: stable both-edges; padding: 20px 0 12px; overscroll-behavior: contain; overflow-anchor: none; }
 .term-content { padding-inline: var(--term-gutter); }
+.term-content.is-opening { height: 100%; }
+/* The same bottom-aligned shell covers a first read and any exposed strip
+   above the mounted window. Never paint more than a viewport of placeholder. */
+.term-before { position: relative; }
+.term-before::after {
+  content: ""; position: absolute; inset: auto 0 0; height: min(100%, 100dvh);
+  /* One tiled alpha mask keeps the four bands without a cold multi-gradient GPU flush. */
+  background: var(--term-band);
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 160' preserveAspectRatio='none'%3E%3Cpath d='M0 18h30v11H0zM0 43h100v28H0zM0 88h86v12H0zM0 111h63v12H0z'/%3E%3C/svg%3E") left bottom / 100% 160px repeat-y;
+}
 /* A turn opened from a message card is marked for a moment. */
 .term-turn.is-target { animation: term-flash 2s ease-out; border-radius: 4px; }
 @keyframes term-flash { from { background-color: color-mix(in srgb, var(--term-accent) 16%, transparent); } }
@@ -1346,23 +1483,15 @@ function recall(event, step) {
 /* Separators come in three strengths: between tasks a solid rule and a header line (when sent, where from, when the
    reply came); inside a task a dashed rule before each of the member's remarks and its reply; between tool steps only
    space. An interjection already stands out on its grey band, so it gets space rather than a rule. */
-.term-turn + .term-turn { padding-top: 20px; border-top: 1px solid var(--term-border); }
+:is(.term-turn, .term-before.has-history) + .term-turn { padding-top: 20px; border-top: 1px solid var(--term-border); }
 .term-turn > .term-line.term-msg { margin-top: 4px; padding-top: 14px; border-top: 1px dashed color-mix(in srgb, var(--term-border) 70%, transparent); }
 .term-turn > .term-prompt.term-msg { margin-top: 8px; }
 .term-turn > :is(.term-meta, .term-prompt) + .term-msg { margin-top: 0; padding-top: 0; border-top: 0; }
 .term-meta { display: flex; align-items: baseline; gap: 1.5ch; margin-bottom: -6px; color: var(--term-faint); font-size: 11.5px; line-height: 18px; font-variant-numeric: tabular-nums; }
 .term-meta time { color: var(--term-dim); }
 .term-meta-end { margin-left: auto; }
-/* As on the message page, turns off the screen skip layout and paint: a long session is tens of thousands of pixels of
-   text, and laying all of it out again made scrolling and every arriving step slow. WebKit is left out (font:
-   -apple-system-body matches only it), as on the message page: a turn that turns real above the screen while the
-   reader swipes up makes on_resize write scrollTop, and iOS Safari then drops the swipe and its momentum. */
-@supports not (font: -apple-system-body) {
-  /* Keep unmeasured turns offscreen at a realistic intrinsic height; keep the initial visible batch eager so async
-     detail injection above the bottom edge does not trigger large CLS shifts on cold open. */
-  .term-turn { content-visibility: auto; contain-intrinsic-block-size: auto 180px; }
-  .term-turn:nth-last-child(-n+6), .is-restoring .term-turn { content-visibility: visible; }
-}
+/* Only the buffered window is mounted. Its heights must be real, including
+   turns just outside the viewport, for reliable spacer estimates. */
 .term-prompt { display: grid; grid-template-columns: 1ch minmax(0, 1fr); column-gap: 1ch; padding: 3px 10px; border-radius: 4px;
   background: var(--term-band); color: var(--term-text); }
 .term-prompt::before { content: ">"; color: var(--term-dim); }
@@ -1384,7 +1513,7 @@ function recall(event, step) {
 .term-block:hover .term-took + .term-clock::before { content: " · "; }
 .has-aside { --term-aside: 150px; }
 .has-aside .term-turn { margin-right: calc(-1 * var(--term-aside)); padding-right: var(--term-aside); }
-.has-aside .term-turn + .term-turn { border-top-color: transparent;
+.has-aside :is(.term-turn, .term-before.has-history) + .term-turn { border-top-color: transparent;
   background: linear-gradient(var(--term-border) 0 0) 0 0 / calc(100% - var(--term-aside)) 1px no-repeat border-box; }
 .has-aside .term-when, .has-aside .term-block:hover .term-when { left: 100%; right: auto; padding-left: 2ch; background: none; }
 .has-aside .term-when > .term-took.is-slow { display: inline; }

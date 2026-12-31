@@ -1,6 +1,9 @@
 <script setup>
 import { format_datetime, calendar_day } from "./timezone.js";
-import { computed, inject, nextTick, onBeforeUnmount, onMounted, provide, reactive, ref, watch } from "vue";
+import { TabsRoot, TabsList, TabsTrigger, injectDialogRootContext } from "reka-ui";
+import UIcon from "@nuxt/ui/components/Icon.vue";
+import UBadge from "@nuxt/ui/components/Badge.vue";
+import { computed, h, inject, nextTick, onBeforeUnmount, onMounted, provide, reactive, ref, watch } from "vue";
 import LoadingOrb from "./loading/LoadingOrb.vue";
 import ChannelDiscussion from "./ChannelDiscussion.vue";
 import WorkflowSaveControls from "./WorkflowSaveControls.vue";
@@ -36,7 +39,7 @@ import RoomFindBar from "./RoomFindBar.vue";
 import InvitedRoomPage from "./InvitedRoomPage.vue";
 import InvitedRoomRail from "./InvitedRoomRail.vue";
 import JoinInvitedDialog from "./JoinInvitedDialog.vue";
-import { take_join_fragment, use_invited_rooms } from "./external-members.js";
+import { awaiting_member, external_of, take_join_fragment, use_invited_rooms } from "./external-members.js";
 import ConfirmDialog from "./ConfirmDialog.vue";
 import { use_workflow_library } from "./workflow-library.js";
 import PrivateChat from "./PrivateChat.vue";
@@ -69,6 +72,18 @@ onBeforeUnmount(() => { window.removeEventListener("codiscuss-shell-overlay-done
 const room = computed(() => view.value.room);
 // A share page: one room, read only, with its messages and executions and nothing that would change it.
 const share = computed(() => view.value.share);
+// Keep the owner alert active independently of the rail breakpoint and drawer lifetime.
+// Someone redeeming an invitation becomes a member at once, with no approval step: say so, so the owner can revoke.
+const known_external = new Map();
+watch([() => room.value?.id, () => room.value?.free?.members], ([room_id, members]) => {
+  if (share.value || order_mode || !room_id || !Array.isArray(members)) return;
+  const joined = members.filter(member => external_of(member) && !awaiting_member(member));
+  const seen = known_external.get(room_id);
+  known_external.set(room_id, new Set(joined.map(member => member.id)));
+  if (!seen) return;
+  for (const member of joined) if (!seen.has(member.id))
+    bridge.notify("warning", t('{name} 已加入房间，非你邀请可撤销', { name: bridge.display_name(member.name) }));
+}, { immediate: true });
 // A visitor page (order/order-mode.js, B2 §0.6): the room interface with the code's rooms as the room list; no tabs or
 // other entries of the site. Before a code App.vue shows the entry page alone and keeps this shell hidden.
 const order_gate = computed(() => Boolean(order_mode?.gated.value));
@@ -241,7 +256,7 @@ const nav_docked = computed(() => rail_inline.value && !nav_collapsed.value);
 // The rail and channel tools stay in place without a room so the layout never jumps; room-only controls are disabled.
 // A file preview docked beside the messages takes the rail's place until it closes; the rail's own setting is kept.
 // A split view takes the rail's width too: the rail folds while it lasts (its own setting is kept) and opens as a drawer.
-const show_rail = computed(() => (order_mode ? Boolean(room.value) : (invited_page.value || !workflow_page.value && !analytics_page.value && !services_page.value && !experience_page.value && !experts_page.value && !steward_setup.value && view.value.tab === "discussion")) && !rail_collapsed.value && !file_preview.dock_width && !split_tab.value);
+const show_rail = computed(() => rail_inline.value && (order_mode ? Boolean(room.value) : (invited_page.value || !workflow_page.value && !analytics_page.value && !services_page.value && !experience_page.value && !experts_page.value && !steward_setup.value && view.value.tab === "discussion")) && !rail_collapsed.value && !file_preview.dock_width && !split_tab.value);
 const message_tools = computed(() => Boolean(room.value) && messages_on_screen.value);
 const rail_toggles = computed(() => rail_inline.value && !file_preview.dock_width && !split_tab.value);
 const info_label = computed(() => rail_toggles.value && (order_mode || invited_page.value || view.value.tab === "discussion") ? (rail_collapsed.value ? t("展开房间概览") : t("收起房间概览")) : steward_room.value ? t("派出的工作") : t("讨论进度"));
@@ -441,6 +456,66 @@ function switch_tab_deferred(value) {
     });
   });
 }
+// Keep Reka's keyboard / roving focus implementation. Only the pill is ours:
+// measure all triggers after layout, never in the activation or highlight path.
+const RoomTabs = {
+  props: { items: Array, modelValue: String, ariaLabel: String },
+  emits: ["update:modelValue"],
+  setup(props, { emit }) {
+    const pill = ref(null);
+    let observer, positions = new Map(), base = 0, enable_motion = 0;
+    function move() {
+      const box = positions.get(props.modelValue);
+      if (pill.value) pill.value.style.transform = box
+        ? `translateX(${box.left}px) scaleX(${box.width / base})` : "scaleX(0)";
+    }
+    function measure() {
+      const node = pill.value;
+      if (!node) return;
+      const boxes = [...node.parentElement.querySelectorAll('[role="tab"]')].map(el =>
+        [el.dataset.tab, { left: el.offsetLeft, width: el.offsetWidth }]);
+      if (!boxes[0]?.[1].width) return;
+      positions = new Map(boxes);
+      if (!base) {
+        // The first measured position must paint before transitions are enabled.
+        enable_motion = requestAnimationFrame(() => node.classList.add("transition-transform", "duration-200", "ease-out", "motion-reduce:transition-none"));
+      }
+      if (base !== boxes[0][1].width) {
+        base = boxes[0][1].width;
+        node.style.width = `${base}px`;
+      }
+      move();
+    }
+    function observe() {
+      observer.disconnect();
+      const list = pill.value.parentElement;
+      observer.observe(list);
+      for (const el of list.querySelectorAll('[role="tab"]')) observer.observe(el);
+    }
+    onMounted(() => { observer = new ResizeObserver(measure); observe(); });
+    onBeforeUnmount(() => { observer?.disconnect(); cancelAnimationFrame(enable_motion); });
+    watch(() => props.items.map(item => item.value).join("/"), observe, { flush: "post" });
+    watch(() => props.modelValue, move, { flush: "post" });
+    return () => h(TabsRoot, {
+      class: "channel-tabs flex items-center gap-2 flex-col", "data-slot": "root",
+      modelValue: props.modelValue, "onUpdate:modelValue": value => emit("update:modelValue", value),
+    }, () => h(TabsList, { class: "relative flex group w-full rounded-lg", "data-slot": "list", "aria-label": props.ariaLabel }, () => [
+      h("span", { ref: pill, "data-slot": "indicator", "aria-hidden": "true",
+        class: "absolute left-0 inset-y-1 origin-left" }),
+      ...props.items.map(item => h(TabsTrigger, {
+        key: item.value, value: item.value, disabled: item.disabled, "data-tab": item.value, "data-slot": "trigger",
+        class: ["group relative inline-flex items-center justify-center font-medium rounded-md py-1.5 text-xs transition-colors outline-inverted/25 focus-visible:outline-3", item.ui?.trigger],
+      }, () => [
+        h(UIcon, { name: item.icon, "data-slot": "leadingIcon", class: "shrink-0 size-4" }),
+        h("span", { "data-slot": "label", class: "truncate" }, [
+          h("span", { title: item.disabled_reason || item.title || undefined }, item.label),
+        ]),
+        item.badge ? h(UBadge, { color: "neutral", variant: "outline", size: "sm", label: item.badge,
+          "data-slot": "trailingBadge", class: "shrink-0" }) : null,
+      ])),
+    ]));
+  },
+};
 const selected_tab = computed({
   get: () => room.value ? (pending_tab.value ?? view.value.tab) : "discussion",
   set: (value) => switch_tab_deferred(value),
@@ -492,21 +567,35 @@ const creating_tabs = computed(() => tabs.value.map((item) => ({ ...item, disabl
  * page in the middle in place of the room (with no room selected too), first the list, then a chosen workflow's canvas. */
 const workflow_library = use_workflow_library();
 const { page_open: workflow_page, overview: workflow_overview, draft: workflow_draft, loading: workflow_loading, saved_id: workflow_saved, deleting: workflow_deleting, leaving: workflow_leaving, stacked: workflow_stacked, scope_label: workflow_scope_label, active_scope: workflow_scope, active_project_name: workflow_project_name, writable_roots: workflow_writable_roots } = workflow_library;
+// A persistent non-modal dialog remembers the focused control at mount, even
+// when it was mounted closed by a resize. The workspace owns focus return
+// below. Don't let Reka focus that stale control again after the exit animation.
+const NavDrawerFocus = {
+  setup() {
+    const { open, triggerElement } = injectDialogRootContext();
+    watch(open, visible => { if (visible) triggerElement.value = undefined; });
+    return () => null;
+  },
+};
+watch(rail_inline, () => { nav_open.value = false; });
+watch(() => nav_docked.value || nav_open.value, visible => {
+  if (visible || !document.activeElement?.closest("#channel-sidebar")) return;
+  document.querySelector(rail_inline.value ? ".channel-desktop-nav" : ".channel-mobile-nav")?.focus({ preventScroll: true });
+});
 // Opening the mobile sidebar drawer should reflect workflows saved via CLI without a full page reload,
 // deferred slightly so the slide-in frame stays free of extra network and reactive work.
 let nav_refresh_timer = 0;
 let nav_open_started = 0;
 watch(nav_open, (open) => {
   if (nav_refresh_timer) { window.clearTimeout(nav_refresh_timer); nav_refresh_timer = 0; }
-  if (!open) return;
+  if (!open) { nav_open_started = 0; return; }
   nav_open_started = performance.now();
   window.requestAnimationFrame(() => {
     window.requestAnimationFrame(() => {
       if (!nav_open_started) return;
       const dur = performance.now() - nav_open_started;
       nav_open_started = 0;
-      const snap = window.__codiscuss_perf?.snapshot?.();
-      mark_perf("nav-open", dur, snap ? `dom=${snap.dom_nodes} anim=${snap.running_anims}` : "", snap || null);
+      mark_perf("nav-open", dur, "", null);
     });
   });
   nav_refresh_timer = window.setTimeout(() => {
@@ -1019,18 +1108,16 @@ function choose_room(id) {
   const started = is_perf_recording() ? performance.now() : 0;
   const trace = start_perf_interaction("room", String(id), String(id));
   experience_jump += 1;
-  nav_open.value = false;
   apply_pending_room_highlight(id);
   // Frame 1: paint the sidebar selection highlight before kicking off the room switch work.
   pending_room_frame = requestAnimationFrame(() => {
     if (token !== pending_room_serial) return;
-    if (trace) {
-      const snap = window.__codiscuss_perf?.snapshot?.();
-      mark_perf_phase(trace, "room-highlight", snap ? `${id} dom=${snap.dom_nodes} anim=${snap.running_anims}` : String(id), snap || null);
-    }
+    if (trace) mark_perf_phase(trace, "room-highlight", String(id));
     pending_room_frame = requestAnimationFrame(() => {
       pending_room_frame = 0;
       if (token !== pending_room_serial) return;
+      // Closing Presence reads computed styles. Let the selection paint first.
+      nav_open.value = false;
       workflow_library.close_page(() => {
         show_room(id);
         if (token === pending_room_serial && is_perf_recording()) {
@@ -1385,7 +1472,7 @@ function resize_nav_by_key(event) {
 
 <template>
   <div class="channel-shell" :class="{ 'channel-share': share, 'channel-resizing': rail_drag || nav_drag, 'channel-nav-collapsed': !nav_docked, 'channel-has-rail': show_rail }" :style="layout_style">
-    <ChannelSidebar v-if="nav_docked"  :steward-setup="steward_setup" :inert="share && !order_mode ? true : undefined" @order-forget="order_forget" @order-create="order_create" @select="choose_room" @manage="manage_room" @create="create_channel" @create-folder="create_folder" @manage-folder="edit_folder" @delete-folder="remove_folder" @archive-folder="archive_folder" @archives="open_archives" @destructions="nav_open = false; modal = 'destructions'" @workflows="open_workflows" @invited="open_invited" :services-open="services_page" @services="open_services" :experience-open="experience_page" @experience="open_experience" :experts-open="experts_page" @experts="open_experts" @analytics="open_analytics" @settings="open_settings" />
+    <ChannelSidebar v-if="rail_inline" v-show="nav_docked" :steward-setup="steward_setup" :inert="!nav_docked || (share && !order_mode)" @order-forget="order_forget" @order-create="order_create" @select="choose_room" @manage="manage_room" @create="create_channel" @create-folder="create_folder" @manage-folder="edit_folder" @delete-folder="remove_folder" @archive-folder="archive_folder" @archives="open_archives" @destructions="nav_open = false; modal = 'destructions'" @workflows="open_workflows" @invited="open_invited" :services-open="services_page" @services="open_services" :experience-open="experience_page" @experience="open_experience" :experts-open="experts_page" @experts="open_experts" @analytics="open_analytics" @settings="open_settings" />
     <div v-if="nav_docked" class="channel-nav-resizer" role="separator" tabindex="0" :aria-label="t('调整房间栏宽度')" aria-orientation="vertical" aria-controls="channel-sidebar" :aria-valuemin="NAV_MIN" :aria-valuemax="nav_max" :aria-valuenow="effective_nav_width" :aria-valuetext="t('{count} 像素', { count: effective_nav_width })" :title="t('拖动调整房间栏宽度，也可使用方向键')" @pointerdown="start_nav_resize" @pointermove="resize_nav" @pointerup="finish_nav_resize" @pointercancel="finish_nav_resize" @lostpointercapture="finish_nav_resize" @keydown="resize_nav_by_key"></div>
 
     <main class="channel-main" :class="{ 'has-moss-windows': moss_list_docked, 'is-moss-rail': moss_list_docked && moss_list_rail, 'is-moss-folding': moss_list_docked && moss_rail_folding }" :style="split_tab ? { '--split-left': split_ratio + 'fr', '--split-right': (1 - split_ratio) + 'fr' } : null">
@@ -1447,20 +1534,16 @@ function resize_nav_by_key(event) {
         </header>
         <div v-if="split_tab" class="channel-tabbar channel-split-tabbar">
           <div class="channel-pane-tabs is-main" @pointerdown.capture="start_tab_drag" @mousedown.capture="hold_tab_press">
-            <UTabs v-model="selected_tab" :items="main_tabs" :content="false" variant="pill" color="neutral" size="sm" class="channel-tabs" :aria-label="t('左侧标签')">
-              <template #default="{ item }"><span :title="item.disabled_reason || item.title || undefined">{{ item.label }}</span></template>
-            </UTabs>
+            <RoomTabs v-model="selected_tab" :items="main_tabs" :aria-label="t('左侧标签')" />
           </div>
           <div class="channel-pane-tabs is-side">
-            <UTabs :model-value="split_tab" :items="side_tabs" :content="false" variant="pill" color="neutral" size="sm" class="channel-tabs" :aria-label="t('右侧标签')" />
+            <RoomTabs :model-value="split_tab" :items="side_tabs" :aria-label="t('右侧标签')" />
             <UButton icon="i-lucide-x" size="xs" variant="ghost" color="neutral" :aria-label="t('关闭分屏')" :title="t('关闭分屏')" @click="close_split" />
           </div>
         </div>
         <div v-else-if="(room || creating_preview) && !middle_page && !order_mode" class="channel-tabbar">
           <div class="channel-tab-triggers" @pointerdown.capture="start_tab_drag" @mousedown.capture="hold_tab_press">
-            <UTabs v-model="selected_tab" :items="room ? tabs : creating_tabs" :content="false" variant="pill" color="neutral" size="sm" class="channel-tabs" :aria-label="t('房间视图')">
-              <template #default="{ item }"><span :title="item.disabled_reason || item.title || undefined">{{ item.label }}</span></template>
-            </UTabs>
+            <RoomTabs v-model="selected_tab" :items="room ? tabs : creating_tabs" :aria-label="t('房间视图')" />
           </div>
         </div>
         <!-- Only while there is a brief (a discussion runs or paused): an always-on empty row was a placeholder with nothing
@@ -1511,7 +1594,7 @@ function resize_nav_by_key(event) {
             <div class="channel-split-divider" role="separator" tabindex="0" aria-orientation="vertical" :aria-label="t('调整分屏宽度')" :aria-valuenow="Math.round(split_ratio * 100)" @pointerdown="start_split_resize" @pointermove="resize_split" @pointerup="finish_split_resize" @pointercancel="finish_split_resize" @keydown="resize_split_by_key"></div>
           </template>
           <div v-if="tab_drag_zone" class="channel-split-drop" :class="{ 'is-over': tab_drag.over }" :style="tab_drag_zone"><span>{{ t('松开以在右侧打开「{tab}」', { tab: tab_drag.label }) }}</span></div>
-        <ChannelDiscussion ref="discussion_view" :class="[pane_class('discussion'), { 'is-pane-hidden': !pane_of('discussion') }]" :inert="!pane_of('discussion') || undefined" :aria-hidden="!pane_of('discussion') || undefined" :room-return="room_return && room?.id === room_return.target ? room_return : null" @detail="open_detail" @edit="modal = 'edit'" @open-room-message="open_quoted_message" @return-room="return_to_room" @dismiss-room-return="room_return = null" />
+        <ChannelDiscussion ref="discussion_view" :covered="middle_page" :class="[pane_class('discussion'), { 'is-pane-hidden': !pane_of('discussion') }]" :inert="!pane_of('discussion') || undefined" :aria-hidden="!pane_of('discussion') || undefined" :room-return="room_return && room?.id === room_return.target ? room_return : null" @detail="open_detail" @edit="modal = 'edit'" @open-room-message="open_quoted_message" @return-room="return_to_room" @dismiss-room-return="room_return = null" />
         <div v-if="share && SHARE_LOCKED[view.tab]" class="content-page channel-share-locked" role="tabpanel" :aria-label="SHARE_LOCKED[view.tab].title">
           <div class="channel-share-locked-sample" aria-hidden="true"><div v-for="row in SHARE_SAMPLE_ROWS" :key="row" class="channel-share-locked-row" :style="{ width: `${row}%` }"></div></div>
           <div class="channel-share-locked-note"><UIcon :name="SHARE_LOCKED[view.tab].icon" /><h2>{{ SHARE_LOCKED[view.tab].title }}</h2><p>{{ SHARE_LOCKED[view.tab].text }}</p>
@@ -1632,8 +1715,8 @@ function resize_nav_by_key(event) {
     <ShareDialog />
     <SiteDeployDialog />
     <Teleport to="body"><div v-if="nav_open" class="channel-drawer-backdrop" aria-hidden="true" @click="nav_open = false" /></Teleport>
-    <USlideover v-model:open="nav_open" side="left" :modal="false" :overlay="false" :title="t('房间导航')" :content="{ onOpenAutoFocus: handle_nav_drawer_autofocus }" :ui="{ content: 'channel-navigation-drawer' }">
-      <template #content><ChannelSidebar  :steward-setup="steward_setup" :inert="share && !order_mode ? true : undefined" @order-forget="order_forget" @order-create="order_create" @select="choose_room" @manage="manage_room" @create="create_channel" @create-folder="create_folder" @manage-folder="edit_folder" @delete-folder="remove_folder" @archive-folder="archive_folder" @archives="open_archives" @destructions="nav_open = false; modal = 'destructions'" @workflows="open_workflows" @invited="open_invited" :services-open="services_page" @services="open_services" :experience-open="experience_page" @experience="open_experience" :experts-open="experts_page" @experts="open_experts" @analytics="open_analytics" @settings="open_settings" /></template>
+    <USlideover v-if="!rail_inline" :unmount-on-hide="false" v-model:open="nav_open" side="left" :modal="false" :overlay="false" :title="t('房间导航')" :content="{ onOpenAutoFocus: handle_nav_drawer_autofocus, inert: !nav_open }" :ui="{ content: 'channel-navigation-drawer' }">
+      <template #content><NavDrawerFocus /><ChannelSidebar :steward-setup="steward_setup" :inert="share && !order_mode ? true : undefined" @order-forget="order_forget" @order-create="order_create" @select="choose_room" @manage="manage_room" @create="create_channel" @create-folder="create_folder" @manage-folder="edit_folder" @delete-folder="remove_folder" @archive-folder="archive_folder" @archives="open_archives" @destructions="nav_open = false; modal = 'destructions'" @workflows="open_workflows" @invited="open_invited" :services-open="services_page" @services="open_services" :experience-open="experience_page" @experience="open_experience" :experts-open="experts_page" @experts="open_experts" @analytics="open_analytics" @settings="open_settings" /></template>
     </USlideover>
     <USlideover v-if="room || invited_page" v-model:open="info_open" side="right" :content="{ onInteractOutside: keep_drawer_for_file_float }" :title="invited_page ? t('外部房间') : steward_room ? moss_page_title : room.title" :description="order_mode ? '' : invited_page ? [invited_record?.room_title, invited_record?.machine_name].filter(Boolean).join(' · ') : room.host && !steward_room ? t('{value1} 主持', { value1: bridge.display_name(room.host) }) : ''" :ui="{ overlay: 'channel-drawer-overlay', content: 'progress-drawer', title: !invited_page && !steward_room ? 'room-drawer-title' : '', body: 'progress-drawer-body' }">
       <template #body><OrderRail v-if="order_mode" :session="order_mode.session" :room-id="room?.id || ''" @mentioned="info_open = false" /><InvitedRoomRail v-else-if="invited_page" drawer /><MossRail v-else-if="steward_room" :key="room.id" @open-room="info_open = false; choose_room($event)" @open-message="open_detail" @navigate="info_open = false" /><div v-else-if="share" inert class="channel-share-inert"><FreeBoard /></div><FreeBoard v-else @history="info_open = false; open_consensus()" @locate="(name) => locate_member(name, { close_drawer: true })" @manage="info_open = false; manage_room($event)" /></template>

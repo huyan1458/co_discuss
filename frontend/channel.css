@@ -127,6 +127,13 @@ html[data-theme^="channel"] .channel-new-conversation:active:not(:disabled) { ba
 .channel-archive-count { color: var(--ui-text-dimmed); font-size: 11px; opacity: .8; font-variant-numeric: tabular-nums; }
 html[data-theme^="channel"] .channel-menu.channel-directory-menu { min-width: 156px; }
 html[data-theme^="channel"] .channel-menu.channel-card-menu { width: max-content; min-width: 108px; max-width: calc(100vw - 24px); }
+/* Reka locks the body while the modal menu is portalled outside the isolated shell.
+   Stop that inherited change at the shell. Its transparent top layer still takes the
+   outside press, leaving dismissal, focus trapping and Escape to the menu. */
+.channel-shell[data-card-menu] { pointer-events: auto; }
+.channel-shell[data-card-menu]::after {
+  content: ""; position: fixed; inset: 0; z-index: 2147483647; pointer-events: auto;
+}
 html[data-theme^="channel"] .channel-menu.channel-card-menu [data-slot="item"] { padding-right: 14px; }
 html[data-theme^="channel"] .channel-directory-menu [data-slot="itemTrailingIcon"] { width: 14px; height: 14px; color: var(--ui-text-toned); }
 .channel-directory { width: 100%; }
@@ -331,7 +338,7 @@ html[data-theme^="channel"] .channel-directory-menu [data-slot="itemTrailingIcon
    scroll frame (measured ~14x more frame time on long rooms), so a fixed gradient over the same grid cell draws the fade. */
 /* The composer floats over the transcript's lower edge: the transcript runs under it, padded by the composer's height,
    and only the strip below the composer fades out, so cards scroll on right up to the composer's top edge. */
-.channel-conversation .channel-transcript { grid-row: 2 / 4; padding-bottom: calc(var(--channel-composer-height, 0px) + var(--visual-tail-space, 0px)); }
+.channel-conversation .channel-transcript { grid-row: 2 / 4; padding-bottom: var(--visual-tail-space, 0px); }
 .channel-debug { position: fixed; inset: 0 0 auto auto; z-index: 9999; width: min(38rem, 100%); padding: 4px 8px;
   background: rgba(0, 0, 0, .88); color: #e3f5e8; font: 11px/1.4 ui-monospace, monospace; }
 .channel-debug button { padding: 4px 6px; border: 1px solid currentColor; border-radius: 4px; cursor: pointer; }
@@ -1240,12 +1247,12 @@ html[data-theme^="channel"] .channel-round-button:active:not(:disabled) { transf
 
 
 /* Portalled controls retain the same surface, item spacing and focus language. */
-.channel-mention-menu { width: var(--reka-popper-anchor-width); max-width: calc(100vw - 16px); animation: none !important; }
+.channel-mention-menu { position: fixed; z-index: 50; max-width: calc(100vw - 16px); animation: none !important; }
 .channel-mention-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 9px 10px; color: var(--ui-text-toned); font-size: 12px; }
 .channel-mention-heading small { color: var(--ui-text-dimmed); font-size: 10px; }
 /* Arrow keys and Enter mean nothing on a touch screen without a keyboard. */
 @media (hover: none) and (pointer: coarse) { .channel-mention-heading small { display: none; } }
-.channel-mention-list { max-height: min(380px, calc(var(--reka-popover-content-available-height, 320px) - 44px)); overflow-y: auto; }
+.channel-mention-list { max-height: 380px; overflow-y: auto; overscroll-behavior: contain; }
 .channel-mention-option { display: flex; align-items: center; gap: 10px; width: 100%; padding: 6px 10px; border-radius: 6px; text-align: left; color: var(--ui-text); font-size: 13px; }
 .channel-mention-option[aria-selected="true"] { background: color-mix(in srgb, var(--channel-accent) 14%, transparent); }
 .channel-mention-option > span:not(.channel-avatar):not(.channel-mention-group-icon) { flex: none; max-width: 60%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -2752,32 +2759,8 @@ ol[data-slot="viewport"] { z-index: 2050; }
 .channel-experience-reference > button { display: block; color: inherit; text-align: left; white-space: pre-wrap; overflow-wrap: anywhere; padding: 4px 0; cursor: pointer; }
 .channel-experience-draft > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 
-/* Pause ambient breathing, pet idle loops and status waves while the reader scrolls, resuming in phase on settle.
-   Every selector ends in an explicit class (no `*`, bare tag names, or `:is()` combinators) so toggling
-   `[data-reader-scrolling]` on `<html>` invalidates only these ~25 nodes instead of walking the transcript DOM. */
-html[data-reader-scrolling] .channel-room-dot,
-html[data-reader-scrolling] .channel-room-dot::after,
-html[data-reader-scrolling] .pb-dot,
-html[data-reader-scrolling] .pb-dot::after,
-html[data-reader-scrolling] .analytics-live-dot,
-html[data-reader-scrolling] .analytics-live-dot::after,
-html[data-reader-scrolling] .channel-working-jump > .channel-jump-tick,
-html[data-reader-scrolling] .moss-avatar.is-running,
-html[data-reader-scrolling] .moss-window-card-lamp,
-html[data-reader-scrolling] .moss-window-tab-dot,
-html[data-reader-scrolling] .island-dot,
-html[data-reader-scrolling] .working-char,
-html[data-reader-scrolling] .working-dot,
-html[data-reader-scrolling] .card-pet-breath,
-html[data-reader-scrolling] .card-pet-body,
-html[data-reader-scrolling] .card-pet-body-box,
-html[data-reader-scrolling] .card-pet-shadow,
-html[data-reader-scrolling] .card-pet-eyes,
-html[data-reader-scrolling] .card-pet-eye,
-html[data-reader-scrolling] .card-pet-zzz,
-html[data-reader-scrolling] .pet-own-eye-shape,
-html[data-reader-scrolling] .preview-loading-page > span::after,
-html[data-reader-scrolling] .channel-sidebar .animate-pulse,
-html[data-reader-scrolling] .channel-inspector .animate-pulse {
+/* Only running ambient animations receive this attribute. Changing the reader state on
+   <html> must not invalidate every matching status icon and message in a large room. */
+[data-reader-paused], [data-reader-paused]::after {
   animation-play-state: paused !important;
 }

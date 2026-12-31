@@ -2653,17 +2653,17 @@ test("a room clock tick keeps the work and transcript data but still settles a r
   assert.equal(minute_read.busy_seconds, 61, "the previous ETag's response is not mutated");
   assert.deepEqual([renders, messages, publishes], [0, 0, 2]);
   await refresh(); // Same object returned by a 304 after the last tick.
-  assert.deepEqual([renders, messages, publishes], [0, 1, 3]);
+  assert.deepEqual([renders, messages, publishes], [0, 0, 2]);
   returned_history = { ...history, messages: [...history.messages, { id: 2 }] };
   answer = read(63);
   await refresh();
   assert.equal(state.message_history, returned_history);
-  assert.deepEqual([renders, messages], [0, 2]);
+  assert.deepEqual([renders, messages], [0, 1]);
 
   answer = read(64, { running: false, withdrawals: [{ message_id: 1, kind: "retracted" }] });
   answer.free.members[0].execution = { stale: true, notes: ["new progress"] };
   await refresh();
-  assert.deepEqual([renders, messages], [1, 3]);
+  assert.deepEqual([renders, messages], [1, 2]);
   assert.equal(state.room.free.members[0].execution.stale, true);
   assert.equal(state.room.free.members[0].execution.notes[0], "new progress");
   assert.equal(state.room.withdrawals[0].kind, "retracted");
@@ -2671,7 +2671,7 @@ test("a room clock tick keeps the work and transcript data but still settles a r
   vm.runInContext("member_changes.add({room_id: state.room.id, done: true})", context);
   answer = read(65);
   await refresh();
-  assert.deepEqual([renders, messages], [2, 4], "a read still settles successful optimistic changes");
+  assert.deepEqual([renders, messages], [2, 3], "a read still settles successful optimistic changes");
   assert.equal(vm.runInContext("member_changes.size", context), 0);
 });
 

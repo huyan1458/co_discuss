@@ -39,30 +39,36 @@ const phase = computed(() => {
   return `${-((hash % 1000) / 1000) * WAVE_SECONDS}s`;
 });
 const beating = ref(false);
-let beat_timer = 0;
+let beat_timer = 0, beat_frame = 0;
 watch(() => props.beat, (next, previous) => {
   if (previous == null || next === previous) return;
   clearTimeout(beat_timer);
+  cancelAnimationFrame(beat_frame);
   beating.value = false;
   // Leave one frame without the class so the animation restarts on back-to-back beats.
-  requestAnimationFrame(() => {
+  beat_frame = requestAnimationFrame(() => {
     beating.value = true;
     beat_timer = setTimeout(() => { beating.value = false; }, BEAT_MS);
   });
 });
-onBeforeUnmount(() => clearTimeout(beat_timer));
+onBeforeUnmount(() => { cancelAnimationFrame(beat_frame); clearTimeout(beat_timer); });
 </script>
 
 <template>
   <span class="working-text" :class="[`wave-${wave_tier}`, { 'is-muted': muted, 'is-beat': beating }]" :style="{ '--working-phase': phase }">
     <span class="working-chars"><span v-for="(char, index) in chars" :key="index" class="working-char" :style="{ '--i': index }">{{ char }}</span></span>
     <span v-if="dots" class="working-dots" aria-hidden="true"><i v-for="index in 3" :key="index" class="working-dot" :style="{ '--i': index - 1 }">.</i></span>
+    <span class="working-accent" aria-hidden="true">
+      <span class="working-chars"><span v-for="(char, index) in chars" :key="index" class="working-copy" :data-char="char" /></span>
+      <span v-if="dots" class="working-dots"><i v-for="index in 3" :key="index" class="working-copy" data-char="." /></span>
+    </span>
   </span>
 </template>
 
 <style scoped>
-.working-text { display: inline; }
-.working-char { display: inline-block; white-space: pre; }
+.working-text { display: inline-block; position: relative; max-width: 100%; vertical-align: top; }
+.working-char, .working-copy { display: inline-block; white-space: pre; }
+.channel-working-status .working-text, .channel-working-status .working-accent { overflow: hidden; text-overflow: ellipsis; }
 .working-dots { margin-left: 1px; }
 .working-dot { display: inline-block; font-style: normal; opacity: 0; }
 /* Chinese labels are only a few characters long, so each one lags well behind the last for the wave to show. */
@@ -75,11 +81,17 @@ html[data-theme^="channel"] .working-text.wave-3:not(.is-muted) .working-char { 
 html[data-theme^="channel"] .working-dot {
   animation: working-dot 1.6s ease-in-out calc(var(--working-phase) + var(--i) * .3s) infinite;
 }
-html[data-theme^="channel"] .working-text.is-beat { animation: working-beat .9s ease-out; }
+/* Copy the base line boxes, including wrap opportunities and fractional
+   advances. Only the whole overlay animates; the copies are static. */
+.working-accent { position: absolute; top: 0; left: 0; width: 100%;
+  color: var(--channel-accent, var(--ui-text-highlighted)); opacity: 0; pointer-events: none; user-select: none; }
+.working-copy { font-style: normal; }
+.working-copy::before { content: attr(data-char); }
+html[data-theme^="channel"] .working-text.is-beat .working-accent { animation: working-beat .9s ease-out; }
 @keyframes working-wave-0 { 0%, 100% { opacity: .4; } 50% { opacity: 1; } }
 @keyframes working-wave-1 { 0%, 100% { opacity: .55; } 50% { opacity: 1; } }
 @keyframes working-wave-2 { 0%, 100% { opacity: .7; } 50% { opacity: 1; } }
 @keyframes working-wave-3 { 0%, 100% { opacity: .85; } 50% { opacity: 1; } }
 @keyframes working-dot { 0%, 100% { opacity: 0; } 50% { opacity: 1; } }
-@keyframes working-beat { from { color: var(--channel-accent, var(--ui-text-highlighted)); } }
+@keyframes working-beat { from { opacity: 1; } to { opacity: 0; } }
 </style>

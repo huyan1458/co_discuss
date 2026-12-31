@@ -12,8 +12,11 @@ import HelpTip from "./HelpTip.vue";
 import WorkflowThumb from "./WorkflowThumb.vue";
 import { t } from "./i18n.js";
 import { is_trial_mode } from "./trial-mode.js";
+import { use_frame_limit } from "./perf-debug.js";
 
 const library = use_workflow_library();
+const menu_content = { align: "end", sideOffset: 4 };
+const menu_ui = { content: "channel-menu channel-topic-menu" };
 const { view, bridge } = inject("discussion");
 const is_trial = computed(() => is_trial_mode(view));
 // 卡片 (the canvas as a thumbnail) or 列表 (one row per workflow), remembered in this browser.
@@ -53,7 +56,10 @@ const filters = computed(() => {
 const filter = computed(() => filters.value.some((item) => item.key === overview_filter.value) ? overview_filter.value : "all");
 // Under 全部 a card says where it lives (全局 or its project); under one filter that is already known.
 const cards = computed(() => groups.value.filter((group) => filter.value === "all" || group.key === filter.value)
-  .flatMap((group) => group.items.map((item) => ({ item, home: filter.value === "all" ? group.label : "" }))));
+  .flatMap((group) => group.items.map((item) => ({
+    item, home: filter.value === "all" ? group.label : "",
+    team: lineup(item), menu: library.item_menu(item),
+  }))));
 // The categories in the order saved with 分组顺序 (#25158); it applies to every workflow picker, on every device.
 const category_order = computed(() => workflow_categories(view.value.launch?.create_preferences?.workflow_category_order));
 /** Move one category from one place to another and save the whole order to this computer. */
@@ -108,6 +114,20 @@ async function step_category(event, index, step) {
 // The shown cards by category (#24780), in the saved order; a category with nothing shown is left out.
 const sections = computed(() => category_order.value.map((category) => ({ ...category, cards: cards.value.filter(({ item }) => category_of(item) === category.id) }))
   .filter((section) => section.cards.length));
+// Show the toolbar and first row immediately. Each additional card mounts a menu,
+// avatars and (in grid mode) a complete SVG. Keep the full counts and grow across
+// categories in display order. A background list refresh must not collapse the prefix.
+const card_limit = use_frame_limit(() => cards.value.length, () => library, layout.value === "list" ? 6 : 3, 1, "workflows");
+const visible_sections = computed(() => {
+  let left = card_limit.value;
+  const visible = [];
+  for (const section of sections.value) {
+    if (left <= 0) break;
+    visible.push({ ...section, total: section.cards.length, cards: section.cards.slice(0, left) });
+    left -= section.cards.length;
+  }
+  return visible;
+});
 // With one place chosen, 新建 creates there at once; a read-only project, or 全部, keeps the menu of places.
 const create_target = computed(() => {
   if (filter.value === "global") return { scope: "global" };
@@ -194,10 +214,10 @@ function lineup(item) {
     <p v-if="!available" class="workflow-overview-empty">{{ t("连接本机服务后管理工作流") }}</p>
     <p v-else-if="!groups.length && filter === 'all'" class="workflow-overview-empty">{{ t("还没有工作流。点右上角“新建”，或导入别人分享的工作流。") }}</p>
     <p v-else-if="!cards.length" class="workflow-overview-empty">{{ t("这里还没有工作流，点右上角“新建”。") }}</p>
-    <template v-else><section v-for="section in sections" :key="section.id" class="workflow-overview-section" :aria-label="section.label">
-    <h3 class="workflow-overview-category">{{ section.label }}<small>{{ section.cards.length }}</small></h3>
+    <template v-else><section v-for="section in visible_sections" :key="section.id" class="workflow-overview-section" :aria-label="section.label">
+    <h3 class="workflow-overview-category">{{ section.label }}<small>{{ section.total }}</small></h3>
     <ul class="workflow-overview-grid" :class="{ 'is-list': layout === 'list' }">
-      <li v-for="{ item, home } in section.cards" :key="workflow_key(item)" class="workflow-overview-card" :class="{ 'is-disabled': item.disabled, 'is-pending': pending_items.has(workflow_key(item)) }">
+      <li v-for="{ item, home, team, menu } in section.cards" :key="workflow_key(item)" class="workflow-overview-card" :class="{ 'is-disabled': item.disabled, 'is-pending': pending_items.has(workflow_key(item)) }">
         <!-- The picture and the name both open the canvas; the words between them are read, not clicked. -->
         <button v-if="layout === 'grid'" type="button" class="workflow-overview-thumb" tabindex="-1" aria-hidden="true" @click="library.select(item)"><WorkflowThumb :flow="library.flow_of(item)" /></button>
         <div class="workflow-overview-body">
@@ -209,16 +229,16 @@ function lineup(item) {
           </button>
           <p class="workflow-overview-desc" :title="item.description || undefined">{{ item.description || t("还没有说明") }}</p>
           <p class="workflow-overview-meta">
-            <span v-if="lineup(item)" class="workflow-overview-lineup" :title="t('{count} 位专家', { count: expert_count(item) })">
-              <UAvatar v-for="face in lineup(item).faces" :key="face.name" :src="face.icon" :text="face.initials" :alt="face.name" size="2xs" class="channel-avatar" :class="face.style" />
-              <small v-if="lineup(item).more">+{{ lineup(item).more }}</small>
+            <span v-if="team" class="workflow-overview-lineup" :title="t('{count} 位专家', { count: expert_count(item) })">
+              <UAvatar v-for="face in team.faces" :key="face.name" :src="face.icon" :text="face.initials" :alt="face.name" size="2xs" class="channel-avatar" :class="face.style" />
+              <small v-if="team.more">+{{ team.more }}</small>
             </span>
             <span v-else>{{ t("{count} 位专家", { count: expert_count(item) }) }}</span>
             <span v-if="sub_count(item)">{{ t("{count} 个子工作流", { count: sub_count(item) }) }}</span>
             <span v-if="state_label(item)" class="workflow-overview-state" :data-tone="state_tone(item)" :title="workflow_problem(item) || undefined">{{ state_label(item) }}</span>
             <span v-if="home" class="workflow-overview-home">{{ home }}</span>
           </p>
-          <UDropdownMenu v-if="renaming !== workflow_key(item)" :disabled="pending_items.has(workflow_key(item))" :items="library.item_menu(item)" :content="{ align: 'end', sideOffset: 4 }" :ui="{ content: 'channel-menu channel-topic-menu' }">
+          <UDropdownMenu v-if="renaming !== workflow_key(item)" :disabled="pending_items.has(workflow_key(item))" :items="menu" :content="menu_content" :ui="menu_ui">
             <UButton icon="i-lucide-ellipsis" size="xs" color="neutral" variant="ghost" class="workflow-overview-menu" :aria-label="t('「{name}」的更多操作', { name: item.label })" :title="t('更多操作')" />
           </UDropdownMenu>
         </div>

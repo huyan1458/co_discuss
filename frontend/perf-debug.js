@@ -1,4 +1,38 @@
-import { ref } from "vue";
+import { nextTick, ref, watch } from "vue";
+
+/**
+ * Mount a visible prefix immediately and append one batch per frame. Measure through Vue's
+ * patch, leaving half the 4 ms target for style/layout. A new source or unmount cancels growth.
+ */
+export function use_frame_limit(total, identity, first, max_batch, name) {
+  const limit = ref(0);
+  watch([total, identity], ([size, key], previous, on_cleanup) => {
+    limit.value = Math.min(size, previous.length && previous[1] === key ? Math.max(first, limit.value) : first);
+    if (limit.value >= size) return;
+    let batch = Math.min(4, max_batch), cancelled = false;
+    // Give the initial update its own paint, even if it ran just before rAF.
+    let frame = requestAnimationFrame(() => { frame = requestAnimationFrame(grow); });
+    on_cleanup(() => { cancelled = true; cancelAnimationFrame(frame); });
+    async function grow() {
+      const start = performance.now();
+      limit.value = Math.min(size, limit.value + batch);
+      await nextTick();
+      if (cancelled) return;
+      const cost = performance.now() - start;
+      if (is_perf_recording() && start >= record_started_at) {
+        const stats = patch_stats[name] ??= { batches: 0, max_ms: 0, over_4ms: 0 };
+        stats.batches++;
+        stats.max_ms = Math.max(stats.max_ms, cost);
+        if (cost > PATCH_BUDGET_MS) stats.over_4ms++;
+      }
+      if (limit.value >= size) return;
+      const target = PATCH_BUDGET_MS / 2;
+      batch = Math.max(1, Math.min(max_batch, batch * 2, Math.floor(batch * target / Math.max(cost, 0.1))));
+      frame = requestAnimationFrame(grow);
+    }
+  }, { immediate: true });
+  return limit;
+}
 
 const STORAGE_KEY = "codiscuss.perf-debug";
 const MAX_FRAME_SAMPLES = 600;
@@ -6,6 +40,19 @@ const FRAME_WINDOW_MS = 3000;
 const SPARK_SAMPLES = 60;
 const MAX_LOG_ENTRIES = 2000;
 const FRAME_SPIKE_MS = 25;
+// Work targets only. rAF includes the wait for VSync and cannot tell how much of
+// that interval the main thread used (especially on a 60 Hz display).
+const MAIN_BUDGET_MS = { 144: 6.9, 165: 6 };
+const PATCH_BUDGET_MS = 4;
+let patch_stats = Object.create(null);
+// Inclusive cadence bins. Allow timestamp jitter above the physical 6.06, 6.94
+// and 8.33 ms periods. Keep drop8/drop16 on their original, independent cutoffs.
+const RAF_CADENCE_MS = { 165: 6.4, 144: 7.3, 120: 8.6 };
+const RAF_UPPER_MS = [RAF_CADENCE_MS[165], RAF_CADENCE_MS[144], RAF_CADENCE_MS[120], 12, 16.8, 25];
+const DROP8_MS = 8.4, DROP16_MS = 16.8;
+const RAF_JITTER_MS = 0.35;
+const CALIBRATION_FRAMES = 20;
+const RAF_CONTEXT_SIZE = 2048;
 const DOM_POLL_MS = 2000;
 const STD_REFRESH_RATES = [60, 75, 90, 120, 144, 165, 240];
 
@@ -73,8 +120,61 @@ let spark_cursor = 0;
 let log_entries = [];
 let session_started_at = 0;
 let record_started_at = 0;
+let stopped_summary = null;
+let interaction_id = 0;
+const raf_bins = new Uint32Array(RAF_UPPER_MS.length + 1);
+const raf_context = new Array(RAF_CONTEXT_SIZE);
+let context_count = 0, recorded_frames = 0, saved_through = 0, keep_through = 0;
+let slow_frames = 0;
+// Before calibration use a 60 Hz allowance instead of calling every 60 Hz frame slow.
+let slow_threshold = 1000 / 60 + RAF_JITTER_MS;
+
+// Read the two preceding intervals from the rolling series. Overlapping windows share
+// rows. The ring is independent of the event log and doesn't trigger Vue updates.
+function record_interval(dt) {
+  let bin = 0;
+  while (bin < RAF_UPPER_MS.length && dt > RAF_UPPER_MS[bin] + 1e-6) bin++;
+  raf_bins[bin]++;
+  const id = ++recorded_frames;
+  // Retain the calibration samples too: a short interaction immediately after
+  // Record can finish before we have an estimate for this display.
+  if (frame_filled <= CALIBRATION_FRAMES) keep_through = Math.max(keep_through, id);
+  const slow = dt > slow_threshold + 1e-6;
+  if (slow) {
+    keep_through = id + 2;
+    slow_frames++;
+  }
+  if (id > keep_through) return;
+  for (let back = Math.min(2, frame_filled - 1, id - saved_through - 1); back >= 0; back--) {
+    const pos = (frame_cursor + MAX_FRAME_SAMPLES - 1 - back) % MAX_FRAME_SAMPLES;
+    const slot = context_count++ % RAF_CONTEXT_SIZE;
+    const row = raf_context[slot] ??= {};
+    row.frame = id - back;
+    row.t = frame_ts_ring[pos] - record_started_at;
+    row.dt = frame_ring[pos];
+    row.calibrating = frame_filled <= CALIBRATION_FRAMES;
+    row.slow = !back && slow;
+    row.threshold_ms = row.slow ? +slow_threshold.toFixed(2) : null;
+  }
+  saved_through = id;
+}
+
+function interval_report() {
+  const count = Math.min(context_count, RAF_CONTEXT_SIZE);
+  return {
+    upper_ms: [...RAF_UPPER_MS, null], counts: Array.from(raf_bins), samples: recorded_frames,
+    cadence_upper_ms: { ...RAF_CADENCE_MS }, drop8_ms: DROP8_MS, drop16_ms: DROP16_MS,
+    slow: slow_frames, omitted: context_count - count,
+    context: Array.from({ length: count }, (_, i) => {
+      const row = raf_context[(context_count - count + i) % RAF_CONTEXT_SIZE];
+      return { ...row, t: +row.t.toFixed(2), dt: +row.dt.toFixed(2) };
+    }),
+  };
+}
 
 export const metrics = {
+  longtask_supported: false,
+  loaf_supported: false,
   fps: 0,
   low_fps: 0,
   refresh_hz: 0,
@@ -104,7 +204,8 @@ let fps_window_start = 0;
 let fps_window_frames = 0;
 let raf_id = 0;
 let last_frame_ts = 0;
-let last_dom_poll = 0;
+let dom_timer = 0, dom_idle = 0;
+let last_snapshot = null;
 let was_hidden = false;
 let observers = [];
 let running = false;
@@ -223,13 +324,15 @@ export function start_perf_interaction(kind, target = "", target_id = "") {
   if (match_up) last_pointerup = null;
   // Prefer pointerup/pointerdown as the origin so highlight latency includes blocked event handlers.
   const origin = pu != null ? pu : pd != null ? pd : now;
-  return { kind, target, origin, pointerdown_at: pd, pointerup_at: pu, started_at: now };
+  return { kind, target, origin, pointerdown_at: pd, pointerup_at: pu, started_at: now, interaction_id: ++interaction_id };
 }
 
 export function mark_perf_phase(trace, name, detail = "", extra = null) {
-  if (!trace || !is_perf_recording()) return;
+  if (!trace || !is_perf_recording() || trace.started_at < record_started_at) return;
   const now = performance.now();
   const meta = {
+    interaction_id: trace.interaction_id,
+    start_ms: +(trace.origin - record_started_at).toFixed(2),
     ...(trace.pointerdown_at != null ? { since_pointerdown: +(now - trace.pointerdown_at).toFixed(2) } : {}),
     ...(trace.pointerup_at != null ? { since_pointerup: +(now - trace.pointerup_at).toFixed(2) } : {}),
     since_handler: +(now - trace.started_at).toFixed(2),
@@ -238,23 +341,32 @@ export function mark_perf_phase(trace, name, detail = "", extra = null) {
   push_log(name, now - trace.origin, detail || trace.target, meta);
 }
 
-function poll_dom_stats(now) {
-  if (now - last_dom_poll < DOM_POLL_MS) return;
-  last_dom_poll = now;
-  metrics.dom_nodes = document.getElementsByTagName("*").length;
-  try {
-    const anims = document.getAnimations?.({ subtree: true }) || [];
-    let active = 0;
-    for (let i = 0; i < anims.length; i++) {
-      if (anims[i].playState === "running") active++;
-    }
-    metrics.running_anims = active;
-  } catch {
-    metrics.running_anims = 0;
-  }
+function schedule_dom_poll(delay = 0) {
+  if (!running || document.hidden || dom_timer || dom_idle) return;
+  dom_timer = window.setTimeout(() => {
+    dom_timer = 0;
+    if (window.requestIdleCallback) dom_idle = window.requestIdleCallback(poll_dom_stats, { timeout: DOM_POLL_MS });
+    else poll_dom_stats();
+  }, delay);
+}
+
+function poll_dom_stats() {
+  dom_idle = 0;
+  if (!running || document.hidden) return;
+  last_snapshot = { ...collect_dom_snapshot(), at: performance.now() };
+  metrics.dom_nodes = last_snapshot.dom_nodes;
+  metrics.running_anims = last_snapshot.running_anims;
   const mem = performance.memory;
   metrics.heap_mb = mem?.usedJSHeapSize ? +(mem.usedJSHeapSize / (1024 * 1024)).toFixed(1) : 0;
   metrics.effects = document.documentElement.dataset.effects || "full";
+  schedule_dom_poll(DOM_POLL_MS);
+}
+
+// Called synchronously by highlight/ready markers. Never force layout in their rAF.
+function cached_snapshot() {
+  if (!last_snapshot) return { dom_nodes: null, running_anims: null, anims_top: [], snapshot_age_ms: null };
+  const { at, ...snapshot } = last_snapshot;
+  return { ...snapshot, snapshot_age_ms: Math.round(performance.now() - at) };
 }
 
 function snap_refresh_hz(hz) {
@@ -306,11 +418,17 @@ function compute_frame_percentiles(now) {
   metrics.low_fps = worst_avg > 0 ? Math.min(999, Math.round(1000 / worst_avg)) : 0;
 
   // Estimate monitor refresh rate from the 20th-percentile frame interval so jank never lowers the baseline.
-  if (count >= 20) {
+  if (count >= CALIBRATION_FRAMES) {
     const fast_dt = active[Math.floor(count * 0.2)];
     if (fast_dt > 0 && fast_dt <= 19) {
       const candidate = snap_refresh_hz(1000 / fast_dt);
-      if (candidate > metrics.refresh_hz) metrics.refresh_hz = candidate;
+      if (candidate >= metrics.refresh_hz) {
+        metrics.refresh_hz = candidate;
+        // A measured ~7.6 ms cadence can snap to 144 Hz. Do not treat that
+        // steady cadence as a series of misses merely because of rounding.
+        const nominal = RAF_CADENCE_MS[candidate] ?? 1000 / candidate + RAF_JITTER_MS;
+        slow_threshold = fast_dt > nominal ? fast_dt + RAF_JITTER_MS : nominal;
+      }
     }
   }
 }
@@ -345,14 +463,17 @@ function on_frame(now) {
       spark_ring[spark_cursor] = dt;
       spark_cursor = (spark_cursor + 1) % SPARK_SAMPLES;
 
-      if (dt > 8.4) metrics.drop8++;
-      if (dt > 16.8) metrics.drop16++;
-      if (dt >= FRAME_SPIKE_MS) {
+      if (dt > DROP8_MS + 1e-6) metrics.drop8++;
+      if (dt > DROP16_MS + 1e-6) metrics.drop16++;
+      if (perf_debug_recording.value) record_interval(dt);
+      // Preserve the legacy marker once per run, even under sustained 40 Hz throttling.
+      if (dt >= FRAME_SPIKE_MS && (frame_filled < 2 || frame_ring[(frame_cursor + MAX_FRAME_SAMPLES - 2) % MAX_FRAME_SAMPLES] < FRAME_SPIKE_MS)) {
         push_log("frame-spike", dt, "", null);
       }
 
       fps_window_frames++;
       const span = now - fps_window_start;
+      if (frame_filled === CALIBRATION_FRAMES && span < 500) compute_frame_percentiles(now);
       if (span >= 500) {
         metrics.fps = Math.round((fps_window_frames * 1000) / span);
         fps_window_start = now;
@@ -368,7 +489,6 @@ function on_frame(now) {
   metrics.scrolling = root.hasAttribute("data-reader-scrolling");
   metrics.gliding = root.hasAttribute("data-send-gliding");
   metrics.effects = root.dataset.effects || "full";
-  poll_dom_stats(now);
   raf_id = requestAnimationFrame(on_frame);
 }
 
@@ -384,10 +504,13 @@ function short_script_name(url) {
 }
 
 function attach_observers() {
+  metrics.longtask_supported = metrics.loaf_supported = false;
   if (typeof PerformanceObserver === "undefined") return;
-  try {
+  const supported = PerformanceObserver.supportedEntryTypes || [];
+  if (supported.includes("longtask")) try {
     const long_obs = new PerformanceObserver((list) => {
       for (const entry of list.getEntries()) {
+        if (entry.startTime < record_started_at) continue;
         metrics.long_count++;
         if (entry.duration > metrics.long_max) metrics.long_max = +entry.duration.toFixed(1);
         const attr = entry.attribution?.[0];
@@ -400,11 +523,13 @@ function attach_observers() {
     });
     long_obs.observe({ type: "longtask", buffered: false });
     observers.push(long_obs);
+    metrics.longtask_supported = true;
   } catch { /* unsupported */ }
 
-  try {
+  if (supported.includes("long-animation-frame")) try {
     const loaf_obs = new PerformanceObserver((list) => {
       for (const entry of list.getEntries()) {
+        if (entry.startTime < record_started_at) continue;
         metrics.loaf_count++;
         const blocking = entry.blockingDuration || 0;
         if (entry.duration > metrics.loaf_max) metrics.loaf_max = +entry.duration.toFixed(1);
@@ -427,12 +552,13 @@ function attach_observers() {
     });
     loaf_obs.observe({ type: "long-animation-frame", buffered: false });
     observers.push(loaf_obs);
+    metrics.loaf_supported = true;
   } catch { /* unsupported outside Chromium 123+ */ }
 
-  try {
+  if (supported.includes("layout-shift")) try {
     const cls_obs = new PerformanceObserver((list) => {
       for (const entry of list.getEntries()) {
-        if (entry.hadRecentInput) continue;
+        if (entry.startTime < record_started_at || entry.hadRecentInput) continue;
         metrics.cls = +(metrics.cls + (entry.value || 0)).toFixed(4);
         const first = entry.sources?.[0]?.node;
         const detail = first ? String(first.className || first.tagName || "").slice(0, 60) : "";
@@ -448,21 +574,16 @@ export function start_perf_monitor() {
   if (running) return;
   running = true;
   session_started_at = Date.now();
-  last_frame_ts = 0;
-  last_dom_poll = 0;
+  reset_window();
+  schedule_dom_poll();
   was_hidden = Boolean(document.hidden);
-  fps_window_start = 0;
-  fps_window_frames = 0;
   attach_observers();
 
   visibility_listener = () => {
-    if (document.hidden) {
-      was_hidden = true;
-      last_frame_ts = 0;
-      fps_window_start = 0;
-      fps_window_frames = 0;
-    } else {
-      was_hidden = true;
+    was_hidden = true;
+    if (!document.hidden) {
+      reset_window();
+      schedule_dom_poll();
     }
   };
   document.addEventListener("visibilitychange", visibility_listener);
@@ -513,7 +634,7 @@ export function start_perf_monitor() {
   window.__codiscuss_perf = {
     get recording() { return perf_debug_recording.value; },
     mark: mark_perf,
-    snapshot: collect_dom_snapshot,
+    snapshot: cached_snapshot,
     metrics,
     export_json: build_perf_report,
   };
@@ -523,6 +644,10 @@ export function start_perf_monitor() {
 export function stop_perf_monitor() {
   if (!running) return;
   running = false;
+  window.clearTimeout(dom_timer);
+  if (dom_idle) window.cancelIdleCallback(dom_idle);
+  dom_timer = dom_idle = 0;
+  last_snapshot = null;
   if (raf_id) { cancelAnimationFrame(raf_id); raf_id = 0; }
   for (const obs of observers) {
     try { obs.disconnect(); } catch { /* ignore */ }
@@ -541,32 +666,28 @@ export function stop_perf_monitor() {
 
 export function toggle_perf_recording() {
   if (perf_debug_recording.value) {
+    compute_frame_percentiles(performance.now());
+    stopped_summary = current_summary();
     perf_debug_recording.value = false;
     perf_debug_log_count.value = log_entries.length;
     return false;
   }
-  log_entries = [];
-  view_source_counts.clear();
-  record_started_at = performance.now();
+  clear_perf_stats();
   perf_debug_recording.value = true;
-  const snap = collect_dom_snapshot();
-  metrics.dom_nodes = snap.dom_nodes;
-  metrics.running_anims = snap.running_anims;
   push_log("record-start", undefined, "", {
     viewport: `${window.innerWidth}x${window.innerHeight}`,
     dpr: window.devicePixelRatio || 1,
     ua: navigator.userAgent,
-    dom_nodes: snap.dom_nodes,
-    running_anims: snap.running_anims,
-    anims_top: snap.anims_top,
+    ...cached_snapshot(),
   });
   perf_debug_log_count.value = log_entries.length;
   return true;
 }
 
-export function clear_perf_stats() {
-  frame_ring.fill(0);
-  frame_ts_ring.fill(0);
+function reset_window() {
+  last_frame_ts = fps_window_start = fps_window_frames = 0;
+  slow_threshold = 1000 / 60 + RAF_JITTER_MS;
+  keep_through = 0;
   spark_ring.fill(0);
   frame_cursor = 0;
   frame_filled = 0;
@@ -579,6 +700,15 @@ export function clear_perf_stats() {
   metrics.p95 = 0;
   metrics.p99 = 0;
   metrics.max = 0;
+}
+
+export function clear_perf_stats() {
+  reset_window();
+  stopped_summary = null;
+  patch_stats = Object.create(null);
+  raf_bins.fill(0);
+  context_count = recorded_frames = saved_through = slow_frames = interaction_id = 0;
+  last_pointerdown = last_pointerup = null;
   metrics.drop8 = 0;
   metrics.drop16 = 0;
   metrics.long_count = 0;
@@ -605,8 +735,17 @@ function top_view_sources(limit = 8) {
     .map(([source, count]) => ({ source, count }));
 }
 
+function current_summary() {
+  return {
+    ...metrics,
+    ...cached_snapshot(),
+    ...(!metrics.longtask_supported ? { long_count: null, long_max: null } : {}),
+    ...(!metrics.loaf_supported ? { loaf_count: null, loaf_max: null } : {}),
+    view_sources: top_view_sources(),
+  };
+}
+
 export function build_perf_report() {
-  const snap = collect_dom_snapshot();
   return {
     generated_at: new Date().toISOString(),
     session_started_at: session_started_at ? new Date(session_started_at).toISOString() : null,
@@ -615,19 +754,20 @@ export function build_perf_report() {
     dpr: window.devicePixelRatio || 1,
     effects: document.documentElement.dataset.effects || "full",
     user_agent: navigator.userAgent,
-    summary: {
-      ...metrics,
-      dom_nodes: snap.dom_nodes,
-      running_anims: snap.running_anims,
-      anims_top: snap.anims_top,
-      view_sources: top_view_sources(),
-    },
+    summary: stopped_summary ? { ...stopped_summary } : current_summary(),
+    main_thread_budget_ms: { ...MAIN_BUDGET_MS },
+    // Measured Vue commits only. Layout and paint still need a browser trace.
+    vue_patch: { budget_ms: PATCH_BUDGET_MS, groups: Object.fromEntries(Object.entries(patch_stats).map(([key, stats]) => [key, { ...stats }])) },
+    raf: interval_report(),
     log_count: log_entries.length,
     entries: log_entries.slice(),
   };
 }
 
 export function format_perf_summary() {
+  const stats = stopped_summary || current_summary();
+  const long = stats.longtask_supported ? `${stats.long_count} (max ${stats.long_max} ms)` : "n/a";
+  const loaf = stats.loaf_supported ? `${stats.loaf_count} (max ${stats.loaf_max} ms)` : "n/a";
   const top_events = log_entries
     .filter((item) => item.kind === "loaf" || item.kind === "longtask" || item.kind === "frame-spike" || item.kind === "nav-open" || item.kind === "room-switch" || item.kind === "room-highlight" || item.kind === "room-ready" || item.kind === "tab-highlight" || item.kind === "tab-ready" || item.kind === "grow-rows" || item.kind === "grow-turns" || item.kind === "private-mount")
     .slice()
@@ -635,10 +775,10 @@ export function format_perf_summary() {
     .slice(0, 8);
   const sources = top_view_sources(5);
   const lines = [
-    `CoDiscuss Perf (${window.innerWidth}x${window.innerHeight} @ ${window.devicePixelRatio || 1}x, effects=${metrics.effects}${metrics.refresh_hz ? `, ~${metrics.refresh_hz}Hz` : ""})`,
-    `FPS: ${metrics.fps} | 1% Low: ${metrics.low_fps} | P50/P95/P99/Max: ${metrics.p50}/${metrics.p95}/${metrics.p99}/${metrics.max} ms (3s window)`,
-    `Drops: >8.3ms ${metrics.drop8}, >16.7ms ${metrics.drop16} | LongTasks: ${metrics.long_count} (max ${metrics.long_max} ms) | LoAF: ${metrics.loaf_count} (max ${metrics.loaf_max} ms)`,
-    `DOM: ${metrics.dom_nodes} | Anims: ${metrics.running_anims} | CLS: ${metrics.cls} | Heap: ${metrics.heap_mb ? `${metrics.heap_mb} MB` : "n/a"} | view-publish: ${metrics.view_publishes}`,
+    `CoDiscuss Perf (${window.innerWidth}x${window.innerHeight} @ ${window.devicePixelRatio || 1}x, effects=${stats.effects}${stats.refresh_hz ? `, ~${stats.refresh_hz}Hz` : ""})`,
+    `FPS: ${stats.fps} | 1% Low: ${stats.low_fps} | P50/P95/P99/Max: ${stats.p50}/${stats.p95}/${stats.p99}/${stats.max} ms (3s window)`,
+    `Drops: >8.4ms ${stats.drop8}, >16.8ms ${stats.drop16} | LongTasks: ${long} | LoAF: ${loaf}`,
+    `DOM: ${stats.dom_nodes ?? "n/a"} | Anims: ${stats.running_anims ?? "n/a"} | CLS: ${stats.cls} | Heap: ${stats.heap_mb ? `${stats.heap_mb} MB` : "n/a"} | view-publish: ${stats.view_publishes}`,
   ];
   if (sources.length) {
     lines.push(`View sources: ${sources.map((s) => `${s.source}x${s.count}`).join(", ")}`);

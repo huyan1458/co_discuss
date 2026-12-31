@@ -453,13 +453,18 @@ const member_speed_tier = member => bridge.participant_speed_tier(member.name, r
  * Everything one speaking-order row shows or its menu offers, as one string, so a row re-renders only when it changes
  * rather than on every view publish (each of which rebuilds the menu items and avatar props).
  */
-function member_row_key(member, state) {
+function member_rows({ name, state }) {
+  const member = member_named(name);
+  if (!member) return [];
+  const models = model_menu(member);
+  const profile = view.value.launch.room_models?.participants?.[member.name];
   const identity = bridge.identities[member.name];
-  return JSON.stringify([member, state, discussion.value, member_tag(member), member_quota(view.value, member.name), member_setup(member), member_model(member),
+  const key = JSON.stringify([room.value.id, member, state, discussion.value, member_tag(member), member_quota(view.value, member.name), member_setup(member), member_model(member),
     bridge.participant_session_hint(member.name, room.value, view.value.launch.room_models), bridge.display_name(member.name),
     room.value.descriptions?.[member.name], can_describe.value, external_declined.value.has(member.id), external_of(member) && Math.floor(clock.value / CLOCK_TICK_MS), in_workflow(member.name) && workflow.value.label, identity?.icon, identity?.initials, identity?.style,
     view.value.access, room.value.session?.status, view.value.launch.available, protection_of(member), member_speed_tier(member),
-    view.value.launch.room_models?.participants?.[member.name]?.service_tier, model_menu(member)]);
+    profile?.service_tier, profile?.adapter, profile?.own_project, profile?.project_access, profile?.ask_on_exceed, can_select.value, models]);
+  return [{ member, key, models }];
 }
 
 /**
@@ -640,7 +645,7 @@ function strip_disabled_descriptions(items) {
   });
 }
 
-function member_menu(member) {
+function member_menu(member, models) {
   if (selection.value?.has(member.name)) return batch_menu.value.map(strip_disabled_descriptions);
   const locate = { label: t("定位最新发言"), icon: "i-lucide-locate-fixed", onSelect: () => locate_member(member.name) };
   const select = { label: t("多选"), icon: "i-lucide-list-checks", onSelect: start_selection };
@@ -654,7 +659,7 @@ function member_menu(member) {
   const join = rail("join");
   return [...(description ? [[{ type: "label", label: description, class: "pb-menu-description" }]] : []),
     [locate, ...(can_select.value ? [select] : [])],
-    [...model_menu(member), ...access_menu(member), ...rail("settings")],
+    [...models, ...access_menu(member), ...rail("settings")],
     rail("place"),
     external_of(member) || !join.length ? join : [{ label: t("手动接入"), icon: "i-lucide-plug", children: join }],
     rail("removal")].filter((group) => group.length).map(strip_disabled_descriptions);
@@ -674,17 +679,6 @@ const external_declined = computed(() => {
   for (const request of free.value.requests || []) latest.set(request.member_id, request);
   return new Set([...latest].filter(([, request]) => declined(request)).map(([id]) => id));
 });
-// Someone redeeming an invitation becomes a member at once, with no approval step: say so, so the owner can revoke.
-const known_external = new Map();
-watch(() => [room.value.id, free.value.members], ([room_id, members]) => {
-  if (!room_id || !Array.isArray(members)) return;
-  const ids = members.filter((member) => external_of(member) && !awaiting_member(member)).map((member) => member.id);
-  const seen = known_external.get(room_id);
-  known_external.set(room_id, new Set(ids));
-  if (!seen) return;
-  for (const member of members.filter((item) => external_of(item) && !awaiting_member(item) && !seen.has(item.id)))
-    bridge.notify("warning", t('{name} 已加入房间，非你邀请可撤销', { name: bridge.display_name(member.name) }));
-}, { immediate: true });
 // The member whose description is open for editing; the scheduler and the host read it from the room.
 const describing = ref(""), describing_saving = ref(false);
 // Where the editor floats: beside the rail when there is room, else centred as a dialog.
@@ -765,6 +759,13 @@ function card_edit() {
   card_close();
   describe(name);
 }
+// Chromium can send a final click on the row (including its "…" button) after a touch long press.
+// The context trigger already opened its menu for that gesture.
+function guard_context_click(event) {
+  if (event.currentTarget.dataset.state !== "open") return;
+  event.preventDefault();
+  event.stopPropagation();
+}
 // The member whose row menu a tap opened on a touch screen.
 const menu_open = ref("");
 function toggle_member_menu(member, open) {
@@ -790,7 +791,7 @@ function select_ended(name, event) {
   if (event.defaultPrevented || event.target.closest?.("button, a")) return;
   locate_member(name);
 }
-watch(() => room.value.id, card_close);
+watch(() => room.value.id, () => { menu_open.value = ""; card_close(); });
 onBeforeUnmount(card_close);
 
 /** The host's timed check-in, when it set one. */
@@ -894,17 +895,19 @@ watch(() => room.value.id, () => { starting.value = false; });
             </div>
             <UButton icon="i-lucide-ellipsis" color="neutral" variant="ghost" size="xs" class="pb-member-more" :aria-label="t('{value1} 的更多操作', { value1: item.name })" disabled />
           </div>
-          <MemoBlock v-else v-for="member in [member_named(item.name)].filter(Boolean)" :key="member.id" :deps="[display_timezone(), member_row_key(member, item.state), menu_open === member.name, selection?.has(member.name) && batch_menu]">
+          <MemoBlock v-else v-for="{ member, key, models } in member_rows(item)" :key="member.id" :deps="[display_timezone(), key, menu_open === member.name, selection?.has(member.name) && batch_menu]">
             <!-- Right-click opens the same menu as "…" (user 2026-11-25, #10549). -->
-            <UContextMenu :items="member_menu(member)" :ui="{ content: 'channel-menu pb-member-menu' }" @update:open="load_member_model_menu(member, $event)"><div class="pb-member-context">
+            <template v-for="items in [member_menu(member, models)]" :key="member.id">
+            <UContextMenu :items="items" :ui="{ content: 'channel-menu pb-member-menu' }" @update:open="load_member_model_menu(member, $event)"><div class="pb-member-context" @click.capture="guard_context_click">
             <UAvatar :src="bridge.identities[member.name]?.icon" :text="bridge.identities[member.name]?.initials" :alt="member.name" size="xs" class="channel-avatar" :class="bridge.identities[member.name]?.style" />
             <div class="pb-member-body" :data-member="member.name">
               <div class="pb-member-name"><MemberNameEdit :name="member.name" :editable="can_describe" /><UIcon v-if="member.role === 'host'" name="i-lucide-crown" :title="t('主持人')" /><UIcon v-else-if="member.observer" name="i-lucide-eye" class="pb-member-observer" :title="t('旁观席')" /><small translate="no" class="notranslate" :title="member_tag(member, false) || undefined">{{ member_tag(member) }}</small></div>
               <div v-if="member_setup(member) || in_workflow(member.name)" class="pb-member-model" :title="external_of(member) ? external_tag(member, clock, { full: true }) : bridge.participant_session_hint(member.name, room, view.launch.room_models)"><small v-if="in_workflow(member.name)" class="pb-workflow-member" :title="t('来自工作流「{value1}」', { value1: workflow.label })">{{ t('工作流') }}</small>{{ member_setup(member) }}</div>
               <div class="pb-member-status" :class="`is-${member_tone(member)}`"><span class="pb-dot"></span><span class="pb-member-status-text" :title="member.execution?.status === 'failed' ? member.execution.result : member.execution?.stale || member.held_until || protection_of(member)?.paused ? member_status(member, item.state) : undefined">{{ member_status(member, item.state) }}</span><span v-if="quota_state(member_quota(view, member.name))" class="pb-member-quota">{{ quota_state(member_quota(view, member.name)) }}</span><SpeedBadge v-if="member_speed_tier(member)" class="pb-speed-badge" :tier="member_speed_tier(member)" size="xs" /><ContextMeter :usage="member_usage(view, member.name)" :member="member" mode="row" class="pb-member-usage" /></div>
             </div>
-            <UDropdownMenu :open="menu_open === member.name" @update:open="toggle_member_menu(member, $event)" :items="member_menu(member)" :content="{ align: 'end' }" :ui="{ content: 'channel-menu pb-member-menu' }"><UButton icon="i-lucide-ellipsis" color="neutral" variant="ghost" size="xs" class="pb-member-more" :aria-label="t('{value1} 的更多操作', { value1: member.name })" /><template #access-label="{ item }"><span class="block" :title="item.title">{{ item.label }}</span></template><template #access-description="{ item }"><span class="block" :title="item.title">{{ item.description }}</span></template></UDropdownMenu>
+            <UDropdownMenu :open="menu_open === member.name" @update:open="toggle_member_menu(member, $event)" :items="items" :content="{ align: 'end' }" :ui="{ content: 'channel-menu pb-member-menu' }"><UButton icon="i-lucide-ellipsis" color="neutral" variant="ghost" size="xs" class="pb-member-more" :aria-label="t('{value1} 的更多操作', { value1: member.name })" /><template #access-label="{ item }"><span class="block" :title="item.title">{{ item.label }}</span></template><template #access-description="{ item }"><span class="block" :title="item.title">{{ item.description }}</span></template></UDropdownMenu>
             </div><template #access-label="{ item }"><span class="block" :title="item.title">{{ item.label }}</span></template><template #access-description="{ item }"><span class="block" :title="item.title">{{ item.description }}</span></template></UContextMenu>
+            </template>
           </MemoBlock>
         </template>
       </SpeakingOrder>

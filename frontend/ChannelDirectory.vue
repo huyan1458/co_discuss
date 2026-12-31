@@ -38,7 +38,30 @@ import moss_mark from "./moss-idle.png";
 import { room_attention } from "./moss.js";
 
 const emit = defineEmits(["select", "manage", "create", "create-folder", "manage-folder", "delete-folder", "archive-folder", "archives", "destructions"]);
-const { view, bridge, act } = inject("discussion");
+const { view: snapshot, bridge, act } = inject("discussion");
+// snapshot is a shallow ref replaced on every publish, including typing and send progress.
+// The bridge preserves directory arrays until they change. Compare only the small, rebuilt
+// wrappers by value and let the live member computations below publish their own booleans.
+const view = computed((previous) => {
+  const { rooms, folders, folder_groups, directory_sort, rooms_loading, backup_pending,
+    archive_pending, directory_pending, folder_pending, destroying, share_days,
+    room_source, creating_room, share_links, share_tasks, managed_share_jobs = [], room } = snapshot.value;
+  const stable = { rooms, folders, folder_groups, directory_sort, rooms_loading, backup_pending,
+    archive_pending, directory_pending, folder_pending, destroying, share_days };
+  const current = room && {
+    id: room.id, folder_id: room.folder_id, free: Boolean(room.free),
+    ...(Object.hasOwn(room, "attention") && { attention: room.attention }),
+    waiting_user_since: room.waiting_user_since, quota_resets_at: room.quota_resets_at,
+    latest_id: room.latest_id, owner_read_until: room.owner_read_until,
+    failure_dismissed_at: room.failure_dismissed_at, _read_seq: room._read_seq,
+  };
+  const signature = JSON.stringify([current, room_source, creating_room?.folder_id, creating_room?.title,
+    creating_room?.opened, Boolean(creating_room), share_links, share_tasks, Math.floor(Date.now() / 60000)]);
+  if (previous?.signature === signature && Object.keys(stable).every(key => previous[key] === stable[key])
+      && previous.managed_share_jobs.length === managed_share_jobs.length
+      && managed_share_jobs.every((job, i) => job === previous.managed_share_jobs[i])) return previous;
+  return { ...stable, signature, room: current, room_source, creating_room, share_links, share_tasks, managed_share_jobs };
+});
 const directory_hovered = ref(false);
 const directory_focused = ref(false);
 let pointer_focus = false;
@@ -117,8 +140,8 @@ const children = computed(() => {
 const mounted = computed(() => new Set([...children.value.values()].flat().map(room => room.id)));
 const LIVE_EXECUTION = ["dispatched", "started"];
 // A room reopened from cache carries the last visit's member states; until its read lands the directory entry decides.
-const open_room_live = computed(() => Boolean(view.value.room?.free) && !view.value.room.cached_view);
-const open_room_working = computed(() => open_room_live.value ? (view.value.room.free.members || []).filter(busy) : []);
+const open_room_live = computed(() => Boolean(snapshot.value.room?.free) && !snapshot.value.room.cached_view);
+const open_room_working = computed(() => open_room_live.value ? (snapshot.value.room.free.members || []).filter(busy) : []);
 const open_room_error = computed(() => open_room_working.value.some((member) =>
   member.pending && member.adopt_error && !LIVE_EXECUTION.includes(member.execution?.status)));
 // A lapsed lease in its grace period lights nothing, as the directory entry of a closed room does, so switching rooms
@@ -818,7 +841,7 @@ function actions(room) {
     { label: t("重命名"), icon: "i-lucide-pencil", disabled: !can_rename(room), onSelect: () => start_rename(room) },
     { label: t("复制房间信息"), icon: "i-lucide-copy", onSelect: () => copy_reference(room) },
     { label: t("分享"), icon: "i-lucide-share-2", children: [
-      { label: t("分享房间"), icon: "i-lucide-share-2", onSelect: () => emit("manage", { room, action: "share_prepare" }) },
+      { label: t("分享房间"), icon: "i-lucide-share-2", onSelect: () => emit("manage", { room: current_room(room), action: "share_prepare" }) },
       { label: t("AI 制作分享卡"), icon: "i-lucide-sparkles", onSelect: () => bridge.request_steward("share-card", t("房间：{title}（ID {id}）", { title: room.title, id: room.id })) },
       ...(share_link(room) ? [...(share_link(room).expired ? [] : [{ label: t("复制分享链接"), icon: "i-lucide-link-2", onSelect: () => act("share_copy", room.id) }]),
         { label: t("撤销分享链接"), icon: "i-lucide-link-2-off", onSelect: () => { revoking.value = current_room(room); } }] : []),

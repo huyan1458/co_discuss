@@ -3,7 +3,7 @@
  * The tokens one execution (or a member's executions together) took, as dsh shows a turn's use: `653K tok · 缓存命中 96%`
  * with a database icon; pressing it lists uncached input, cache reads, cache writes and output.
  */
-import { computed } from "vue";
+import { computed, nextTick, shallowRef } from "vue";
 import { use_detail_popover } from "./detail-popover.js";
 import { t } from "./i18n.js";
 import { cache_hit, tokens, turn_total } from "./quota.js";
@@ -17,6 +17,19 @@ const props = defineProps({
   compact: Boolean,
 });
 const { open, content: popover_content, remember_trigger } = use_detail_popover();
+const activated = shallowRef(false);
+const trigger = shallowRef(null);
+// Mount Reka on activation. Bind the replacement button before measuring and listening for scroll.
+async function first_open(event) {
+  const focused = document.activeElement === event.currentTarget;
+  activated.value = true;
+  await nextTick();
+  if (!trigger.value) return;
+  if (focused) trigger.value.focus({ preventScroll: true });
+  remember_trigger({ currentTarget: trigger.value });
+  open.value = true;
+}
+
 const total = computed(() => turn_total(props.usage));
 const hit = computed(() => cache_hit(props.usage));
 const label = computed(() => [t('{value1} tok', { value1: tokens(total.value) }), hit.value === null || props.compact ? "" : t('缓存命中 {value1}%', { value1: hit.value })].filter(Boolean).join(" · "));
@@ -26,8 +39,9 @@ const rows = computed(() => [
 </script>
 
 <template>
-  <UPopover v-if="total" v-model:open="open" :content="popover_content">
-    <button type="button" class="token-usage" :aria-label="label" @pointerdown="remember_trigger" @focus="remember_trigger" @click.stop="remember_trigger"><UIcon name="i-lucide-database" /><span>{{ label }}</span></button>
+  <button v-if="total && !activated" type="button" class="token-usage" :aria-label="label" aria-haspopup="dialog" aria-expanded="false" data-state="closed" @click.stop="first_open"><UIcon name="i-lucide-database" /><span>{{ label }}</span></button>
+  <UPopover v-else-if="total" v-model:open="open" :content="popover_content">
+    <button ref="trigger" type="button" class="token-usage" :aria-label="label" @pointerdown="remember_trigger" @focus="remember_trigger" @click.stop="remember_trigger"><UIcon name="i-lucide-database" /><span>{{ label }}</span></button>
     <template #content>
       <div class="context-meter-panel">
         <div class="context-meter-head"><span class="context-meter-muted">{{ title || t('Token 用量') }}</span><span class="context-meter-figures">{{ total.toLocaleString() }}</span></div>
