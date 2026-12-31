@@ -2,6 +2,11 @@
 
 This changelog records major changes by npm package version. Entries before 0.5.0 cover selected milestones. The Chinese edition is available in `CHANGELOG.zh-CN.md`. The version number at the top left of the website links to the changelog.
 
+## 0.7.50 (2026-12-31 12:45)
+
+- New: MOSS Steward “Memory” now adds keyword search, a centered add dialog, and single-level nesting of details under a “Direction”.
+- Changed: Audio attachments now show a bordered header with icon and filename and adapt player controls to the dark theme.
+
 ## 0.7.49 (2026-12-31 11:34)
 
 - Changed: Room and tab switches now respond immediately with frame-budgeted transcript loading, reducing jank and private-chat refresh overhead.
