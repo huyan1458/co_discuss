@@ -2,6 +2,11 @@
 
 This changelog records major changes by npm package version. Entries before 0.5.0 cover selected milestones. The Chinese edition is available in `CHANGELOG.zh-CN.md`. The version number at the top left of the website links to the changelog.
 
+## 0.7.49 (2026-12-31 11:34)
+
+- Changed: Room and tab switches now respond immediately with frame-budgeted transcript loading, reducing jank and private-chat refresh overhead.
+- Changed: BOSS Zhipin recon in the “Job Hunter” workflow now deduplicates previously seen listings to avoid redundant checks and save query quota.
+
 ## 0.7.48 (2026-12-31 09:59)
 
 - Changed: Simplified MOSS Steward “Memory” to “Direction (pinned)” and “Details (on demand)”; pinned items load on every wake-up, and direct-message hand-offs edit only details.
