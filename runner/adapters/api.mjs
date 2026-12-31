@@ -163,12 +163,13 @@ function role_tools(context) {
   if (context.window_skill_catalog?.length) tools.push(tool('read_window_skill',
     `读取房主为本窗口选择的技能：${context.window_skill_catalog.map(({ id, description }) => `${id}: ${description}`).join(' / ')}`,
     { id: TEXT }, ['id']));
-  const memory_group = context.moss_experience_access ? {group: {type:'string',enum:['preferences','rules','focus','todos','paused']}} : {};
-  const memory_filters = context.moss_experience_access
-    ? { ...memory_group, tier: { type: 'string', enum: ['long', 'short'] } } : {};
+  const memory_filters = context.moss_experience_access ? {
+    pinned: { type: 'boolean', description: t('主窗口中，true 表示置顶方向，false 表示按需细节。私信转交只能改细节。') },
+  } : {};
+  const memory_fields = { ...memory_filters, expires_at: { type: 'string', description: t('可选到期日，格式为 YYYY-MM-DD。') } };
   if (context.moss_window_access || context.moss_experience_access) tools.push(tool('view_memory', t('读取本窗口全部记忆与 revision。'), memory_filters),
-    tool('append_memory', t('先读取 revision，再追加房主要求的记忆。'), { ...memory_group, text: TEXT, revision: TEXT }, ['text','revision']),
-    tool('replace_memory', t('先读取 revision 和 id，再替换房主指定的记忆。'), { ...memory_group, text: TEXT, revision: TEXT, id: TEXT }, ['text','revision','id']));
+    tool('append_memory', t('先读取 revision，再追加房主要求的记忆。'), { ...memory_fields, text: TEXT, revision: TEXT }, ['text','revision']),
+    tool('replace_memory', t('先读取 revision 和 id，再替换房主指定的记忆。'), { ...memory_fields, text: TEXT, revision: TEXT, id: TEXT }, ['text','revision','id']));
   if (context.moss_experience_access) tools.push(tool('delete_memory', t('先读取 revision 和 id，再删除房主指定的记忆。'), {revision: TEXT,id: TEXT},['revision','id']));
   const answer = { text: { ...TEXT, maxLength: 32000 }, summary: { ...TEXT, maxLength: 1000 }, reply_to: NUMBER,
     ...(context.external_open_level === 'read' ? { changes: { type: 'boolean', description: t('将本地镜像变更作为提案随回答提交') },
@@ -530,7 +531,7 @@ async function run_tool(context, call) {
   if ((context.moss_window_access || context.moss_experience_access) && ['view_memory', 'append_memory', 'replace_memory','delete_memory'].includes(call.name)) {
     const { steward_task_memory } = await import('../discussion_launch.mjs');
     try { return { result: await steward_task_memory(context.home, context.moss_window_access || context.moss_experience_access, call.name.split('_')[0], {
-      group: args.group, ...(call.name === 'view_memory' ? { tier: args.tier } : {}),
+      pinned: args.pinned, expires_at: args.expires_at,
       text: args.text, revision: args.revision, id: args.id,
     }) }; }
     catch (error) { return { result: { error: error.message } }; }

@@ -123,7 +123,8 @@ function block_page_pan(event) {
   const dx = previous.x - touch.clientX;
   const dy = previous.y - touch.clientY;
   if (!dx && !dy) return;
-  for (let node = event.target; node instanceof Element && node !== document.body; node = node.parentElement) {
+  const start = event.target instanceof Element ? event.target : event.target?.parentElement;
+  for (let node = start; node && node !== document.body; node = node.parentElement) {
     if (scrolls_further(node, dx, dy)) return;
   }
   event.preventDefault();

@@ -4,7 +4,7 @@ import { calendar_day } from "./timezone.js";
 
 // A memory line ends with 〔至 YYYY-MM-DD〕 (that day included).
 const EXPIRY_MARK = /\s*〔至\s*(\d{4}-\d{2}-\d{2})〕\s*$/;
-export const MEMORY_DAYS = 14;
+export const MEMORY_DAYS = 30;
 export const MEMORY_RENEW_DAYS = [7, 14, 30];
 
 export const memory_expiry = line => String(line || "").match(EXPIRY_MARK)?.[1] || "";

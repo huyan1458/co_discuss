@@ -4,7 +4,7 @@ import { t } from './i18n.js';
  * One smart-scheduling decision with its odds, the model's input and the correction form.
  * It owns the input panel and the form, so opening them or typing never re-renders the message list.
  */
-import { computed, inject, ref } from "vue";
+import { computed, inject, ref, watch } from "vue";
 import ScheduleCard from "./ScheduleCard.vue";
 import LoadingOrb from "./loading/LoadingOrb.vue";
 import FeedbackPreview from "./FeedbackPreview.vue";
@@ -112,19 +112,34 @@ function summarize_input(saved) {
 
 /** Clicking the current verdict again withdraws it; a bad one saves at once and opens an optional correction form. */
 const correcting = ref(null);
-// The verdict shows at once while it is saved; the room's copy takes over when the save settles, a failure reverting it.
+// Keep the optimistic verdict until the room snapshot matches it, so a slower room read never flashes the form shut.
 const pending_feedback = ref(undefined);
 const feedback = computed(() => pending_feedback.value !== undefined ? pending_feedback.value : props.decision.feedback);
+let rate_seq = 0;
+watch(() => [props.decision?.id, props.decision?.feedback], ([id, confirmed], [prev_id]) => {
+  if (id !== prev_id) { rate_seq++; pending_feedback.value = undefined; correcting.value = null; return; }
+  if (pending_feedback.value !== undefined && (confirmed ?? null) === pending_feedback.value) {
+    pending_feedback.value = undefined;
+  }
+});
 async function rate(rating) {
   const { decision } = props;
   const withdraw = feedback.value === rating;
+  const next = withdraw ? null : rating;
+  const seq = ++rate_seq;
   correcting.value = !withdraw && rating === "bad" ? { should_be: decision.should_be || "", note: decision.note || "" } : null;
-  pending_feedback.value = withdraw ? null : rating;
-  try {
-    const saved = { rating: withdraw ? null : rating,
-      ...(rating === "bad" && !withdraw ? { should_be: decision.should_be, note: decision.note } : {}) };
-    if (await act("rate_decision", { decision_id: decision.id, ...saved })) emit("rated", saved);
-  } finally { pending_feedback.value = undefined; }
+  pending_feedback.value = next;
+  const saved = { rating: next,
+    ...(rating === "bad" && !withdraw ? { should_be: decision.should_be, note: decision.note } : {}) };
+  const ok = await act("rate_decision", { decision_id: decision.id, ...saved });
+  if (seq !== rate_seq) return;
+  if (ok) {
+    emit("rated", saved);
+    if ((props.decision.feedback ?? null) === next) pending_feedback.value = undefined;
+  } else {
+    pending_feedback.value = undefined;
+    if (!withdraw && rating === "bad") correcting.value = null;
+  }
 }
 function save_correction() {
   const { should_be, note } = correcting.value;

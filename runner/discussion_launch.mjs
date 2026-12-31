@@ -8333,13 +8333,13 @@ function window_memory_directory(home, window) {
   return directory;
 }
 
-function edit_window_memory(home, window, action, text, options, short_only = false) {
+function edit_window_memory(home, window, action, text, options, detail_only = false) {
   const scope = window.key || (window.kind === 'steward' ? 'main' : 'private');
-  return memory_store(home, scope, { ...options, action, text }, window_memory_directory(home, window), undefined, short_only);
+  return memory_store(home, scope, { ...options, action, text }, window_memory_directory(home, window), undefined, detail_only);
 }
 
 /** Resolve task memory using the originally bound credential and the live room execution. */
-export async function steward_task_memory(home, access_file, action, { text, body_file, revision, expected_hash, id, expires_at, query, group, tier } = {}) {
+export async function steward_task_memory(home, access_file, action, { text, body_file, revision, expected_hash, id, expires_at, query, pinned } = {}) {
   const bound = process.env.DISCUSS_ACCESS_FILE || access_file;
   const refuse = () => reject('owner_required',t('只能访问当前 MOSS 窗口的记忆。'),403);
   if (!bound || (access_file && realpathSync(access_file) !== realpathSync(bound))) refuse();
@@ -8350,10 +8350,10 @@ export async function steward_task_memory(home, access_file, action, { text, bod
   if (!window && action === 'view' && access.token && config.members?.[access.member]?.token === access.token) {
     const context = await host_room(home, bound, true);
     if (context.protection || context.host !== access.member) refuse();
-    return memory_store(home, 'host', { query, group, tier });
+    return memory_store(home, 'host', { query, pinned });
   }
   if (access.site !== steward_site(home) || !window || !access.token || config.members?.[access.member]?.token !== access.token) refuse();
-  const short_only = action !== 'view' && await require_steward_memory_author(home, config, access);
+  const detail_only = action !== 'view' && await require_steward_memory_author(home, config, access);
   if (body_file) {
     const path = realpathSync(body_file);
     if (text !== undefined || !inside_room({ cwd: realpathSync(member_drafts(config, access.member)) }, path) || statSync(path).size > 20 * 1024) refuse();
@@ -8363,7 +8363,7 @@ export async function steward_task_memory(home, access_file, action, { text, bod
   try {
     const active = steward_window(home, window);
     if (active.room_id !== config.room || (config.moss_window && !active.enabled) || !config.cwd) refuse();
-    return edit_window_memory(home, active, action, text, { revision, expected_hash, id, expires_at, query, group, tier }, short_only);
+    return edit_window_memory(home, active, action, text, { revision, expected_hash, id, expires_at, query, pinned }, detail_only);
   } finally { release?.(); }
 }
 
@@ -8380,7 +8380,7 @@ async function require_steward_memory_author(home, config, access) {
     if (execution.member !== access.member || execution.read_lower_window || execution.restricted_group_report ||
         execution.paused_at || !(execution.lease_until > Date.now()/1000)) deny();
     const private_room = config.steward && steward_window(home,'private').room_id;
-    let short_only = false;
+    let detail_only = false;
     for (const message of sources) {
       if (message.withdrawn || ['steward_scheduled','steward_proactive'].includes(message.texts?.template)) deny();
       if (verified_owner_message(message) || (config.steward_private && message.external?.owner === true)) continue;
@@ -8389,9 +8389,9 @@ async function require_steward_memory_author(home, config, access) {
       if (!private_room || message.relay_room !== private_room || message.relay_reply_to ||
           relay?.origin !== 'owner' || !Array.isArray(relay.chain) || relay.chain.length !== 2 ||
           relay.chain[0] !== private_room || relay.chain[1] !== config.room) deny();
-      short_only = true;
+      detail_only = true;
     }
-    return short_only;
+    return detail_only;
   }
   if (!requests.every(request => request.group_source?.owner === true) || !sources.every(message => message.external?.owner === true))
     reject('owner_required',t('群窗口只有处理房主本人发来的请求时才能修改记忆。'),403);

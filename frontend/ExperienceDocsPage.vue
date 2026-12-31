@@ -26,8 +26,8 @@ const props = defineProps({
 // `{ room_id, message_id }`: a line's source message, opened in its room.
 const emit = defineEmits(["open-message"]);
 const { view, bridge } = inject("discussion");
-const TABS = ["strategy", "memory", "members"];
-const TAB_LABELS = { strategy: () => t("策略"), memory: () => t("记忆"), members: () => t("成员") };
+const TABS = ["strategy", "members"];
+const TAB_LABELS = { strategy: () => t("策略"), members: () => t("成员提示词") };
 const tab = ref("strategy");
 const history_open = ref(false);
 // The panel opens on the official update to merge when the dot is lit.
@@ -55,11 +55,16 @@ function took(result) {
 const draft = ref(null);
 // A save on its way: its text shows at once and goes back to the draft only if the write fails.
 const saving = ref(null);
-// Independent host memory (host.jsonl, decoupled from strategy Git).
-const on_memory = computed(() => tab.value === "memory");
+// Independent host memory (host.jsonl, decoupled from strategy Git), rendered as a collapsible section under 策略.
+const temp_rules_open = ref(false);
 const host_memory = shallowRef(null);
 const host_memory_loading = ref(false);
 const host_memory_highlight = ref("");
+const temp_rules_count = computed(() => {
+  const list = Array.isArray(host_memory.value?.items) ? host_memory.value.items : [];
+  const expired_ids = new Set(Array.isArray(host_memory.value?.expired_ids) ? host_memory.value.expired_ids : []);
+  return list.filter(item => !expired_ids.has(item.id)).length;
+});
 let host_memory_seq = 0;
 function normalize_host_memory(result, error = "") {
   if (!result || typeof result !== "object") {
@@ -139,7 +144,7 @@ const append_host_memory = payload => mutate_host_memory("append", payload);
 const edit_host_memory = payload => mutate_host_memory("edit", payload);
 const delete_host_memory = payload => mutate_host_memory("delete", payload);
 const renew_host_memory = payload => mutate_host_memory("renew", payload);
-watch(on_memory, active => { if (active) void read_host_memory(); }, { immediate: true });
+onMounted(() => { void read_host_memory(); });
 
 const text_of = name => saving.value?.document === name ? saving.value.text : docs.value?.[name] || "";
 const committed_of = name => docs.value?.committed?.[name] ?? docs.value?.[name] ?? "";
@@ -257,7 +262,6 @@ const pending_lines = computed(() => new Set([...pending_runs.value.by_line.keys
 // A heading whose lines have uncommitted changes carries an orange dot.
 const member_outline = shallowRef([]);
 const outline = computed(() => {
-  if (on_memory.value) return [];
   if (on_members.value) return member_outline.value.map(item => ({ ...item, level: 2 }));
   if (!ready.value) return [];
   const headings = lines.value.filter(line => line.heading >= 2 && line.heading <= 3);
@@ -328,9 +332,22 @@ async function apply_target() {
   if (parsed.memory_id) {
     applied_target_seq = target.seq;
     draft.value = null;
-    tab.value = "memory";
+    tab.value = "strategy";
+    temp_rules_open.value = true;
     host_memory_highlight.value = parsed.memory_id;
     if (!host_memory.value) void read_host_memory();
+    await nextTick();
+    document.getElementById("docs-temp-rules")?.scrollIntoView({ block: "start", behavior: "smooth" });
+    return;
+  }
+  if (parsed.tab === "memory") {
+    applied_target_seq = target.seq;
+    draft.value = null;
+    tab.value = "strategy";
+    temp_rules_open.value = true;
+    if (!host_memory.value) void read_host_memory();
+    await nextTick();
+    document.getElementById("docs-temp-rules")?.scrollIntoView({ block: "start", behavior: "smooth" });
     return;
   }
   if (!ready.value) return;
@@ -611,12 +628,12 @@ async function save(document, text, back_to_draft) {
   const first = !docs.value.active;
   try {
     took(await bridge.manage_experience({ action: "document_save", branch: docs.value.branch, revision: docs.value.revision, [document]: text }));
-    // The first save is version 1: read it back for what only reads carry, such as each line's source.
-    if (first) read();
+    // Only reads carry `line_sources` (first save) and `health` (every strategy save); refresh without blocking edits.
+    if (first || document === "strategy") void read();
   } catch (error) {
     if (back_to_draft) draft.value = back_to_draft;
     bridge.notify("error", error.message);
-    read();
+    void read();
   } finally { saving.value = null; }
 }
 function save_draft() {
@@ -666,24 +683,26 @@ const deleted_label = mark => mark.kind === "pending" ? t("未提交：删 {coun
 <template>
   <section ref="page" class="experience-page docs-page" :aria-label="t('经验')">
     <nav class="experience-nav docs-nav" :aria-label="t('经验')">
-      <UButton v-if="!on_memory" class="docs-outline-button" icon="i-lucide-list-tree" :label="t('大纲')" size="sm" color="neutral" variant="ghost" :disabled="!outline.length" @click="outline_open = true" />
       <button v-for="name in TABS" :key="name" type="button" class="experience-nav-item" :aria-current="tab === name ? 'page' : undefined"
         :disabled="Boolean(draft)" @click="tab = name">{{ TAB_LABELS[name]() }}</button>
-      <div v-if="!on_memory" class="docs-tools">
+      <div class="docs-tools">
         <button type="button" class="docs-branch" :class="{ 'is-dirty': dirty_count && !on_members }" :disabled="on_members || !ready || Boolean(draft)"
-          :title="on_members ? t('只用于策略和记忆') : branch_title" @click="open_history()">
+          :title="on_members ? t('只用于策略') : branch_title" @click="open_history()">
           <UIcon name="i-lucide-git-branch" /><span>{{ branch_label }}</span>
         </button>
-        <UButton class="docs-moss-button" icon="i-lucide-bot" :label="t('交给 MOSS')" :aria-label="t('交给 MOSS')" size="sm" color="neutral" variant="ghost" :disabled="!notes_tab || !annotations.length || !has_moss"
-          :title="!has_moss ? t('配置 MOSS 后可用') : notes_tab && annotations.length ? t('把 {count} 条批注作为引用交给 MOSS', { count: annotations.length }) : t('在策略里选中文字写批注后可用')" @click="hand_to_moss" />
-        <UButton icon="i-lucide-pencil" :label="t('编辑')" size="sm" color="neutral" variant="ghost"
-          :disabled="on_members || !can_edit || Boolean(draft) || Boolean(saving)"
-          :title="on_members ? t('只用于策略和记忆') : undefined" @click="start_edit" />
-        <span class="docs-history-button">
-          <UButton icon="i-lucide-history" :label="t('版本')" size="sm" color="neutral" variant="ghost" :disabled="on_members || !ready || Boolean(draft)"
-            :title="on_members ? t('只用于策略和记忆') : update_pending ? t('有新版待合入') : undefined" @click="open_history()" />
-          <span v-if="update_pending && !on_members" class="docs-dot" aria-hidden="true" />
-        </span>
+        <div class="docs-tool-actions">
+          <UButton class="docs-outline-button" icon="i-lucide-list-tree" :label="t('大纲')" size="sm" color="neutral" variant="ghost" :disabled="!outline.length" @click="outline_open = true" />
+          <UButton class="docs-moss-button" icon="i-lucide-bot" :label="t('交给 MOSS')" :aria-label="t('交给 MOSS')" size="sm" color="neutral" variant="ghost" :disabled="!notes_tab || !annotations.length || !has_moss"
+            :title="!has_moss ? t('配置 MOSS 后可用') : notes_tab && annotations.length ? t('把 {count} 条批注作为引用交给 MOSS', { count: annotations.length }) : t('在策略里选中文字写批注后可用')" @click="hand_to_moss" />
+          <UButton icon="i-lucide-pencil" :label="t('编辑')" size="sm" color="neutral" variant="ghost"
+            :disabled="on_members || !can_edit || Boolean(draft) || Boolean(saving)"
+            :title="on_members ? t('只用于策略') : undefined" @click="start_edit" />
+          <span class="docs-history-button">
+            <UButton icon="i-lucide-history" :label="t('版本')" size="sm" color="neutral" variant="ghost" :disabled="on_members || !ready || Boolean(draft)"
+              :title="on_members ? t('只用于策略') : update_pending ? t('有新版待合入') : undefined" @click="open_history()" />
+            <span v-if="update_pending && !on_members" class="docs-dot" aria-hidden="true" />
+          </span>
+        </div>
       </div>
     </nav>
     <!-- Narrow screens: the same outline slides in from the left, where it sits on wide ones. -->
@@ -693,8 +712,8 @@ const deleted_label = mark => mark.kind === "pending" ? t("未提交：删 {coun
             :disabled="!item.id" @click="outline_open = false; jump(item.id)"><span>{{ item.label }}</span><span v-if="item.noted" class="docs-note-dot" :title="t('有批注')" /><span v-if="item.pending" class="docs-pending-dot" :title="t('有未提交的改动')" /></button>
       </template>
     </USlideover>
-    <div class="docs-body" :class="{ 'is-memory-tab': on_memory }">
-      <aside v-if="!on_memory" class="docs-outline" :aria-label="t('大纲')">
+    <div class="docs-body">
+      <aside class="docs-outline" :aria-label="t('大纲')">
         <template v-if="outline.length">
           <button v-for="item in outline" :key="item.label + item.id" type="button" class="docs-outline-item" :class="[`is-level-${item.level}`, { 'is-current': item.id && item.id === current_section }]"
             :disabled="!item.id" @click="jump(item.id)"><span>{{ item.label }}</span><span v-if="item.noted" class="docs-note-dot" :title="t('有批注')" /><span v-if="item.pending" class="docs-pending-dot" :title="t('有未提交的改动')" /></button>
@@ -702,20 +721,7 @@ const deleted_label = mark => mark.kind === "pending" ? t("未提交：删 {coun
         <template v-else-if="!ready"><USkeleton v-for="index in 5" :key="index" class="h-4 w-3/4" /></template>
       </aside>
       <div class="docs-main">
-        <MemoryList v-if="on_memory"
-          window-kind="host"
-          :memory="host_memory"
-          :loading="host_memory_loading"
-          :editable="true"
-          :default-expiry-days="30"
-          :highlight-id="host_memory_highlight"
-          :reload="read_host_memory"
-          :append="append_host_memory"
-          :edit="edit_host_memory"
-          :remove="delete_host_memory"
-          :renew="renew_host_memory"
-          @open-message="emit('open-message', $event)" />
-        <ExperienceMembers v-else-if="on_members" @outline="member_outline = $event" />
+        <ExperienceMembers v-if="on_members" @outline="member_outline = $event" />
         <div v-else-if="!ready" class="experience-section" role="status" :aria-label="t('正在读取…')">
           <USkeleton v-for="index in 6" :key="index" class="h-5 w-full" />
         </div>
@@ -763,8 +769,32 @@ const deleted_label = mark => mark.kind === "pending" ? t("未提交：删 {coun
             </li>
           </template>
         </ol>
+        <section v-if="!on_members && !draft" id="docs-temp-rules" class="docs-temp-rules" :aria-label="t('临时规则')">
+          <button type="button" class="docs-temp-rules-toggle" :aria-expanded="temp_rules_open"
+            @click="temp_rules_open = !temp_rules_open">
+            <UIcon name="i-lucide-chevron-right" class="docs-temp-rules-chevron" :class="{ 'is-open': temp_rules_open }" aria-hidden="true" />
+            <strong>{{ t("临时规则") }}</strong>
+            <span class="docs-temp-rules-count">{{ temp_rules_count }}</span>
+            <span class="docs-temp-rules-hint">{{ t("到期自动停用，改动不影响策略版本号") }}</span>
+          </button>
+          <div v-if="temp_rules_open" class="docs-temp-rules-body">
+            <MemoryList
+              window-kind="host"
+              :memory="host_memory"
+              :loading="host_memory_loading"
+              :editable="true"
+              :default-expiry-days="30"
+              :highlight-id="host_memory_highlight"
+              :reload="read_host_memory"
+              :append="append_host_memory"
+              :edit="edit_host_memory"
+              :remove="delete_host_memory"
+              :renew="renew_host_memory"
+              @open-message="emit('open-message', $event)" />
+          </div>
+        </section>
       </div>
-      <aside v-if="wide && !on_memory" ref="margin" class="docs-margin" :style="{ minHeight: `${margin_height}px` }" :aria-label="t('批注')">
+      <aside v-if="wide" ref="margin" class="docs-margin" :style="{ minHeight: `${margin_height}px` }" :aria-label="t('批注')">
         <template v-if="notes_tab">
           <article v-for="note in [...shown_notes, ...lost_notes]" :key="note.id" class="docs-margin-note" :class="{ 'is-hover': hovered === note.id, 'is-lost': !note.shown.length }"
             :data-id="note.id" :data-line="note.shown[0]?.start || ''" :style="{ top: `${margin_tops.get(note.id) ?? 0}px` }" @mouseenter="hovered = note.id" @mouseleave="hovered = ''">
@@ -853,6 +883,7 @@ const deleted_label = mark => mark.kind === "pending" ? t("未提交：删 {coun
 .docs-page .experience-nav-item:disabled { opacity: .5; }
 .docs-tools button:disabled { opacity: .4; }
 .docs-tools { display: flex; align-items: center; gap: 2px; margin-inline-start: auto; min-width: 0; }
+.docs-tool-actions { display: inline-flex; align-items: center; gap: 2px; flex-shrink: 0; }
 /* Outline and text side by side; the page centres the pair the way it centred the text alone. */
 .experience-page.docs-page { padding-inline: max(28px, calc((100% - 1400px) / 2)); }
 .docs-body { display: grid; grid-template-columns: 200px minmax(0, 1fr); gap: 24px; align-items: start; }
@@ -905,20 +936,32 @@ const deleted_label = mark => mark.kind === "pending" ? t("未提交：删 {coun
 @media (max-width: 1100px) {
   .docs-body { grid-template-columns: minmax(0, 1fr); }
   .docs-outline { display: none; }
-  .docs-outline-button { display: inline-flex; margin-inline-end: 6px; }
+  .docs-outline-button { display: inline-flex; }
   /* Without the side outline the 大纲 button is the way to jump, so it stays reachable while reading. */
-  .docs-nav { position: sticky; top: 0; z-index: 2; background: var(--ui-bg); box-shadow: 0 -24px 0 var(--ui-bg); }
+  .docs-nav { position: sticky; top: 0; z-index: 2; flex-wrap: wrap; min-height: 45px; background: var(--ui-bg); box-shadow: 0 -24px 0 var(--ui-bg); }
+  .docs-tools { flex-wrap: wrap; justify-content: flex-end; max-width: 100%; }
+  .docs-branch { width: auto; max-width: 300px; flex: 1 1 200px; }
 }
 @media (max-width: 640px) {
   .experience-page.docs-page { padding-inline: 14px; }
-  .docs-nav { flex-wrap: wrap; }
-  .docs-tools { order: 3; width: 100%; }
-  .docs-branch { flex: 1; width: auto; margin-inline-end: auto; }
-  /* Icon only: the branch bar keeps room for its version and state. */
+  .docs-nav { flex-wrap: wrap; row-gap: 6px; }
+  .docs-tools { order: 3; width: 100%; display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; margin-inline-start: 0; }
+  .docs-branch { width: 100%; max-width: none; margin-inline-end: 0; }
+  .docs-tool-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; width: 100%; gap: 2px; }
+  /* Icon only: keeps 大纲, MOSS, 整理, 编辑, 版本 on one compact row at 390px. */
   .docs-moss-button .truncate { display: none; }
 }
 .docs-history-button { position: relative; display: inline-flex; }
 .docs-dot { position: absolute; top: 4px; right: 4px; width: 7px; height: 7px; border-radius: 999px; background: var(--channel-accent); box-shadow: 0 0 0 2px var(--ui-bg); pointer-events: none; }
+.docs-temp-rules { border: 1px solid var(--ui-border-muted); border-radius: 12px; background: color-mix(in srgb, var(--ui-text) 2%, transparent); overflow: hidden; }
+.docs-temp-rules-toggle { display: flex; align-items: center; gap: 8px; width: 100%; padding: 12px 14px; border: 0; background: transparent; color: var(--ui-text-highlighted); font-size: 14px; text-align: left; cursor: pointer; }
+@media (hover: hover) { .docs-temp-rules-toggle:hover { background: color-mix(in srgb, var(--ui-text) 4%, transparent); } }
+.docs-temp-rules-chevron { width: 15px; height: 15px; flex-shrink: 0; color: var(--ui-text-muted); transition: transform .15s ease; }
+.docs-temp-rules-chevron.is-open { transform: rotate(90deg); }
+.docs-temp-rules-count { color: var(--ui-text-muted); font-size: 13px; font-variant-numeric: tabular-nums; }
+.docs-temp-rules-hint { margin-inline-start: auto; color: var(--ui-text-muted); font-size: 12px; }
+@media (max-width: 640px) { .docs-temp-rules-toggle { flex-wrap: wrap; row-gap: 4px; } .docs-temp-rules-hint { width: 100%; margin-inline-start: 23px; } }
+.docs-temp-rules-body { padding: 0 14px 14px; border-top: 1px solid var(--ui-border-muted); }
 .docs-lines { margin: 0; padding: 6px 0; list-style: none; border: 1px solid var(--ui-border-muted); border-radius: 12px; background: color-mix(in srgb, var(--ui-text) 3%, transparent); }
 .docs-lines.is-saving { opacity: .7; }
 .docs-line { display: flex; align-items: flex-start; gap: 10px; min-height: 24px; padding: 1px 12px 1px 0; border-left: 3px solid transparent; font-size: 14px; line-height: 1.55; }

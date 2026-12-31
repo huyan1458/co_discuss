@@ -9595,16 +9595,25 @@ test("sidebar workflow dot stays room-independent and checks dismissed care entr
 
 test("keyboard-open composer lets textarea scroll chain and does not pull the dock back down", () => {
   const css = readFileSync(new URL("../frontend/channel.css", import.meta.url), "utf8");
+  assert.match(css, /:root\[style\*="--keyboard-viewport-height"\] \.channel-conversation \.channel-composer-dock\.is-overflowing \{[^}]*pointer-events:\s*auto;[^}]*touch-action:\s*pan-x pan-y pinch-zoom;/);
   assert.match(css, /:root\[style\*="--keyboard-viewport-height"\] \.channel-conversation textarea\.channel-editor \{[^}]*overscroll-behavior-y:\s*auto;/);
   assert.match(css, /:root\[style\*="--keyboard-viewport-height"\] \.channel-conversation textarea\.channel-editor \{[^}]*max-height:\s*min\(40dvh,\s*320px,\s*max\(88px,\s*calc\(var\(--keyboard-viewport-height\)\s*-\s*180px\)\)\);/);
+  assert.match(css, /:root\[style\*="--keyboard-viewport-height"\] \.channel-conversation \.attachment-drafts \{[^}]*max-height:\s*max\(76px,\s*calc\(var\(--keyboard-viewport-height\)\s*-\s*210px\)\);[^}]*overflow-y:\s*auto;[^}]*overscroll-behavior-y:\s*auto;/);
+  assert.match(css, /:root\[style\*="--keyboard-viewport-height"\] \.channel-conversation \.attachment-draft-image \{[^}]*width:\s*60px;\s*height:\s*60px;/);
+  assert.match(css, /\.channel-conversation \.attachment-drafts \{[^}]*max-height:\s*min\(32dvh,\s*220px\);[^}]*overflow-y:\s*auto;/);
   assert.match(css, /\.channel-conversation textarea\.channel-editor \{ overflow-y: auto; overscroll-behavior-y: none; \}/);
+
+  const main_js = readFileSync(new URL("../frontend/main.js", import.meta.url), "utf8");
+  assert.match(main_js, /event\.target instanceof Element \? event\.target : event\.target\?\.parentElement/);
 
   const vue = readFileSync(new URL("../frontend/ChannelDiscussion.vue", import.meta.url), "utf8");
   const start = vue.indexOf("const COMPOSER_ROOM_STEP = 24;");
   const end = vue.indexOf("const dock_observer =", start);
   const active = { id: "editor" };
+  const classes = new Set();
   const dock = {
     offsetHeight: 220, clientHeight: 220, scrollHeight: 340, scrollTop: 0,
+    classList: { toggle: (name, force) => (force ? classes.add(name) : classes.delete(name)) },
     parentElement: { style: { setProperty() {} } },
     style: { setProperty() {} },
     querySelector: () => null,
@@ -9619,20 +9628,26 @@ test("keyboard-open composer lets textarea scroll chain and does not pull the do
   });
   vm.runInContext(vue.slice(start, end), context);
 
-  // First transition into overflow jumps to the draft end / send key.
+  // First transition into overflow jumps to the draft end / send key and marks the dock scrollable.
   context.sync_composer_height(dock);
   assert.equal(dock.scrollTop, 340);
+  assert.equal(classes.has("is-overflowing"), true);
 
   // Once the user scrolls up while the dock stays overflowing, subsequent resizes must not yank them back down.
   dock.scrollTop = 0;
   dock.offsetHeight = 210; dock.clientHeight = 210;
   context.sync_composer_height(dock);
   assert.equal(dock.scrollTop, 0);
+  assert.equal(classes.has("is-overflowing"), true);
 
-  // After overflow clears and returns (e.g., keyboard reopened), jump to the bottom again.
+  // After overflow clears, drop the class and clear any stale scrollTop; returning to overflow jumps to the bottom again.
+  dock.scrollTop = 42;
   dock.scrollHeight = 200;
   context.sync_composer_height(dock);
+  assert.equal(classes.has("is-overflowing"), false);
+  assert.equal(dock.scrollTop, 0);
   dock.scrollHeight = 360;
   context.sync_composer_height(dock);
   assert.equal(dock.scrollTop, 360);
+  assert.equal(classes.has("is-overflowing"), true);
 });

@@ -3466,12 +3466,31 @@ function grow_rows() {
   // Align before paint using the exact fractional delta of the bottom marker,
   // avoiding scrollHeight integer rounding drift when older rows prepend above the viewport.
   if (keep_tail) {
-    nextTick(() => {
+    nextTick(async () => {
       if (element !== transcript.value || !marker.isConnected || !follow_tail.value || prepend_anchor || toggle_hold || reader_busy() || glide.isAnimating()) return;
+      // Measure newly mounted rows synchronously before paint so before_window updates in the same frame
+      // instead of bouncing one frame later when ResizeObserver fires (WebKit has overflow-anchor: none).
+      let heights_changed = false;
+      for (const row of element.children) {
+        if (row.dataset.transcriptRow == null) continue;
+        const id = row_id(row.dataset.transcriptRow);
+        const measured = snap_device_pixel(row.getBoundingClientRect().height);
+        if (measured && measured !== row_heights.get(id)) {
+          row_heights.set(id, measured);
+          heights_changed = true;
+        }
+      }
+      if (heights_changed) {
+        height_revision.value += 1;
+        await nextTick();
+        if (element !== transcript.value || !marker.isConnected || !follow_tail.value || prepend_anchor || toggle_hold || reader_busy() || glide.isAnimating()) return;
+      }
       if (!sent_position && !element.querySelector(".channel-empty")) {
         const room = visual_tail_room(element);
-        if (!(element.scrollTop <= 0 && room <= 0) && Math.abs(room) > device_pixel() * 0.5) {
-          write_scroll(element, Math.max(0, snap_device_pixel(element.scrollTop + room)));
+        const threshold = SCROLL_ANCHORING ? device_pixel() * 0.5 : 0.5;
+        if (!(element.scrollTop <= 0 && room <= 0) && Math.abs(room) > threshold) {
+          const next_top = Math.max(0, element.scrollTop + room);
+          write_scroll(element, SCROLL_ANCHORING ? snap_device_pixel(next_top) : Math.round(next_top));
         }
         return;
       }
@@ -4184,7 +4203,8 @@ function track_scroll(capture = false) {
   const destination = follow_destination(element);
   send_clipped.value = element.scrollHeight - element.clientHeight - destination > 1;
   const distance = destination - element.scrollTop - visual_tail_space;
-  const near_end = !visual_tail_space && distance < FOLLOW_TAIL_THRESHOLD;
+  if (distance <= 1) toggle_pinned_end = false;
+  const near_end = !visual_tail_space && distance < (toggle_pinned_end ? 1 : FOLLOW_TAIL_THRESHOLD);
   if (!near_end && follow_tail.value && !moved_by_hand && !reader_busy() && performance.now() < settle_until && jump_target.value == null && awaiting_jump == null) {
     queue_follow_scroll();
     return;
@@ -4809,6 +4829,7 @@ function resume_tracking(event) {
   if (activates_inline_toggle(event)) return;
   const is_scroll_input = event.type !== "keydown" || ["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "].includes(event.key);
   if (is_scroll_input) {
+    toggle_pinned_end = false;
     debug_log?.("manual", { input: event.type, send: sent_position?.id, anchor: active_message.value, actual: transcript.value?.scrollTop });
     sent_position = null;
     moved_by_hand = true;
@@ -5223,8 +5244,11 @@ function sync_composer_height(dock = composer_dock.value) {
   // When the keyboard first caps the dock below its content, open on the draft's end and the send key instead of the
   // files above; do not pull the dock back down once the user has scrolled it themselves.
   const overflowing = dock.scrollHeight > dock.clientHeight + 1;
+  dock.classList?.toggle("is-overflowing", overflowing);
   if (overflowing && !dock_overflowing && dock.contains(document.activeElement)) {
     dock.scrollTop = dock.scrollHeight;
+  } else if (!overflowing && dock.scrollTop) {
+    dock.scrollTop = 0;
   }
   dock_overflowing = overflowing;
   const overflow_top = Math.min(0, parseFloat(getComputedStyle(dock).marginTop) || 0);
@@ -5815,6 +5839,7 @@ async function reply_to(message) { await act("reply", message); prompt.value?.te
 // open/close transition to finish.
 const TOGGLE_HOLD_MS = 700;
 let toggle_hold = null;
+let toggle_pinned_end = false;
 /**
  * Pressing a fold control (anything with aria-expanded) changes only what lies below it: the card holding the control
  * keeps its place on screen, so the room grows or shrinks downward. Without this, following the end of the room
@@ -5836,6 +5861,7 @@ function keep_toggle_place(event) {
   const inline_toggle = control.classList.contains("channel-inline-html-toggle");
   const working_notes_toggle = control.classList.contains("channel-working-count");
   const anchor = working_notes_toggle ? control : inline_toggle ? control.closest(".channel-message-visual") || control : card;
+  const start_height = element.scrollHeight;
   let top = anchor.getBoundingClientRect().top;
   stop_glide();
   release_reader();
@@ -5875,7 +5901,12 @@ function keep_toggle_place(event) {
     align();
     if (toggle_hold !== hold) return;
     if (performance.now() < until) requestAnimationFrame(step);
-    else { toggle_hold = null; track_scroll(); }
+    else {
+      toggle_hold = null;
+      const expanded = element.scrollHeight > start_height + 0.5 && follow_destination(element) - element.scrollTop - visual_tail_space > 0.5;
+      toggle_pinned_end = expanded;
+      track_scroll();
+    }
   };
   requestAnimationFrame(step);
 }

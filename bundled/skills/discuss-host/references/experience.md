@@ -13,6 +13,7 @@
 
 1. **先读最新文档与版本凭据**：准备 JSON 草稿 `{"action":"document_read"}`，运行 `codiscuss launch experience-propose --file 草稿.json`（API 主持人调用 `propose_experience` 工具，传相同字段），读取 `{active, version, revision, strategy, memory}`。
    - 若返回 `active: false`（房主尚未确认启用第 1 版文档），策略沿用下方兼容方式。记忆仍可用 `document_propose` 提议。
+   - 策略是按行号编辑、用 Git 跟踪版本的 Markdown，先核对原文和例外，优先原地合并。“策略”页底部的“临时规则”（`memory`）独立保存在 `host.jsonl`，新增默认 30 天，到期自动停用，不改变策略版本。
 2. **定位行号与改前改后**：在刚读到的 `strategy` 或 `memory` 全文里（按 LF 分行，行号从 1 起）核对目标行，保留同节中无关的约定，不另起一行留下互相冲突的旧句：
    - **修改**：`start` 与 `end` 为闭合行区间（单行则 `start` = `end`），`before` 填这几行的当前原文（多行用 `\n` 连接），`after` 填替换后的新行。
    - **新增**：插到第 `k` 行之前时，`start` 填 `k`、`end` 填 `k - 1`（追加到文档末尾时 `start` 填 `总行数 + 1`、`end` 填 `总行数`），`before` 填 `""`，`after` 填新增行。

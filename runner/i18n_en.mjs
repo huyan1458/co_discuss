@@ -1,12 +1,15 @@
 /** English CLI strings. */
 export default {
-  '按需读取 {counts}，用 codiscuss memory view 查看全部。': 'On demand {counts}. Run codiscuss memory view for all entries.',
+  '另有 {count} 条记忆按需读取，用 codiscuss memory view 查看全部。': 'Additional memories on demand: {count}. Run codiscuss memory view for all entries.',
+  '主窗口中，true 表示置顶方向，false 表示按需细节。私信转交只能改细节。': 'In the main window, true means pinned priorities and false means on-demand details. Private hand-offs can only change details.',
+  '可选到期日，格式为 YYYY-MM-DD。': 'Optional expiry date in YYYY-MM-DD format.',
   '先读取 revision 和 id，再删除房主指定的记忆。': 'Read revision and id before deleting the memory specified by the owner.',
   '记忆已变化，请重新读取。': 'Memory changed. Read it again.',
   '请先读取记忆，再带有效版本和参数提交。': 'Read memory first, then submit a valid revision and parameters.',
   '另有按需记忆，用 codiscuss memory view 读取。': 'Read additional memories with codiscuss memory view.',
   '用 codiscuss memory view 读取本窗口全部记忆，再用 append 或 replace 带 --revision 提交。replace 须带 --id。': 'Read this window with codiscuss memory view before append or replace with --revision. Pass --id for replace.',
-  '先用 codiscuss memory view [--query TEXT] [--group GROUP] [--tier long|short]，再用 append | replace | delete | renew --revision HASH [--id ID] [--group GROUP] [--text TEXT | --body-file FILE] [--expires-at YYYY-MM-DD]': 'Run codiscuss memory view [--query TEXT] [--group GROUP] [--tier long|short] first, then append | replace | delete | renew --revision HASH [--id ID] [--group GROUP] [--text TEXT | --body-file FILE] [--expires-at YYYY-MM-DD]',
+  '先用 codiscuss memory view [--query TEXT] [--pinned | --detail]，再用 append | replace | delete | renew --revision HASH [--id ID] [--pinned | --detail] [--text TEXT | --body-file FILE] [--expires-at YYYY-MM-DD]': 'Run codiscuss memory view [--query TEXT] [--pinned | --detail] first, then append | replace | delete | renew --revision HASH [--id ID] [--pinned | --detail] [--text TEXT | --body-file FILE] [--expires-at YYYY-MM-DD]',
+  '--pinned 与 --detail/--details 不能同时使用。': '--pinned cannot be combined with --detail/--details.',
   '读取本窗口全部记忆与 revision。': 'Read all memories and revision for this window.',
   '先读取 revision，再追加房主要求的记忆。': 'Read revision before appending the memory requested by the owner.',
   '先读取 revision 和 id，再替换房主指定的记忆。': 'Read revision and id before replacing the memory specified by the owner.',

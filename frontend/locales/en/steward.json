@@ -533,5 +533,10 @@
   "先放下的事": "Paused",
   "长期 · {count}": "Long-term · {count}",
   "短期 · {count}": "Short-term · {count}",
-  "记忆分组": "Memory group"
+  "记忆分组": "Memory group",
+  "方向（置顶）": "Direction (pinned)",
+  "细节（按需）": "Details (on demand)",
+  "置顶为方向（每次唤醒都带）": "Pin as direction (always included on wake-up)",
+  "置顶": "Pin",
+  "取消置顶": "Unpin"
 }

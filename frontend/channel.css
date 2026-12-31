@@ -1113,8 +1113,12 @@ button.channel-topic-bounds:hover { color: var(--ui-text-toned); text-decoration
    textarea against the fitted viewport height, since dvh ignores the iOS software keyboard (user #44097). */
 :root[style*="--keyboard-viewport-height"] .channel-conversation { grid-template-rows: auto minmax(0, 1fr) minmax(0, auto); }
 :root[style*="--keyboard-viewport-height"] .channel-conversation .channel-composer-dock { overflow-y: auto; overscroll-behavior-y: contain; }
+:root[style*="--keyboard-viewport-height"] .channel-conversation .channel-composer-dock.is-overflowing { pointer-events: auto; touch-action: pan-x pan-y pinch-zoom; }
 :root[style*="--keyboard-viewport-height"] .channel-conversation .channel-composer { touch-action: pan-x pan-y pinch-zoom; }
 :root[style*="--keyboard-viewport-height"] .channel-conversation textarea.channel-editor { overscroll-behavior-y: auto; max-height: min(40dvh, 320px, max(88px, calc(var(--keyboard-viewport-height) - 180px))); }
+:root[style*="--keyboard-viewport-height"] .channel-conversation .attachment-drafts { max-height: max(76px, calc(var(--keyboard-viewport-height) - 210px)); overflow-y: auto; overscroll-behavior-y: auto; -webkit-overflow-scrolling: touch; touch-action: pan-x pan-y pinch-zoom; padding: 10px 10px 4px; gap: 8px; }
+:root[style*="--keyboard-viewport-height"] .channel-conversation .attachment-draft-image { width: 60px; height: 60px; }
+:root[style*="--keyboard-viewport-height"] .channel-conversation .channel-composer:has(.attachment-drafts) textarea.channel-editor { max-height: min(40dvh, 320px, max(64px, calc(var(--keyboard-viewport-height) - 230px))); }
 /* A share page keeps the composer in place, disabled, with the way to a room of one's own inside it. */
 .channel-share-composer :is(textarea, [data-slot="base"]) { cursor: not-allowed; opacity: .7; }
 /* A group window's box keeps the height of the writable box in the other MOSS windows (§12.2): same footer height. */
@@ -1843,6 +1847,7 @@ html[data-theme^="channel"] .advanced-fields { border-color: #414957; }
      Attribute toggled by ChannelWorkspace instead of `html:has(.channel-conversation)` to avoid full-page style recalc on every DOM mutation. */
   html[data-channel-conversation] { overscroll-behavior-y: none; }
   .channel-conversation .channel-composer { touch-action: pan-x pinch-zoom; }
+  .channel-conversation .attachment-drafts { max-height: min(32dvh, 220px); overflow-y: auto; overscroll-behavior-y: auto; -webkit-overflow-scrolling: touch; touch-action: pan-x pan-y pinch-zoom; }
   .channel-conversation textarea.channel-editor { overflow-y: auto; overscroll-behavior-y: none; }
   .channel-composer-column { padding: 0 8px; }
   .channel-editor { min-height: 36px; padding: 8px 10px 4px !important; }
@@ -2347,13 +2352,13 @@ html[data-motion="off"] *, html[data-motion="off"] *::before, html[data-motion="
   .channel-schedule-input p { grid-template-columns: 5.5em minmax(0, 1fr); gap: 8px; }
   .channel-schedule-input p.is-choice { margin-left: 0; grid-template-columns: 5.5em minmax(0, 1fr); gap: 8px; }
   /* The correction sits flush under its card with the same side margins, one control per row so the edges line up:
-     who, then the note at full width, then the buttons at the right. */
+     who, then the note at full width, then the buttons at the left clear of the floating latest-message button. */
   .channel-schedule-correction { padding: 8px 10px; }
   /* The question sits above its choice, so the choice takes the whole width like the note under it. */
   .channel-schedule-correction label { flex-basis: 100%; flex-direction: column; align-items: stretch; gap: 4px; }
   .channel-schedule-correction-select { width: 100%; min-width: 0; }
   .channel-schedule-correction-note { flex-basis: 100%; min-width: 0; }
-  .channel-schedule-correction-actions { margin-left: auto; }
+  .channel-schedule-correction-actions { flex-wrap: wrap; margin-left: 0; margin-right: auto; }
 }
 /* A member at work: who and how long on top, the stage as the main line with the stop key at its end, */
 /* the notes below as a subordinate thread (left rule, smaller and dimmer), folded to the latest note. */
