@@ -41,8 +41,21 @@ const FULLSCREEN_COLLAPSE_RULES = [
 ];
 
 if (locale === "zh-CN") registerI18n(DEFAULT_LOCALE, zh_cn);
+// Let attachment audio cards theme the pill inside the shadow root (dark channel theme sets these custom properties).
+const ATTACHMENT_AUDIO_THEME_RULE = ":host(.attachment-player) .media-container { "
+  + "--media-controls: var(--attachment-audio-controls, light-dark(oklch(100% 0 0 / .5), oklch(0% 0 0 / .4))); "
+  + "--media-foreground: var(--attachment-audio-foreground, light-dark(oklch(0% 0 0), oklch(100% 0 0))); "
+  + "--media-controls-foreground: var(--attachment-audio-foreground, light-dark(oklch(0% 0 0), oklch(100% 0 0))); "
+  + "--media-popover: var(--attachment-audio-controls, light-dark(oklch(100% 0 0 / .5), oklch(0% 0 0 / .4))); "
+  + "--media-popover-foreground: var(--attachment-audio-foreground, light-dark(oklch(0% 0 0), oklch(100% 0 0))); "
+  + "--media-surface-border: var(--attachment-audio-surface-border, oklch(0% 0 0 / .05)); "
+  + "--media-shadow-surface: var(--attachment-audio-shadow, 0 1px 3px 0 oklch(0% 0 0 / .15), 0 1px 2px -1px oklch(0% 0 0 / .15)); "
+  + "--media-primary: var(--attachment-audio-primary, var(--media-accent-color, var(--media-foreground))); "
+  + "--media-ring: var(--attachment-audio-foreground, var(--media-foreground)); "
+  + "}";
 const audio_skin_styles = customElements.get("audio-skin")?.styles;
 audio_skin_styles?.insertRule?.(AUDIO_BUFFERING_RULE, audio_skin_styles.cssRules.length);
+audio_skin_styles?.insertRule?.(ATTACHMENT_AUDIO_THEME_RULE, audio_skin_styles.cssRules.length);
 const video_skin_styles = customElements.get("video-skin")?.styles;
 video_skin_styles?.insertRule?.(ATTACHMENT_VIDEO_CONTROLS_RULE, video_skin_styles.cssRules.length);
 for (const rule of FULLSCREEN_COLLAPSE_RULES) {

@@ -9,6 +9,7 @@ import { t } from './i18n.mjs';
 
 const digest = value => createHash('sha256').update(value).digest('hex');
 const id = () => 'm' + randomBytes(7).toString('hex');
+const valid_id = value => typeof value === 'string' && /^m[a-z0-9]+$/.test(value);
 const limit = 1024;
 // Ungrouped legacy main entries were preferences. Preserve their access boundary.
 const legacy_pinned = group => ['preferences', 'rules', 'focus'].includes(group ?? 'preferences');
@@ -112,14 +113,30 @@ function import_now(home, dir, rows) {
   return marker;
 }
 
+const is_expired = (row, today = day()) => Boolean(row?.expires_at && row.expires_at < today);
+const is_valid_parent = (row, today = day()) => Boolean(row?.pinned && !is_expired(row, today));
+function normalize_parent_links(rows, today = day()) {
+  const valid_parents = new Set(rows.filter(row => is_valid_parent(row, today)).map(row => row.id));
+  return rows.map(row => {
+    if (row.parent_id && (row.pinned || row.parent_id === row.id || !valid_parents.has(row.parent_id))) {
+      const { parent_id: _, ...rest } = row;
+      return rest;
+    }
+    return row;
+  });
+}
+
 function snapshot(rows, revision, migrated, input, main) {
   const limit = main ? 4096 : 1024;
-  const ordered = main ? [...rows].sort((a,b) => Number(b.pinned) - Number(a.pinned)) : rows;
-  const expired_ids = [], active = [], today = day();
+  const today = day();
+  const view_rows = main ? normalize_parent_links(rows, today) : rows;
+  const ordered = main ? [...view_rows].sort((a,b) => Number(b.pinned) - Number(a.pinned)) : view_rows;
+  const expired_ids = [], active = [];
   let bytes = 0;
   for (const row of ordered) {
-    if (row.expires_at && row.expires_at < today) { expired_ids.push(row.id); continue; }
-    const part = '[memory:' + row.id + '] ' + row.text;
+    if (is_expired(row, today)) { expired_ids.push(row.id); continue; }
+    const ref = main && !row.pinned && row.parent_id ? ' @' + row.parent_id : '';
+    const part = '[memory:' + row.id + ref + '] ' + row.text;
     const size = Buffer.byteLength(part);
     bytes += size + (bytes ? 1 : 0);
     active.push({row,part,size});
@@ -137,7 +154,7 @@ function snapshot(rows, revision, migrated, input, main) {
   }
   if (overflow) parts.push(directory(on_demand_ids.length));
   const resident_text = parts.join('\n');
-  const items = rows.filter(row => (!input.query || row.text.includes(input.query)) &&
+  const items = view_rows.filter(row => (!input.query || row.text.includes(input.query)) &&
     (input.pinned === undefined || row.pinned === input.pinned));
   return { text: items.map(row => row.text).join('\n'), items, revision, expected_hash: revision,
     resident_ids, on_demand_ids, expired_ids, resident_bytes:Buffer.byteLength(resident_text), bytes, limit, resident_text, migrated };
@@ -174,10 +191,27 @@ function recover_lock(dir, path) {
   } finally { guard.close(); }
 }
 
+function validate_parent(rows, parent_id, self_id, today = day()) {
+  if (!parent_id) return undefined;
+  if (parent_id === self_id) fail();
+  const parent = rows.find(row => row.id === parent_id);
+  if (!is_valid_parent(parent, today)) fail();
+  return parent_id;
+}
+function clear_children(rows, parent_id) {
+  for (let i = 0; i < rows.length; i++) {
+    if (rows[i].parent_id === parent_id) {
+      const { parent_id: _, ...rest } = rows[i];
+      rows[i] = rest;
+    }
+  }
+}
+
 // Scope and migration directory come only from the registered window, never from a task payload.
 export function memory_store(home, scope, input = {}, cwd, update, detail_only = false) {
   const host = scope === 'host', main = scope === 'main';
   if (input.pinned !== undefined && (!main || typeof input.pinned !== 'boolean')) fail();
+  if (input.parent_id !== undefined && (!main || (input.parent_id !== null && input.parent_id !== '' && !valid_id(input.parent_id)))) fail();
   const name = host ? scope : ['main','private'].includes(scope) ? 'moss_' + scope : 'moss_group-' + digest(scope);
   const dir = join(home,'memories');
   mkdirSync(dir,{recursive:true,mode:0o700});
@@ -201,7 +235,9 @@ export function memory_store(home, scope, input = {}, cwd, update, detail_only =
     if (main) rows = rows.map(row => {
       const pinned = row.pinned ?? legacy_pinned(row.group);
       if (typeof pinned !== 'boolean') fail();
-      return { ...entry(row, row.id), pinned };
+      const normalized = { ...entry(row, row.id), pinned };
+      if (!pinned && valid_id(row.parent_id)) normalized.parent_id = row.parent_id;
+      return normalized;
     });
     const marker = main && import_now(home,dir,rows);
     const action = input.action ?? 'view';
@@ -217,22 +253,43 @@ export function memory_store(home, scope, input = {}, cwd, update, detail_only =
       if (update) rows = update(rows,from_line);
       else if (adding) {
         const row = entry({ ...input, expires_at: input.expires_at === undefined && host ? day(30) : input.expires_at });
-        if (main) row.pinned = pinned;
+        if (main) {
+          row.pinned = pinned;
+          if (pinned && input.parent_id) fail();
+          const parent_id = !pinned && input.parent_id ? validate_parent(rows, input.parent_id, row.id) : undefined;
+          if (parent_id) row.parent_id = parent_id;
+        }
         rows.push(row);
       }
       else if (index < 0) fail();
-      else if (action === 'delete') rows.splice(index,1);
+      else if (action === 'delete') {
+        const [removed] = rows.splice(index,1);
+        if (main && removed?.pinned) clear_children(rows, removed.id);
+      }
       else if (action === 'edit' || action === 'replace' || action === 'renew') {
         const row = rows[index];
         const expires_at = action === 'renew' ? input.expires_at ?? day(30) : input.expires_at === undefined ? row.expires_at : input.expires_at;
-        const pin_only = main && input.pinned !== undefined && input.text === undefined;
-        const text = action === 'renew' || pin_only ? row.text : input.text;
-        rows[index] = entry({ ...row, text, expires_at },row.id);
-        if (main) rows[index].pinned = pinned;
+        const meta_only = main && input.text === undefined && (input.pinned !== undefined || input.parent_id !== undefined);
+        const text = action === 'renew' || meta_only ? row.text : input.text;
+        const next = entry({ ...row, text, expires_at },row.id);
+        if (main) {
+          next.pinned = pinned;
+          if (pinned) {
+            if (input.parent_id) fail();
+          } else {
+            const parent_id = input.parent_id !== undefined
+              ? (input.parent_id ? validate_parent(rows, input.parent_id, row.id) : undefined)
+              : (row.parent_id ? rows.some(item => item.id === row.parent_id && is_valid_parent(item)) ? row.parent_id : undefined : undefined);
+            if (parent_id) next.parent_id = parent_id;
+          }
+          if (row.pinned && !pinned) clear_children(rows, row.id);
+        }
+        rows[index] = next;
       } else fail();
     }
     let body = raw;
     if (fresh || marker || action !== 'view' || update) {
+      if (main) rows = normalize_parent_links(rows, day());
       body = rows.map(row => JSON.stringify(row)+'\n').join('');
       const tmp = path+'.'+id();
       try {

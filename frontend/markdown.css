@@ -157,6 +157,15 @@ html[data-motion="off"] .attachment-media-loading.is-cloud { animation: none; }
 .attachment-media-name { display: flex; gap: 8px; align-items: baseline; min-width: 0; overflow: hidden; color: inherit; font-size: 12px; line-height: 19px; opacity: .75; text-decoration: none; white-space: nowrap; text-overflow: ellipsis; }
 .attachment-media-name:hover { text-decoration: underline; text-underline-offset: 3px; }
 .attachment-media-name small { flex-shrink: 0; opacity: .8; }
+/* Audio attachments sit in a bordered card with their icon and name on top, so their pill bar reads as its own
+   track instead of a video's detached control bar. */
+.attachment-audio { gap: 8px; padding: 10px 12px 12px; color: #253044; background: #fff; border: 1px solid #dce1e9; border-radius: 8px; }
+.attachment-audio > .attachment-media-bar { grid-area: 1 / 1; justify-content: flex-start; gap: 8px; }
+.attachment-audio > .attachment-media-bar .attachment-media-name { flex: 1; font-size: 13px; font-weight: 500; opacity: 1; }
+.attachment-audio > .attachment-media-bar .attachment-media-name small { font-weight: 400; color: #808998; opacity: 1; }
+.attachment-audio > :is(audio-player, audio, .attachment-media-failed, .attachment-media-loading) { grid-area: 2 / 1; min-width: 0; }
+.attachment-audio-icon { display: grid; flex: 0 0 auto; place-items: center; width: 28px; height: 28px; border-radius: 7px; color: #7c3aed; background: #f3efff; }
+.attachment-audio-icon svg { width: 16px; height: 16px; }
 .attachment-file, .attachment-draft-file { display: flex; align-items: center; color: #253044; background: #fff; border: 1px solid #dce1e9; border-radius: 8px; }
 .attachment-file { width: min(400px, 100%); min-height: 76px; padding-right: 12px; }
 .attachment-file-main { display: flex; flex: 1; gap: 14px; align-items: center; padding: 14px 16px; min-width: 0; text-align: left; color: inherit; background: none; border: 0; border-radius: inherit; cursor: pointer; text-decoration: none; font: inherit; }
@@ -255,7 +264,16 @@ audio.cloud-player-media { width: min(560px, 100%); background: none; }
 .attachment-viewer img { display: block; max-width: 100%; max-height: 100%; width: auto; height: auto; object-fit: contain; margin: auto; }
 .attachment-viewer canvas { display: block; margin: 0 auto; background: white; box-shadow: 0 1px 8px #0002; }
 .attachment-dialog [hidden] { display: none !important; }
-html[data-theme="channel"] :is(.attachment-file, .attachment-draft-file, .attachment-dialog) { color: #dde1ec; background: #282c36; border-color: #434958; }
+html[data-theme="channel"] :is(.attachment-file, .attachment-draft-file, .attachment-audio, .attachment-dialog) { color: #dde1ec; background: #282c36; border-color: #434958; }
+html[data-theme="channel"] .attachment-audio > .attachment-media-bar .attachment-media-name small { color: #99a1b1; }
+html[data-theme="channel"] .attachment-audio-icon { color: #a5adff; background: color-mix(in srgb, #8791ff 16%, transparent); }
+html[data-theme="channel"] .attachment-audio {
+  --attachment-audio-controls: #343844;
+  --attachment-audio-foreground: #d8dce3;
+  --attachment-audio-surface-border: #ffffff14;
+  --attachment-audio-shadow: 0 1px 2px #00000024;
+  --attachment-audio-primary: #8c96ff;
+}
 html[data-theme="channel"] .attachment-name small { color: #99a1b1; }
 html[data-theme="channel"] :is(.attachment-download, .attachment-remove) { color: #aeb7c7; }
 html[data-theme="channel"] :is(.attachment-download, .attachment-remove):hover { color: #e3e9fb; background: #3b4252; }

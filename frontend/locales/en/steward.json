@@ -538,5 +538,20 @@
   "细节（按需）": "Details (on demand)",
   "置顶为方向（每次唤醒都带）": "Pin as direction (always included on wake-up)",
   "置顶": "Pin",
-  "取消置顶": "Unpin"
+  "取消置顶": "Unpin",
+  "新增临时规则": "Add temporary rule",
+  "每次唤醒都会带给 MOSS": "Included on every MOSS wake-up",
+  "平时不占上下文，需要时再查": "Stays out of context; checked on demand",
+  "不设": "None",
+  "{count} 天": "{count}d",
+  "记忆层级": "Memory tier",
+  "自定义…": "Custom…",
+  "自定义到期日期": "Custom expiry date",
+  "查找记忆…": "Search memories…",
+  "查找记忆": "Search memories",
+  "清空查找": "Clear search",
+  "没有匹配的记忆。": "No matching memories.",
+  "归属方向": "Direction",
+  "归属方向（可选）": "Direction (optional)",
+  "不挂靠": "Unlinked"
 }

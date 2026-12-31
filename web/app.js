@@ -7085,6 +7085,9 @@ function video_poster_attributes(file) {
   return `poster="${escape_html(thumb)}" data-real-poster="1" `;
 }
 
+/** Small inline icon marking an audio attachment card so it never looks like a video's control bar. */
+const AUDIO_MEDIA_ICON = `<span class="attachment-audio-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg></span>`;
+
 function object_media_markup(file, link, label) {
   const name = escape_html(file.file_name);
   const tag = file.content_type.startsWith("video/") ? "video" : "audio";
@@ -7094,9 +7097,10 @@ function object_media_markup(file, link, label) {
   const media = `<${tag} ${poster}${skinned ? "" : "controls "}preload="none" playsinline aria-label="${name}"${height}></${tag}>`;
   const expiry = expiry_markup(file);
   const size = `<small>${escape_html(t("临时文件 · {size}", { size: attachment_size(file.size) }))}${expiry ? ` · ${expiry}` : ""}</small>`;
+  const icon = tag === "audio" ? AUDIO_MEDIA_ICON : "";
   return `<div class="attachment-media attachment-${tag}" data-object-state="stored"${attachment_local_title(file)}>${skinned ? `<${tag}-player><${tag}-skin class="attachment-player">${media}</${tag}-skin></${tag}-player>` : media}
     <span class="attachment-media-failed">${escape_html(t("浏览器无法播放这个文件的格式，请点下面的文件名下载后用本机软件打开。"))}</span>
-    <div class="attachment-media-bar"><button type="button" class="attachment-media-name" data-attachment-load hidden ${attachment_data_attributes(file)}>${escape_html(t("点击加载媒体"))}<small>${attachment_size(file.size)}</small></button><a class="attachment-media-name" ${link} title="${label}">${name}${size}</a>${attachment_actions(file)}</div></div>`;
+    <div class="attachment-media-bar">${icon}<button type="button" class="attachment-media-name" data-attachment-load hidden ${attachment_data_attributes(file)}>${escape_html(t("点击加载媒体"))}<small>${attachment_size(file.size)}</small></button><a class="attachment-media-name" ${link} title="${label}">${name}${size}</a>${attachment_actions(file)}</div></div>`;
 }
 
 // What a cloud space file can be looked at as: the type only picks the viewer, anything else is downloaded.
@@ -7548,9 +7552,10 @@ function attachment_markup(files = []) {
       const height = !skinned && tag === "video" ? ROUND_MEDIA_HEIGHT : "";
       const media = `<${tag} ${manual ? "" : source} ${poster}${skinned ? "" : "controls "}preload="${manual ? "none" : "metadata"}" playsinline aria-label="${name}"${height}></${tag}>`;
       const load = manual ? `<button type="button" class="attachment-media-name" data-attachment-load hidden ${attachment_data_attributes(file)}>${escape_html(t("点击加载媒体"))}<small>${attachment_size(file.size)}</small></button>` : "";
+      const icon = tag === "audio" ? AUDIO_MEDIA_ICON : "";
       return `<div class="attachment-media attachment-${tag}"${attachment_local_title(file)}>${skinned ? `<${tag}-player><${tag}-skin class="attachment-player">${media}</${tag}-skin></${tag}-player>` : media}
         <span class="attachment-media-failed">${escape_html(t("浏览器无法播放这个文件的格式，请点下面的文件名下载后用本机软件打开。"))}</span>
-        <div class="attachment-media-bar">${load}<a class="attachment-media-name" ${download} download title="${escape_html(t("下载 {name}", { name: file.file_name }))}">${name}<small>${attachment_size(file.size)}</small></a>${attachment_actions(file)}</div></div>`;
+        <div class="attachment-media-bar">${icon}${load}<a class="attachment-media-name" ${download} download title="${escape_html(t("下载 {name}", { name: file.file_name }))}">${name}<small>${attachment_size(file.size)}</small></a>${attachment_actions(file)}</div></div>`;
     }
     const content = `${attachment_file_icon(file.file_name)}<span class="attachment-name"><span title="${name}">${name}</span><small>${attachment_kind(file.file_name)[0]} · ${attachment_size(file.size)}</small></span>`;
     const previewable = file.content_type === "application/pdf" || is_preview_attachment(file);

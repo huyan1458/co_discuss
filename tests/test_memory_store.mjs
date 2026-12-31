@@ -299,6 +299,7 @@ test('codiscuss memory CLI supports --pinned/--detail/--details, rejects conflic
   const help = await run_cli('--help');
   assert.equal(help.status, 0);
   assert.match(help.stdout, /--pinned \| --detail/);
+  assert.match(help.stdout, /--parent ID\|none/);
   assert.doesNotMatch(help.stdout, /--group|--tier/);
 
   // Initial empty view, append --pinned, append default (unpinned).
@@ -318,6 +319,23 @@ test('codiscuss memory CLI supports --pinned/--detail/--details, rejects conflic
   const pinned_id = state.items[0].id;
   state = await ok_json('replace', '--id', pinned_id, '--text', 'top rule v2', '--revision', state.revision);
   assert.equal(state.items.find(r => r.id === pinned_id).pinned, true);
+
+  // CLI --parent attaches detail to pinned direction, then --parent none detaches.
+  const detail_id = state.items[1].id;
+  state = await ok_json('replace', '--id', detail_id, '--parent', pinned_id, '--revision', state.revision);
+  assert.equal(state.items.find(r => r.id === detail_id).parent_id, pinned_id);
+  assert.ok(state.resident_text.includes(`[memory:${detail_id} @${pinned_id}] detail note`));
+  assert.equal(state.resident_bytes, Buffer.byteLength(state.resident_text));
+  state = await ok_json('replace', '--id', detail_id, '--parent', 'none', '--revision', state.revision);
+  assert.equal('parent_id' in state.items.find(r => r.id === detail_id), false);
+
+  // Attach via append --parent and detach with --parent "".
+  state = await ok_json('append', '--parent', pinned_id, '--text', 'child via append', '--revision', state.revision);
+  const child_id = state.items.find(r => r.text === 'child via append').id;
+  assert.equal(state.items.find(r => r.id === child_id).parent_id, pinned_id);
+  state = await ok_json('replace', '--id', child_id, '--parent', '', '--revision', state.revision);
+  assert.equal('parent_id' in state.items.find(r => r.id === child_id), false);
+
   state = await ok_json('replace', '--id', pinned_id, '--detail', '--text', 'now detail', '--revision', state.revision);
   assert.equal(state.items.find(r => r.id === pinned_id).pinned, false);
 
@@ -332,4 +350,147 @@ test('codiscuss memory CLI supports --pinned/--detail/--details, rejects conflic
   // Retired flags are rejected as unknown options.
   assert.notEqual((await run_cli('view', '--group', 'todos')).status, 0);
   assert.notEqual((await run_cli('view', '--tier', 'long')).status, 0);
+});
+
+test('main memory single-level parent_id invariants, orphan cleanup, resident bytes and relay gate', t => {
+  const home = fixture(t);
+  const run = (input = {}, detail_only = false) => memory_store(home, 'main', input, undefined, undefined, detail_only);
+
+  let s = run();
+  s = run({ action: 'append', pinned: true, text: 'direction A', revision: s.revision });
+  const dir_a = s.items[0].id;
+  s = run({ action: 'append', pinned: true, text: 'direction B', revision: s.revision });
+  const dir_b = s.items[1].id;
+
+  // 1) Attach detail to direction succeeds and updates resident_text & resident_bytes.
+  s = run({ action: 'append', pinned: false, parent_id: dir_a, text: 'detail under A', revision: s.revision });
+  const child = s.items.find(r => r.text === 'detail under A');
+  assert.equal(child.parent_id, dir_a);
+  assert.ok(s.resident_text.includes(`[memory:${child.id} @${dir_a}] detail under A`));
+  assert.equal(s.resident_bytes, Buffer.byteLength(s.resident_text));
+
+  // 2) Invalid parent_id targets return 400 (non-existent, unpinned, self, pinned child).
+  assert.throws(() => run({ action: 'append', text: 'bad1', parent_id: 'mdeadbeef', revision: s.revision }), { http_status: 400, code: 'invalid_memory' });
+  assert.throws(() => run({ action: 'append', text: 'bad2', parent_id: child.id, revision: s.revision }), { http_status: 400, code: 'invalid_memory' });
+  assert.throws(() => run({ action: 'edit', id: child.id, parent_id: child.id, revision: s.revision }), { http_status: 400, code: 'invalid_memory' });
+  assert.throws(() => run({ action: 'append', pinned: true, text: 'bad3', parent_id: dir_a, revision: s.revision }), { http_status: 400, code: 'invalid_memory' });
+  assert.throws(() => memory_store(home, 'host', { action: 'append', text: 'x', parent_id: dir_a, revision: memory_store(home, 'host').revision }), { http_status: 400, code: 'invalid_memory' });
+
+  // 3) Private relay may attach detail to existing pinned direction, still 403 on pinned direction mutations.
+  s = run({ action: 'edit', id: child.id, parent_id: dir_b, revision: s.revision }, true);
+  assert.equal(s.items.find(r => r.id === child.id).parent_id, dir_b);
+  assert.throws(() => run({ action: 'edit', id: dir_b, text: 'hacked', revision: s.revision }, true), { http_status: 403 });
+  assert.throws(() => run({ action: 'delete', id: dir_b, revision: s.revision }, true), { http_status: 403 });
+  assert.throws(() => run({ action: 'edit', id: child.id, pinned: true, revision: s.revision }, true), { http_status: 403 });
+
+  // 4) Pinning a detail automatically clears its parent_id.
+  s = run({ action: 'edit', id: child.id, pinned: true, revision: s.revision });
+  const promoted = s.items.find(r => r.id === child.id);
+  assert.equal(promoted.pinned, true);
+  assert.equal('parent_id' in promoted, false);
+
+  // 5) Deleting or unpinning a parent direction clears children's parent_id.
+  s = run({ action: 'append', parent_id: dir_a, text: 'child of A', revision: s.revision });
+  s = run({ action: 'append', parent_id: dir_b, text: 'child of B', revision: s.revision });
+  const c_a = s.items.find(r => r.text === 'child of A').id;
+  const c_b = s.items.find(r => r.text === 'child of B').id;
+  s = run({ action: 'delete', id: dir_a, revision: s.revision });
+  assert.equal('parent_id' in s.items.find(r => r.id === c_a), false);
+  s = run({ action: 'edit', id: dir_b, pinned: false, revision: s.revision });
+  assert.equal('parent_id' in s.items.find(r => r.id === c_b), false);
+
+  // 6) Reading a legacy file with dangling/non-pinned/self parent_id strips it cleanly without error,
+  //    and writing an unrelated row persists the cleanup on disk (N2).
+  const file = join(home, 'memories', 'moss_main.jsonl');
+  writeFileSync(file, [
+    JSON.stringify({ id: 'm100', text: 'pinned', pinned: true }),
+    JSON.stringify({ id: 'm200', text: 'dangling', pinned: false, parent_id: 'm999' }),
+    JSON.stringify({ id: 'm201', text: 'to detail', pinned: false, parent_id: 'm200' }),
+    JSON.stringify({ id: 'm202', text: 'self ref', pinned: false, parent_id: 'm202' }),
+  ].join('\n') + '\n');
+  const loaded = run();
+  assert.equal('parent_id' in loaded.items.find(r => r.id === 'm200'), false);
+  assert.equal('parent_id' in loaded.items.find(r => r.id === 'm201'), false);
+  assert.equal('parent_id' in loaded.items.find(r => r.id === 'm202'), false);
+  const after_write = run({ action: 'append', text: 'unrelated', revision: loaded.revision });
+  assert.doesNotMatch(readFileSync(file, 'utf8'), /"parent_id":/);
+
+  // 7) Expired parent directions cannot accept new links, are stripped from view & resident_text,
+  //    and cleaned from disk on write (N3).
+  writeFileSync(file, [
+    JSON.stringify({ id: 'm300', text: 'expired dir', pinned: true, expires_at: '2020-01-01' }),
+    JSON.stringify({ id: 'm301', text: 'child of expired', pinned: false, parent_id: 'm300' }),
+    JSON.stringify({ id: 'm302', text: 'active dir', pinned: true }),
+  ].join('\n') + '\n');
+  const exp_view = run();
+  assert.equal('parent_id' in exp_view.items.find(r => r.id === 'm301'), false);
+  assert.doesNotMatch(exp_view.resident_text, /@m300/);
+  assert.equal(exp_view.resident_bytes, Buffer.byteLength(exp_view.resident_text));
+  assert.throws(() => run({ action: 'append', text: 'link expired', parent_id: 'm300', revision: exp_view.revision }), { http_status: 400, code: 'invalid_memory' });
+  run({ action: 'append', text: 'keep clean', parent_id: 'm302', revision: exp_view.revision });
+  assert.doesNotMatch(readFileSync(file, 'utf8'), /"parent_id":"m300"/);
+  assert.match(readFileSync(file, 'utf8'), /"parent_id":"m302"/);
+  assert.ok(after_write.items.length >= 1);
+});
+
+test('non-main host view explicitly rejects parent_id with 400 (N4)', async t => {
+  const { steward_task_memory } = await import('../runner/discussion_launch.mjs');
+  const { register_room } = await import('../runner/discussion_service.mjs');
+  const home = resolve(fixture(t));
+  const workspace = join(home, 'workspace');
+  mkdirSync(workspace, { recursive: true });
+  const server = createServer((req, res) => {
+    res.setHeader('content-type', 'application/json');
+    if (req.url === '/api/rooms/rhost') {
+      res.end(JSON.stringify({
+        id: 'rhost',
+        host: 'HostAI',
+        archived: false,
+        free: {
+          members: [{ name: 'HostAI', role: 'host', status: 'active', execution: { id: 7, status: 'started' } }],
+          requests: [{ id: 1, execution_id: 7, message_id: 1, status: 'delivering' }],
+        },
+      }));
+      return;
+    }
+    res.statusCode = 404;
+    res.end(JSON.stringify({ error: 'not found' }));
+  });
+  await new Promise(done => server.listen(0, '127.0.0.1', done));
+  t.after(() => server.close());
+  const port = server.address().port;
+  const site = `http://127.0.0.1:${port}`;
+  writeFileSync(join(home, 'local-settings.json'), JSON.stringify({ port, workspace }));
+  const config_path = join(home, 'room-rhost.json');
+  writeFileSync(config_path, JSON.stringify({
+    site,
+    room: 'rhost',
+    mode: 'free',
+    cwd: workspace,
+    token: 't'.repeat(32),
+    participants: {},
+    members: { HostAI: { adapter: 'codex_cli', token: 'tok-host' } },
+  }));
+  register_room(home, config_path);
+  const access_path = join(home, 'host-access.json');
+  writeFileSync(access_path, JSON.stringify({
+    site,
+    room: 'rhost',
+    member: 'HostAI',
+    token: 'tok-host',
+    execution_id: 7,
+  }));
+  const prev = process.env.DISCUSS_ACCESS_FILE;
+  process.env.DISCUSS_ACCESS_FILE = access_path;
+  t.after(() => {
+    if (prev === undefined) delete process.env.DISCUSS_ACCESS_FILE;
+    else process.env.DISCUSS_ACCESS_FILE = prev;
+  });
+  await assert.rejects(
+    steward_task_memory(home, access_path, 'view', { parent_id: 'm100' }),
+    { http_status: 400, code: 'invalid_memory' },
+  );
+  // Normal host view without parent_id still succeeds.
+  const ok = await steward_task_memory(home, access_path, 'view', {});
+  assert.ok(Array.isArray(ok.items));
 });

@@ -21,6 +21,8 @@ description: "仅在主理人窗口使用/勾选。纯平台个人工作参谋�
 
 - 新增用 `codiscuss memory append --text "事项" --revision HASH`。需要自动失效时可加 `--expires-at YYYY-MM-DD`。
 - 编辑用 `codiscuss memory replace --id ID --text "完整新正文" --revision HASH`，省略置顶参数时保留原状态。
+- 细节条目（`pinned: false`）可选用 `--parent ID`（模型工具传 `parent_id`）单层挂靠到已有的方向条目（`pinned: true`）；传 `--parent none` 或 `""` 解除挂靠。
+- 将细节置顶为方向、或删除/取消置顶父方向时，程序会自动清除关联的 `parent_id`，不留断链。
 - 删除用 `codiscuss memory delete --id ID --revision HASH`。
 - HASH 和 ID 来自读取结果。每次写后用返回的新版本，409 时重读核对，403 时停止。模型工具对应 view_memory、append_memory、replace_memory、delete_memory。
 

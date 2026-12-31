@@ -34,20 +34,43 @@ const emit = defineEmits(["open-message", "return-clear"]);
 const LEGACY_PINNED_GROUPS = new Set(["preferences", "rules", "focus"]);
 
 const active_filter = ref("all"); // "all" | "expired"
+const search_query = ref("");
 const adding = ref(false);
 const add_text = ref("");
-const add_expiry = ref("");
+const add_expiry_mode = ref("none"); // "none" | "7" | "14" | "30" | "custom"
+const add_custom_expiry = ref("");
 const add_pinned = ref(false);
+const add_parent_id = ref("");
 const add_input = ref(null);
 
 const editing_id = ref("");
 const edit_text = ref("");
 const edit_expiry = ref("");
+const edit_parent_id = ref("");
 const edit_input = ref(null);
 const busy_ids = ref(new Set());
 const saving_add = ref(false);
 
 const is_main = computed(() => props.windowKind === "steward");
+const is_host = computed(() => props.windowKind === "host");
+const add_modal_title = computed(() => is_host.value ? t("新增临时规则") : t("新增记忆"));
+const add_placeholder = computed(() => is_host.value ? t("写下一条需要主持人记住的观察或事实") : t("写下一条需要 MOSS 记住的内容"));
+const add_tier_hint = computed(() => add_pinned.value ? t("每次唤醒都会带给 MOSS") : t("平时不占上下文，需要时再查"));
+const EXPIRY_PRESETS = [
+  { id: "none", days: 0, label: () => t("不设") },
+  ...MEMORY_RENEW_DAYS.map((days) => ({ id: String(days), days, label: () => t("{count} 天", { count: days }) })),
+  { id: "custom", days: 0, label: () => t("自定义…") },
+];
+const resolved_add_expiry = computed(() => {
+  if (add_expiry_mode.value === "none") return "";
+  if (add_expiry_mode.value === "custom") return add_custom_expiry.value || "";
+  const days = Number(add_expiry_mode.value);
+  return days > 0 ? renewed_day(days) : "";
+});
+const add_expiry_preview = computed(() => {
+  if (add_expiry_mode.value === "none" || add_expiry_mode.value === "custom") return "";
+  return resolved_add_expiry.value ? t("至 {date}", { date: short_expiry_day(resolved_add_expiry.value) }) : "";
+});
 const items = computed(() => Array.isArray(props.memory?.items) ? props.memory.items : []);
 const expired_set = computed(() => new Set(Array.isArray(props.memory?.expired_ids) ? props.memory.expired_ids : []));
 const on_demand_set = computed(() => new Set(Array.isArray(props.memory?.on_demand_ids) ? props.memory.on_demand_ids : []));
@@ -63,27 +86,103 @@ const item_pinned = (item) => (
     : LEGACY_PINNED_GROUPS.has(item?.group)
 );
 
+const normalized_query = computed(() => search_query.value.trim().toLowerCase());
+const has_query = computed(() => normalized_query.value.length > 0);
+const matches_query = (item) => {
+  if (!has_query.value) return true;
+  return String(item?.text || "").toLowerCase().includes(normalized_query.value);
+};
+
 const active_items = computed(() => items.value.filter((item) => !expired_set.value.has(item.id)));
 const expired_items = computed(() => items.value.filter((item) => expired_set.value.has(item.id)));
 const total_count = computed(() => active_items.value.length);
 const expired_count = computed(() => expired_items.value.length);
 
+// All active pinned directions (for parent validation & dropdown options).
+const direction_items = computed(() => is_main.value ? active_items.value.filter((item) => item_pinned(item)) : []);
+const direction_id_set = computed(() => new Set(direction_items.value.map((item) => item.id)));
+const valid_parent_id = (item) => {
+  if (!is_main.value || item_pinned(item)) return "";
+  const pid = item?.parent_id;
+  return pid && pid !== item.id && direction_id_set.value.has(pid) ? pid : "";
+};
+const parent_option_label = (item) => {
+  const first_line = String(item?.text || "").split(/\r?\n/).find((line) => line.trim()) || "";
+  const clean = first_line.trim();
+  return clean.length > 26 ? `${clean.slice(0, 26)}…` : clean;
+};
+
 // If all expired items are removed or renewed while on the expired tab, fall back to "all".
 watch(expired_count, (count) => {
   if (count === 0 && active_filter.value === "expired") active_filter.value = "all";
 });
+watch(add_pinned, (pinned) => {
+  if (pinned) add_parent_id.value = "";
+});
 
-const visible_items = computed(() => active_filter.value === "expired" ? expired_items.value : active_items.value);
+const visible_items = computed(() => {
+  const base = active_filter.value === "expired" ? expired_items.value : active_items.value;
+  return base.filter(matches_query);
+});
+const children_by_parent = computed(() => {
+  const map = new Map();
+  if (!is_main.value) return map;
+  for (const item of active_items.value) {
+    const pid = valid_parent_id(item);
+    if (!pid) continue;
+    const list = map.get(pid) || [];
+    list.push(item);
+    map.set(pid, list);
+  }
+  return map;
+});
+const filtered_pinned_entries = computed(() => {
+  if (!is_main.value || active_filter.value === "expired") return [];
+  const entries = [];
+  for (const dir of direction_items.value) {
+    const all_children = children_by_parent.value.get(dir.id) || [];
+    if (!has_query.value) {
+      entries.push({ item: dir, children: all_children });
+      continue;
+    }
+    const dir_hit = matches_query(dir);
+    const matching_children = all_children.filter(matches_query);
+    if (dir_hit || matching_children.length > 0) {
+      // Keep parent direction as context when a child matches; show matching children (or all children if only parent matched).
+      entries.push({ item: dir, children: matching_children.length > 0 ? matching_children : all_children });
+    }
+  }
+  return entries;
+});
+const filtered_loose_details = computed(() => {
+  if (!is_main.value || active_filter.value === "expired") return [];
+  return active_items.value.filter((item) => !item_pinned(item) && !valid_parent_id(item) && matches_query(item));
+});
 const tier_sections = computed(() => {
   if (!is_main.value || active_filter.value === "expired") return [];
-  const pinned_list = active_items.value.filter((item) => item_pinned(item));
-  const detail_list = active_items.value.filter((item) => !item_pinned(item));
-  return [
-    { id: "pinned", label: () => t("方向（置顶）"), items: pinned_list },
-    { id: "detail", label: () => t("细节（按需）"), items: detail_list },
-  ].filter((section) => section.items.length > 0);
+  const sections = [];
+  if (filtered_pinned_entries.value.length > 0) {
+    sections.push({
+      id: "pinned",
+      label: () => t("方向（置顶）"),
+      subtitle: () => t("每次唤醒都会带给 MOSS"),
+      entries: filtered_pinned_entries.value,
+      count: filtered_pinned_entries.value.length,
+    });
+  }
+  if (filtered_loose_details.value.length > 0) {
+    sections.push({
+      id: "detail",
+      label: () => t("细节（按需）"),
+      subtitle: () => t("平时不占上下文，需要时再查"),
+      items: filtered_loose_details.value,
+      count: filtered_loose_details.value.length,
+    });
+  }
+  return sections;
 });
 const show_tiered = computed(() => is_main.value && active_filter.value !== "expired");
+const has_visible_content = computed(() => show_tiered.value ? tier_sections.value.length > 0 : visible_items.value.length > 0);
 const no_cache_loading = computed(() => !props.memory && props.loading);
 const no_cache_error = computed(() => Boolean(props.memory?.error && !items.value.length));
 const bg_error = computed(() => Boolean(props.memory?.error && !no_cache_error.value));
@@ -117,36 +216,62 @@ function set_busy(id, on) {
   busy_ids.value = next;
 }
 
-function focus_ref(target) {
+function focus_ref(target, min_height = 68) {
   const el = Array.isArray(target) ? target[0] : target;
   if (!el) return;
-  sync_textarea_height(el);
+  sync_textarea_height(el, min_height);
   if (typeof el.focus === "function") el.focus();
 }
 
-function sync_textarea_height(target) {
+function sync_textarea_height(target, min_height = 68) {
   const el = Array.isArray(target) ? target[0] : target;
   if (!el || !el.style) return;
   el.style.height = "auto";
   // Account for top/bottom 1px borders under border-box sizing so the text never scrolls or clips.
-  el.style.height = `${Math.max(el.scrollHeight + 2, 68)}px`;
+  el.style.height = `${Math.max(el.scrollHeight + 2, min_height)}px`;
+}
+
+function default_add_expiry_mode() {
+  if (is_host.value) return "30";
+  if (props.defaultExpiryDays > 0) {
+    const key = String(props.defaultExpiryDays);
+    return MEMORY_RENEW_DAYS.includes(props.defaultExpiryDays) ? key : "custom";
+  }
+  return "none";
+}
+
+function select_add_expiry_mode(mode) {
+  add_expiry_mode.value = mode;
+  if (mode === "custom" && !add_custom_expiry.value) {
+    add_custom_expiry.value = renewed_day(props.defaultExpiryDays > 0 ? props.defaultExpiryDays : 30);
+  }
 }
 
 function open_add() {
   if (!props.editable || saving_add.value) return;
   editing_id.value = "";
   add_text.value = "";
-  add_expiry.value = props.defaultExpiryDays > 0 ? renewed_day(props.defaultExpiryDays) : "";
+  const mode = default_add_expiry_mode();
+  add_expiry_mode.value = mode;
+  add_custom_expiry.value = mode === "custom" && props.defaultExpiryDays > 0 ? renewed_day(props.defaultExpiryDays) : "";
   add_pinned.value = false;
+  add_parent_id.value = "";
   adding.value = true;
-  nextTick(() => focus_ref(add_input.value));
+  nextTick(() => {
+    focus_ref(add_input.value, 112);
+    // UModal animates into the DOM on the next frame; retry once so mobile/desktop focus lands reliably.
+    setTimeout(() => { if (adding.value) focus_ref(add_input.value, 112); }, 40);
+  });
 }
 
 function cancel_add() {
+  if (saving_add.value) return;
   adding.value = false;
   add_text.value = "";
-  add_expiry.value = "";
+  add_expiry_mode.value = "none";
+  add_custom_expiry.value = "";
   add_pinned.value = false;
+  add_parent_id.value = "";
 }
 
 async function submit_add() {
@@ -155,11 +280,22 @@ async function submit_add() {
   saving_add.value = true;
   try {
     const payload = { text };
-    if (is_main.value) payload.pinned = Boolean(add_pinned.value);
-    if (add_expiry.value) payload.expires_at = add_expiry.value;
+    if (is_main.value) {
+      payload.pinned = Boolean(add_pinned.value);
+      if (!add_pinned.value && add_parent_id.value) payload.parent_id = add_parent_id.value;
+    }
+    const expiry = resolved_add_expiry.value;
+    if (expiry) payload.expires_at = expiry;
     else if (props.defaultExpiryDays > 0) payload.expires_at = null;
     const ok = await props.append(payload);
-    if (ok) cancel_add();
+    if (ok) {
+      adding.value = false;
+      add_text.value = "";
+      add_expiry_mode.value = "none";
+      add_custom_expiry.value = "";
+      add_pinned.value = false;
+      add_parent_id.value = "";
+    }
   } finally {
     saving_add.value = false;
   }
@@ -171,6 +307,7 @@ function open_edit(item) {
   editing_id.value = item.id;
   edit_text.value = item.text || "";
   edit_expiry.value = item.expires_at || "";
+  edit_parent_id.value = valid_parent_id(item);
   nextTick(() => focus_ref(edit_input.value));
 }
 
@@ -178,6 +315,7 @@ function cancel_edit() {
   editing_id.value = "";
   edit_text.value = "";
   edit_expiry.value = "";
+  edit_parent_id.value = "";
 }
 
 async function submit_edit(item) {
@@ -188,6 +326,9 @@ async function submit_edit(item) {
     const next_expiry = edit_expiry.value ? edit_expiry.value : (item.expires_at ? null : undefined);
     const payload = { id: item.id, text };
     if (next_expiry !== undefined) payload.expires_at = next_expiry;
+    if (is_main.value && !item_pinned(item)) {
+      payload.parent_id = edit_parent_id.value || null;
+    }
     const ok = await props.edit(payload);
     if (ok) cancel_edit();
   } finally {
@@ -313,38 +454,20 @@ function on_form_keydown(event, submit_fn, cancel_fn) {
       </div>
     </header>
 
+    <div v-if="items.length > 0 && !no_cache_loading" class="ml-search">
+      <UIcon name="i-lucide-search" class="ml-search-icon" aria-hidden="true" />
+      <input v-model="search_query" type="text" class="ml-search-input"
+        :placeholder="t('查找记忆…')" :aria-label="t('查找记忆')" />
+      <button v-if="search_query" type="button" class="ml-search-clear"
+        :aria-label="t('清空查找')" :title="t('清空查找')" @click="search_query = ''">
+        <UIcon name="i-lucide-x" />
+      </button>
+    </div>
+
     <div v-if="is_over_limit && !no_cache_loading" class="ml-resident-note" role="status">
       <UIcon name="i-lucide-info" class="ml-resident-icon" aria-hidden="true" />
       <span>{{ resident_banner_text }}</span>
     </div>
-
-    <form v-if="adding" class="ml-editor" @submit.prevent="submit_add">
-      <textarea ref="add_input" v-model="add_text" class="ml-textarea" rows="3"
-        :placeholder="windowKind === 'host' ? t('写下一条需要主持人记住的观察或事实') : t('写下一条需要 MOSS 记住的内容')"
-        :aria-label="t('记忆内容')" :disabled="saving_add"
-        @input="sync_textarea_height($event.target)"
-        @keydown="on_form_keydown($event, submit_add, cancel_add)" />
-      <div class="ml-editor-foot">
-        <div class="ml-editor-meta">
-          <label class="ml-expiry-field">
-            <span>{{ t("到期") }}</span>
-            <input v-model="add_expiry" type="date" :aria-label="t('到期日期')" :disabled="saving_add" />
-            <button v-if="add_expiry" type="button" class="ml-clear-date" :aria-label="t('取消到期日')" :title="t('取消到期日')"
-              @click="add_expiry = ''">
-              <UIcon name="i-lucide-x" />
-            </button>
-          </label>
-          <label v-if="is_main" class="ml-pin-field">
-            <input v-model="add_pinned" type="checkbox" :disabled="saving_add" />
-            <span>{{ t("置顶为方向（每次唤醒都带）") }}</span>
-          </label>
-        </div>
-        <div class="ml-editor-actions">
-          <UButton size="xs" color="neutral" variant="ghost" :label="t('取消')" :disabled="saving_add" @click="cancel_add" />
-          <UButton type="submit" size="xs" :label="t('保存')" :loading="saving_add" :disabled="!add_text.trim() || saving_add" />
-        </div>
-      </div>
-    </form>
 
     <div v-if="no_cache_loading" class="ml-skeleton" role="status" :aria-label="t('正在读取…')">
       <USkeleton v-for="i in 4" :key="i" class="h-5 w-full" />
@@ -356,19 +479,145 @@ function on_form_keydown(event, submit_fn, cancel_fn) {
       <UButton size="xs" icon="i-lucide-refresh-cw" :label="t('重试读取')" :loading="loading" @click="reload()" />
     </div>
 
-    <div v-else-if="!visible_items.length && !adding" class="ml-empty">
-      <p>{{ active_filter === "expired"
-        ? t("没有已到期的记忆。")
-        : (windowKind === "host" ? t("还没有记忆。点击「新增」记下观察，或在房主确认提议后自动出现。") : t("还没有记忆。点击「新增」记录长期偏好或约定。")) }}</p>
+    <div v-else-if="!has_visible_content && !adding" class="ml-empty">
+      <p>{{ has_query
+        ? t("没有匹配的记忆。")
+        : active_filter === "expired"
+          ? t("没有已到期的记忆。")
+          : (windowKind === "host" ? t("还没有记忆。点击「新增」记下观察，或在房主确认提议后自动出现。") : t("还没有记忆。点击「新增」记录长期偏好或约定。")) }}</p>
     </div>
 
     <div v-else-if="show_tiered" class="ml-groups">
-      <section v-for="section in tier_sections" :key="section.id" class="ml-group-section">
-        <h3 class="ml-group-head">
-          <span>{{ section.label() }}</span>
-          <span class="ml-group-count">{{ section.items.length }}</span>
-        </h3>
-        <ul class="ml-list">
+      <section v-for="section in tier_sections" :key="section.id" class="ml-group-section" :class="`is-${section.id}`">
+        <header class="ml-group-header">
+          <h3 class="ml-group-head">
+            <UIcon v-if="section.id === 'pinned'" name="i-lucide-pin" class="ml-group-icon" aria-hidden="true" />
+            <span>{{ section.label() }}</span>
+            <span class="ml-group-count">{{ section.count }}</span>
+          </h3>
+          <p class="ml-group-sub">{{ section.subtitle() }}</p>
+        </header>
+        <ul v-if="section.id === 'pinned'" class="ml-list">
+          <li v-for="entry in section.entries" :key="entry.item.id" :id="`memory-item-${entry.item.id}`" class="ml-row"
+            :class="{
+              'is-expired': expired_set.has(entry.item.id),
+              'is-on-demand': on_demand_set.has(entry.item.id),
+              'is-highlighted': highlighted === entry.item.id,
+              'is-editing': editing_id === entry.item.id,
+              'has-actions': editable,
+            }">
+            <form v-if="editing_id === entry.item.id" class="ml-editor is-inline" @submit.prevent="submit_edit(entry.item)">
+              <textarea ref="edit_input" v-model="edit_text" class="ml-textarea" rows="3"
+                :aria-label="t('记忆内容')" :disabled="busy_ids.has(entry.item.id)"
+                @input="sync_textarea_height($event.target)"
+                @keydown="on_form_keydown($event, () => submit_edit(entry.item), cancel_edit)" />
+              <div class="ml-editor-foot">
+                <div class="ml-editor-meta">
+                  <label class="ml-expiry-field">
+                    <span>{{ t("到期") }}</span>
+                    <input v-model="edit_expiry" type="date" :aria-label="t('到期日期')" :disabled="busy_ids.has(entry.item.id)" />
+                    <button v-if="edit_expiry" type="button" class="ml-clear-date" :aria-label="t('取消到期日')" :title="t('取消到期日')"
+                      @click="edit_expiry = ''">
+                      <UIcon name="i-lucide-x" />
+                    </button>
+                  </label>
+                </div>
+                <div class="ml-editor-actions">
+                  <UButton size="xs" color="neutral" variant="ghost" :label="t('取消')" :disabled="busy_ids.has(entry.item.id)" @click="cancel_edit" />
+                  <UButton type="submit" size="xs" :label="t('保存')" :loading="busy_ids.has(entry.item.id)" :disabled="!edit_text.trim() || busy_ids.has(entry.item.id)" />
+                </div>
+              </div>
+            </form>
+
+            <template v-else>
+              <div class="ml-row-head">
+                <p class="ml-text">{{ entry.item.text }}</p>
+                <UDropdownMenu v-if="editable" :items="item_menu_items(entry.item)"
+                  :content="{ align: 'end', sideOffset: 4 }" :ui="{ content: 'channel-menu' }">
+                  <UButton size="xs" color="neutral" variant="ghost" icon="i-lucide-ellipsis"
+                    class="ml-more" :aria-label="t('更多操作')" :title="t('更多操作')"
+                    :loading="busy_ids.has(entry.item.id)" :disabled="busy_ids.has(entry.item.id)" />
+                </UDropdownMenu>
+              </div>
+              <div v-if="has_meta(entry.item)" class="ml-meta">
+                <span v-if="on_demand_set.has(entry.item.id)" class="ml-tag is-on-demand">{{ t("按需读取") }}</span>
+                <span v-if="entry.item.expires_at" class="ml-expiry" :class="{ 'is-expired': expired_set.has(entry.item.id) }">
+                  {{ t("至 {date}", { date: entry.item.expires_at }) }}
+                </span>
+                <button v-if="entry.item.source?.room_id && entry.item.source?.message_id" type="button" class="ml-source"
+                  :title="t('跳到来源消息 #{id}', { id: entry.item.source.message_id })"
+                  @click="emit('open-message', { room_id: entry.item.source.room_id, message_id: entry.item.source.message_id })">
+                  #{{ entry.item.source.message_id }}
+                </button>
+              </div>
+            </template>
+
+            <ul v-if="entry.children.length" class="ml-children">
+              <li v-for="child in entry.children" :key="child.id" :id="`memory-item-${child.id}`" class="ml-child-row"
+                :class="{
+                  'is-expired': expired_set.has(child.id),
+                  'is-on-demand': on_demand_set.has(child.id),
+                  'is-highlighted': highlighted === child.id,
+                  'is-editing': editing_id === child.id,
+                  'has-actions': editable,
+                }">
+                <form v-if="editing_id === child.id" class="ml-editor is-inline" @submit.prevent="submit_edit(child)">
+                  <textarea ref="edit_input" v-model="edit_text" class="ml-textarea" rows="2"
+                    :aria-label="t('记忆内容')" :disabled="busy_ids.has(child.id)"
+                    @input="sync_textarea_height($event.target)"
+                    @keydown="on_form_keydown($event, () => submit_edit(child), cancel_edit)" />
+                  <div class="ml-editor-foot">
+                    <div class="ml-editor-meta">
+                      <label v-if="is_main && !item_pinned(child) && direction_items.length" class="ml-parent-field">
+                        <span>{{ t("归属方向") }}</span>
+                        <select v-model="edit_parent_id" class="ml-parent-select" :aria-label="t('归属方向')" :disabled="busy_ids.has(child.id)">
+                          <option value="">{{ t("不挂靠") }}</option>
+                          <option v-for="dir in direction_items" :key="dir.id" :value="dir.id">{{ parent_option_label(dir) }}</option>
+                        </select>
+                      </label>
+                      <label class="ml-expiry-field">
+                        <span>{{ t("到期") }}</span>
+                        <input v-model="edit_expiry" type="date" :aria-label="t('到期日期')" :disabled="busy_ids.has(child.id)" />
+                        <button v-if="edit_expiry" type="button" class="ml-clear-date" :aria-label="t('取消到期日')" :title="t('取消到期日')"
+                          @click="edit_expiry = ''">
+                          <UIcon name="i-lucide-x" />
+                        </button>
+                      </label>
+                    </div>
+                    <div class="ml-editor-actions">
+                      <UButton size="xs" color="neutral" variant="ghost" :label="t('取消')" :disabled="busy_ids.has(child.id)" @click="cancel_edit" />
+                      <UButton type="submit" size="xs" :label="t('保存')" :loading="busy_ids.has(child.id)" :disabled="!edit_text.trim() || busy_ids.has(child.id)" />
+                    </div>
+                  </div>
+                </form>
+
+                <template v-else>
+                  <div class="ml-row-head">
+                    <p class="ml-child-text">{{ child.text }}</p>
+                    <UDropdownMenu v-if="editable" :items="item_menu_items(child)"
+                      :content="{ align: 'end', sideOffset: 4 }" :ui="{ content: 'channel-menu' }">
+                      <UButton size="xs" color="neutral" variant="ghost" icon="i-lucide-ellipsis"
+                        class="ml-more" :aria-label="t('更多操作')" :title="t('更多操作')"
+                        :loading="busy_ids.has(child.id)" :disabled="busy_ids.has(child.id)" />
+                    </UDropdownMenu>
+                  </div>
+                  <div v-if="has_meta(child)" class="ml-meta">
+                    <span v-if="on_demand_set.has(child.id)" class="ml-tag is-on-demand">{{ t("按需读取") }}</span>
+                    <span v-if="child.expires_at" class="ml-expiry" :class="{ 'is-expired': expired_set.has(child.id) }">
+                      {{ t("至 {date}", { date: child.expires_at }) }}
+                    </span>
+                    <button v-if="child.source?.room_id && child.source?.message_id" type="button" class="ml-source"
+                      :title="t('跳到来源消息 #{id}', { id: child.source.message_id })"
+                      @click="emit('open-message', { room_id: child.source.room_id, message_id: child.source.message_id })">
+                      #{{ child.source.message_id }}
+                    </button>
+                  </div>
+                </template>
+              </li>
+            </ul>
+          </li>
+        </ul>
+        <ul v-else class="ml-list">
           <li v-for="item in section.items" :key="item.id" :id="`memory-item-${item.id}`" class="ml-row"
             :class="{
               'is-expired': expired_set.has(item.id),
@@ -384,6 +633,13 @@ function on_form_keydown(event, submit_fn, cancel_fn) {
                 @keydown="on_form_keydown($event, () => submit_edit(item), cancel_edit)" />
               <div class="ml-editor-foot">
                 <div class="ml-editor-meta">
+                  <label v-if="is_main && !item_pinned(item) && direction_items.length" class="ml-parent-field">
+                    <span>{{ t("归属方向") }}</span>
+                    <select v-model="edit_parent_id" class="ml-parent-select" :aria-label="t('归属方向')" :disabled="busy_ids.has(item.id)">
+                      <option value="">{{ t("不挂靠") }}</option>
+                      <option v-for="dir in direction_items" :key="dir.id" :value="dir.id">{{ parent_option_label(dir) }}</option>
+                    </select>
+                  </label>
                   <label class="ml-expiry-field">
                     <span>{{ t("到期") }}</span>
                     <input v-model="edit_expiry" type="date" :aria-label="t('到期日期')" :disabled="busy_ids.has(item.id)" />
@@ -492,6 +748,63 @@ function on_form_keydown(event, submit_fn, cancel_fn) {
         <UButton size="xs" class="channel-primary-button" :label="t('已核对，继续清空')" :disabled="adding || Boolean(editing_id)" @click="emit('return-clear', { step: 2 })" />
       </div>
     </footer>
+
+    <UModal :open="adding" :title="add_modal_title" :dismissible="!saving_add" :close="!saving_add"
+      :ui="{ content: 'glass-panel studio-modal ml-add-modal', body: 'dialog-body' }"
+      @update:open="(value) => { if (!value) cancel_add(); }">
+      <template #body>
+        <form class="ml-modal-form" @submit.prevent="submit_add">
+          <textarea ref="add_input" v-model="add_text" class="ml-modal-textarea" rows="4" autofocus
+            :placeholder="add_placeholder" :aria-label="t('记忆内容')" :disabled="saving_add"
+            @input="sync_textarea_height($event.target, 112)"
+            @keydown="on_form_keydown($event, submit_add, cancel_add)" />
+
+          <div v-if="is_main" class="ml-modal-section">
+            <div class="ml-tier-switch" role="radiogroup" :aria-label="t('记忆层级')">
+              <button type="button" role="radio" class="ml-tier-option" :aria-checked="!add_pinned"
+                :disabled="saving_add" @click="add_pinned = false">
+                {{ t("细节（按需）") }}
+              </button>
+              <button type="button" role="radio" class="ml-tier-option is-pinned" :aria-checked="add_pinned"
+                :disabled="saving_add" @click="add_pinned = true">
+                <UIcon name="i-lucide-pin" class="ml-tier-icon" aria-hidden="true" />
+                <span>{{ t("方向（置顶）") }}</span>
+              </button>
+            </div>
+            <p class="ml-tier-hint">{{ add_tier_hint }}</p>
+            <label v-if="!add_pinned && direction_items.length" class="ml-modal-parent">
+              <span class="ml-field-label">{{ t("归属方向（可选）") }}</span>
+              <select v-model="add_parent_id" class="ml-modal-select" :aria-label="t('归属方向（可选）')" :disabled="saving_add">
+                <option value="">{{ t("不挂靠") }}</option>
+                <option v-for="dir in direction_items" :key="dir.id" :value="dir.id">{{ parent_option_label(dir) }}</option>
+              </select>
+            </label>
+          </div>
+
+          <div class="ml-modal-section">
+            <div class="ml-expiry-head">
+              <span class="ml-field-label">{{ t("到期") }}</span>
+              <span v-if="add_expiry_preview" class="ml-expiry-preview">{{ add_expiry_preview }}</span>
+            </div>
+            <div class="ml-expiry-pills" role="radiogroup" :aria-label="t('到期日期')">
+              <button v-for="preset in EXPIRY_PRESETS" :key="preset.id" type="button" role="radio"
+                class="ml-expiry-pill" :aria-checked="add_expiry_mode === preset.id"
+                :disabled="saving_add" @click="select_add_expiry_mode(preset.id)">
+                {{ preset.label() }}
+              </button>
+            </div>
+            <input v-if="add_expiry_mode === 'custom'" v-model="add_custom_expiry" type="date"
+              class="ml-modal-date" :aria-label="t('自定义到期日期')" :disabled="saving_add" />
+          </div>
+
+          <div class="ml-modal-actions">
+            <UButton size="sm" color="neutral" variant="ghost" :label="t('取消')" :disabled="saving_add" @click="cancel_add" />
+            <UButton type="submit" size="sm" class="channel-primary-button" :label="t('保存')"
+              :loading="saving_add" :disabled="!add_text.trim() || saving_add" />
+          </div>
+        </form>
+      </template>
+    </UModal>
   </section>
 </template>
 
@@ -599,6 +912,131 @@ function on_form_keydown(event, submit_fn, cancel_fn) {
   flex-shrink: 0;
 }
 
+.ml-search {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 32px;
+  margin-top: 8px;
+  padding: 0 10px;
+  border-radius: 7px;
+  border: 1px solid var(--ui-border-muted);
+  background: color-mix(in srgb, var(--ui-text) 3%, transparent);
+}
+
+.ml-search:focus-within {
+  border-color: var(--channel-accent, var(--ui-primary));
+}
+
+.ml-search-icon {
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+  color: var(--ui-text-muted);
+}
+
+.ml-search-input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  color: var(--ui-text-highlighted);
+  font-size: 13px;
+  outline: none;
+}
+
+.ml-search-input::placeholder {
+  color: var(--ui-text-muted);
+}
+
+.ml-search-clear {
+  display: inline-grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 4px;
+  color: var(--ui-text-muted);
+  cursor: pointer;
+}
+
+.ml-search-clear:hover {
+  background: color-mix(in srgb, var(--ui-text) 8%, transparent);
+  color: var(--ui-text-highlighted);
+}
+
+.ml-children {
+  margin: 6px 0 0 2px;
+  padding: 0 0 0 12px;
+  list-style: none;
+  border-inline-start: 2px solid color-mix(in srgb, var(--channel-accent, var(--ui-primary)) 26%, var(--ui-border-muted));
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ml-child-row {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+
+.ml-child-text {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--ui-text-toned);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.ml-parent-field {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--ui-text-muted);
+}
+
+.ml-parent-select {
+  max-width: 180px;
+  height: 26px;
+  padding: 0 8px;
+  border: 1px solid var(--ui-border);
+  border-radius: 6px;
+  background: var(--ui-bg);
+  color: var(--ui-text-highlighted);
+  font-size: 12px;
+  outline: none;
+}
+
+.ml-parent-select:focus {
+  border-color: var(--channel-accent, var(--ui-primary));
+}
+
+.ml-modal-parent {
+  display: grid;
+  gap: 6px;
+  margin-top: 2px;
+}
+
+.ml-modal-select {
+  width: 100%;
+  height: 34px;
+  padding: 0 10px;
+  border: 1px solid var(--ui-border);
+  border-radius: 8px;
+  background: var(--ui-bg);
+  color: var(--ui-text-highlighted);
+  font-size: 13px;
+  outline: none;
+}
+
+.ml-modal-select:focus {
+  border-color: var(--channel-accent, var(--ui-primary));
+}
+
 .ml-resident-note {
   display: flex;
   align-items: flex-start;
@@ -693,12 +1131,20 @@ function on_form_keydown(event, submit_fn, cancel_fn) {
 .ml-groups {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 22px;
+  padding-top: 12px;
 }
 
 .ml-group-section {
   display: flex;
   flex-direction: column;
+  gap: 8px;
+}
+
+.ml-group-header {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
 }
 
 .ml-group-head {
@@ -706,8 +1152,7 @@ function on_form_keydown(event, submit_fn, cancel_fn) {
   align-items: center;
   gap: 6px;
   margin: 0;
-  padding: 12px 0 4px;
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 600;
   color: var(--ui-text-muted);
   border: 0;
@@ -715,31 +1160,194 @@ function on_form_keydown(event, submit_fn, cancel_fn) {
   text-align: left;
 }
 
-.ml-group-head.is-toggle {
-  cursor: pointer;
-  width: fit-content;
+.ml-group-section.is-pinned .ml-group-head {
+  font-size: 13.5px;
+  color: var(--ui-text-highlighted);
 }
 
-@media (hover: hover) {
-  .ml-group-head.is-toggle:hover {
-    color: var(--ui-text-highlighted);
-  }
-}
-
-.ml-group-chevron {
+.ml-group-icon {
   width: 14px;
   height: 14px;
-  transition: transform 0.15s ease;
+  flex-shrink: 0;
+  color: var(--channel-accent, var(--ui-primary));
 }
 
-.ml-group-chevron.is-open {
-  transform: rotate(90deg);
+.ml-group-sub {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--ui-text-muted);
 }
 
 .ml-group-count {
   font-weight: 500;
   font-variant-numeric: tabular-nums;
   opacity: 0.78;
+}
+
+.ml-group-section.is-pinned .ml-list {
+  padding: 0 14px;
+  border-radius: 10px;
+  border: 1px solid color-mix(in srgb, var(--channel-accent, var(--ui-primary)) 22%, var(--ui-border-muted));
+  border-inline-start: 3px solid var(--channel-accent, var(--ui-primary));
+  background: color-mix(in srgb, var(--channel-accent, var(--ui-primary)) 5%, var(--ui-bg-elevated));
+}
+
+.ml-group-section.is-pinned .ml-list > .ml-row:last-child {
+  border-bottom: 0;
+}
+
+.ml-group-section.is-pinned .ml-text {
+  color: var(--ui-text-highlighted);
+}
+
+.ml-group-section.is-detail .ml-text {
+  color: var(--ui-text-toned);
+}
+
+.ml-modal-form {
+  display: grid;
+  gap: 16px;
+}
+
+.ml-modal-textarea {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 112px;
+  padding: 10px 12px;
+  border: 1px solid var(--ui-border);
+  border-radius: 8px;
+  background: var(--ui-bg);
+  color: var(--ui-text-highlighted);
+  font: inherit;
+  font-size: 14px;
+  line-height: 1.6;
+  resize: vertical;
+  outline: none;
+}
+
+.ml-modal-textarea:focus {
+  border-color: var(--channel-accent, var(--ui-primary));
+}
+
+.ml-modal-section {
+  display: grid;
+  gap: 8px;
+}
+
+.ml-tier-switch {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px;
+  padding: 3px;
+  border-radius: 8px;
+  border: 1px solid var(--ui-border-muted);
+  background: color-mix(in srgb, var(--ui-text) 4%, transparent);
+}
+
+.ml-tier-option {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 32px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ui-text-muted);
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.ml-tier-option[aria-checked="true"] {
+  background: var(--ui-bg-elevated);
+  color: var(--ui-text-highlighted);
+  box-shadow: 0 1px 2px #0002;
+  font-weight: 600;
+}
+
+.ml-tier-option.is-pinned[aria-checked="true"] {
+  color: var(--channel-accent, var(--ui-primary));
+}
+
+.ml-tier-icon {
+  width: 13px;
+  height: 13px;
+  flex-shrink: 0;
+}
+
+.ml-tier-hint {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--ui-text-muted);
+}
+
+.ml-expiry-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.ml-field-label {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--ui-text-muted);
+}
+
+.ml-expiry-preview {
+  font-size: 12px;
+  color: var(--ui-text-toned);
+  font-variant-numeric: tabular-nums;
+}
+
+.ml-expiry-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.ml-expiry-pill {
+  height: 28px;
+  padding: 0 11px;
+  border-radius: 999px;
+  border: 1px solid var(--ui-border-muted);
+  background: transparent;
+  color: var(--ui-text-muted);
+  font-size: 12px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.ml-expiry-pill[aria-checked="true"] {
+  border-color: var(--channel-accent, var(--ui-primary));
+  background: color-mix(in srgb, var(--channel-accent, var(--ui-primary)) 12%, transparent);
+  color: var(--ui-text-highlighted);
+  font-weight: 500;
+}
+
+.ml-modal-date {
+  width: 100%;
+  max-width: 220px;
+  height: 34px;
+  padding: 4px 10px;
+  border: 1px solid var(--ui-border);
+  border-radius: 8px;
+  background: var(--ui-bg);
+  color: var(--ui-text-highlighted);
+  font-size: 13px;
+}
+
+.ml-modal-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  padding-top: 4px;
 }
 
 .ml-expiry-field {
@@ -823,7 +1431,8 @@ function on_form_keydown(event, submit_fn, cancel_fn) {
   transition: background 0.25s ease;
 }
 
-.ml-row.is-highlighted {
+.ml-row.is-highlighted,
+.ml-child-row.is-highlighted {
   background: color-mix(in srgb, var(--channel-accent, var(--ui-primary)) 12%, transparent);
   padding-inline: 8px;
   margin-inline: -8px;

@@ -291,14 +291,15 @@ async function main(args = process.argv.slice(2)) {
   if (command === 'memory') {
     const { values, positionals } = parseArgs({ args: args.slice(1), allowPositionals: true, options: {
       revision: { type:'string' }, id: { type:'string' }, query: { type:'string' },
-      pinned: { type: 'boolean' }, detail: { type: 'boolean' }, details: { type: 'boolean' },
+      pinned: { type: 'boolean' }, detail: { type: 'boolean' }, details: { type: 'boolean' }, parent: { type: 'string' },
       'expires-at': { type:'string' }, text: { type: 'string' }, 'body-file': { type: 'string' }, 'access-file': { type: 'string' }, help: { type: 'boolean', short: 'h' },
     } });
-    if (values.help || positionals.length !== 1) return process.stdout.write(t('先用 codiscuss memory view [--query TEXT] [--pinned | --detail]，再用 append | replace | delete | renew --revision HASH [--id ID] [--pinned | --detail] [--text TEXT | --body-file FILE] [--expires-at YYYY-MM-DD]') + '\n');
+    if (values.help || positionals.length !== 1) return process.stdout.write(t('先用 codiscuss memory view [--query TEXT] [--pinned | --detail]，再用 append | replace | delete | renew --revision HASH [--id ID] [--pinned | --detail] [--parent ID|none] [--text TEXT | --body-file FILE] [--expires-at YYYY-MM-DD]') + '\n');
     const detail = Boolean(values.detail || values.details);
     if (values.pinned && detail) throw new Error(t('--pinned 与 --detail/--details 不能同时使用。'));
     const pinned = values.pinned ? true : detail ? false : undefined;
-    const result = await steward_task_memory(service_home(), values['access-file'], positionals[0], { revision: values.revision, id: values.id, query: values.query, pinned, expires_at: values['expires-at'], text: values.text, body_file: values['body-file'] });
+    const parent_id = values.parent === undefined ? undefined : (values.parent === '' || values.parent === 'none' ? null : values.parent);
+    const result = await steward_task_memory(service_home(), values['access-file'], positionals[0], { revision: values.revision, id: values.id, query: values.query, pinned, parent_id, expires_at: values['expires-at'], text: values.text, body_file: values['body-file'] });
     return process.stdout.write(JSON.stringify(result) + '\n');
   }
   if (['install', 'setup'].includes(command)) return setup_main(command, args.slice(1));

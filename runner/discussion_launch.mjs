@@ -8339,7 +8339,7 @@ function edit_window_memory(home, window, action, text, options, detail_only = f
 }
 
 /** Resolve task memory using the originally bound credential and the live room execution. */
-export async function steward_task_memory(home, access_file, action, { text, body_file, revision, expected_hash, id, expires_at, query, pinned } = {}) {
+export async function steward_task_memory(home, access_file, action, { text, body_file, revision, expected_hash, id, expires_at, query, pinned, parent_id } = {}) {
   const bound = process.env.DISCUSS_ACCESS_FILE || access_file;
   const refuse = () => reject('owner_required',t('只能访问当前 MOSS 窗口的记忆。'),403);
   if (!bound || (access_file && realpathSync(access_file) !== realpathSync(bound))) refuse();
@@ -8350,7 +8350,7 @@ export async function steward_task_memory(home, access_file, action, { text, bod
   if (!window && action === 'view' && access.token && config.members?.[access.member]?.token === access.token) {
     const context = await host_room(home, bound, true);
     if (context.protection || context.host !== access.member) refuse();
-    return memory_store(home, 'host', { query, pinned });
+    return memory_store(home, 'host', { query, pinned, parent_id });
   }
   if (access.site !== steward_site(home) || !window || !access.token || config.members?.[access.member]?.token !== access.token) refuse();
   const detail_only = action !== 'view' && await require_steward_memory_author(home, config, access);
@@ -8363,7 +8363,7 @@ export async function steward_task_memory(home, access_file, action, { text, bod
   try {
     const active = steward_window(home, window);
     if (active.room_id !== config.room || (config.moss_window && !active.enabled) || !config.cwd) refuse();
-    return edit_window_memory(home, active, action, text, { revision, expected_hash, id, expires_at, query, pinned }, detail_only);
+    return edit_window_memory(home, active, action, text, { revision, expected_hash, id, expires_at, query, pinned, parent_id }, detail_only);
   } finally { release?.(); }
 }
 
