@@ -143,8 +143,8 @@ const moss_room_settings = use_moss_room_settings(bridge, () => room.value);
 provide("moss_room_settings", moss_room_settings);
 const moss_memory_editable = computed(() => Boolean(view.value.access?.can_manage) && !room.value?.archived && Boolean(moss_room_settings.state.settings));
 const visited_memory_rooms = reactive(new Set());
-const visited_private_rooms = reactive(new Set());
-const visited_overview_rooms = reactive(new Set());
+const private_room = ref("");
+const overview_room = ref("");
 // Always remember the active MOSS window from the mounted workspace, even when the mobile sidebar drawer is closed.
 watch(() => steward_room.value ? room.value.id : "", (id) => { if (id) remember_moss_window(id); }, { immediate: true });
 // Register MOSS's connection scope before preloading so opening MOSS does not wipe its own preloaded snapshots.
@@ -759,19 +759,50 @@ function pane_of(tab) { return tab === view.value.tab ? "main" : tab === split_t
 watch(() => [steward_room.value && !is_bot_window.value && !share.value, room.value?.id, pane_of("memory")], ([eligible, id, pane]) => {
   if (eligible && id && pane) visited_memory_rooms.add(id);
 }, { immediate: true });
-watch(() => [!share.value, room.value?.id, pane_of("private")], ([eligible, id, pane]) => {
-  if (eligible && id && pane) {
-    // Keep only the current room alive so switching rooms never retains stale private transcripts.
-    if (visited_private_rooms.size && !visited_private_rooms.has(id)) visited_private_rooms.clear();
-    visited_private_rooms.add(id);
-  }
+// Tab switches reuse the current instance. A room switch destroys it even
+// when the next room never opens private chat. Don't recreate it off screen.
+watch([() => room.value?.id, () => pane_of("private"), share], ([id, pane, shared]) => {
+  if (!id || shared) private_room.value = "";
+  else if (pane) private_room.value = id;
+  else if (id !== private_room.value) private_room.value = "";
 }, { immediate: true });
-watch(() => [room.value?.id, pane_of("overview")], ([id, pane]) => {
-  if (id && pane) {
-    if (visited_overview_rooms.size && !visited_overview_rooms.has(id)) visited_overview_rooms.clear();
-    visited_overview_rooms.add(id);
-  }
-}, { immediate: true });
+
+// Rewarm only the last visited settings page after the room opens. Building its
+// member controls in the room-switch patch delays the first paint even when hidden.
+let last_overview = "";
+watch([() => room.value?.id, () => pane_of("overview"), () => view.value.opening, middle_page, share],
+  ([id, pane, opening, covered, shared], _, onCleanup) => {
+    if (id !== overview_room.value || shared) overview_room.value = "";
+    if (!id || shared) return;
+    if (pane) { last_overview = overview_room.value = id; return; }
+    if (opening || covered || overview_room.value || id !== last_overview || !window.requestIdleCallback) return;
+    const idle = window.requestIdleCallback(() => { overview_room.value = id; });
+    onCleanup(() => window.cancelIdleCallback(idle));
+  }, { immediate: true });
+
+// Retain an existing FreeBoard only across ordinary desktop tab changes.
+// Unmount normally with an open editor, selection or portalled menu so its
+// global handlers and overlays never outlive the controls that own them.
+const member_rail = ref(null);
+const retained_rail = ref(false);
+const rail_room = computed(() => !order_mode && !share.value && !steward_room.value && !middle_page.value
+  && rail_inline.value && !rail_collapsed.value && !split_tab.value && !file_preview.dock_width && room.value?.id);
+watch([show_rail, rail_room], ([shown, id], [was_shown, previous]) => {
+  const rail = member_rail.value;
+  retained_rail.value = Boolean(!shown && was_shown && id && previous === id && rail
+    && !rail.querySelector('input, textarea, [data-state="open"], .pb-presence-bar')
+    && !document.querySelector('.pb-member-card, .pb-member-menu, [role="dialog"]'));
+});
+// The hidden board must not recompute every member's menu on each unrelated
+// tab change. Read the current snapshot again as soon as the rail reappears.
+const InlineBoard = {
+  setup() {
+    const discussion = inject("discussion");
+    const board_view = computed(previous => !show_rail.value && previous ? previous : discussion.view.value);
+    provide("discussion", { ...discussion, view: board_view });
+    return () => h(FreeBoard);
+  },
+};
 function pane_class(tab) { return split_tab.value ? `channel-split-pane is-${pane_of(tab) || "main"}` : ""; }
 /** Open an unused tab on the right without changing the main tab. */
 function open_split(tab) {
@@ -1600,7 +1631,7 @@ function resize_nav_by_key(event) {
           <div class="channel-share-locked-note"><UIcon :name="SHARE_LOCKED[view.tab].icon" /><h2>{{ SHARE_LOCKED[view.tab].title }}</h2><p>{{ SHARE_LOCKED[view.tab].text }}</p>
             <UButton :to="share.home" target="_blank" rel="noopener noreferrer" icon="i-lucide-sparkles" :label="t('用自己的 AI 开一个房间')" color="primary" /></div>
         </div>
-        <div :class="[pane_class('overview'), { 'is-pane-hidden': !pane_of('overview') }]" v-else-if="pane_of('overview') || visited_overview_rooms.has(room.id)" :inert="!pane_of('overview') || undefined" :aria-hidden="!pane_of('overview') || undefined" v-keep-reading class="content-page merged-page" role="tabpanel" :aria-label="t('房间')">
+        <div v-else-if="pane_of('overview') || overview_room === room.id" v-show="pane_of('overview')" :class="pane_class('overview')" v-keep-reading class="content-page merged-page" role="tabpanel" :aria-label="t('房间')">
           <RoomOverview :key="room.id" />
           <TopicPanel v-if="!free_room" section="access" @open="modal = $event" @detail="open_detail" />
         </div>
@@ -1636,7 +1667,7 @@ function resize_nav_by_key(event) {
         <div :class="pane_class('scheduler')" v-if="pane_of('scheduler') && !share" v-keep-reading class="content-page merged-page">
           <SchedulerLog :key="room.id" @detail="open_detail" />
         </div>
-        <div :class="[pane_class('private'), { 'is-pane-hidden': !pane_of('private') }]" v-if="!share && (pane_of('private') || visited_private_rooms.has(room.id))" :inert="!pane_of('private') || undefined" :aria-hidden="!pane_of('private') || undefined" v-keep-reading class="content-page private-page">
+        <div :class="[pane_class('private'), { 'is-pane-hidden': !pane_of('private') }]" v-if="!share && (pane_of('private') || private_room === room.id)" :inert="!pane_of('private') || undefined" :aria-hidden="!pane_of('private') || undefined" class="content-page private-page">
           <PrivateChat :key="room.id" :active="Boolean(pane_of('private')) && !middle_page" @click="open_message_ref($event, open_detail)" />
         </div>
         <div :class="pane_class('side_chat')" v-if="pane_of('side_chat') && !share" v-keep-reading class="content-page private-page w-full min-w-0">
@@ -1699,8 +1730,8 @@ function resize_nav_by_key(event) {
       </template>
     </UModal>
     <div v-if="show_rail" class="channel-rail-resizer" role="separator" tabindex="0" :aria-label="t('调整右侧栏宽度')" aria-orientation="vertical" aria-controls="channel-member-rail" :aria-valuemin="RAIL_MIN" :aria-valuemax="RAIL_MAX" :aria-valuenow="rail_width" :aria-valuetext="t('{count} 像素', { count: rail_width })" :title="t('拖动调整右侧栏宽度，也可使用左右方向键')" @pointerdown="start_rail_resize" @pointermove="resize_rail" @pointerup="finish_rail_resize" @pointercancel="finish_rail_resize" @lostpointercapture="finish_rail_resize" @keydown="resize_rail_by_key"></div>
-    <aside v-if="show_rail" id="channel-member-rail" v-keep-reading class="channel-member-rail" :inert="share && !order_mode ? true : undefined" :aria-label="t('当前焦点与讨论进度')">
-      <section class="channel-rail-board"><OrderRail v-if="order_mode" :session="order_mode.session" :room-id="room?.id || ''" /><InvitedRoomRail v-else-if="invited_page" /><MossRail v-else-if="steward_room" :key="room.id" @open-room="choose_room" @open-message="open_detail" /><FreeBoard v-else-if="room" @history="open_consensus()" @locate="locate_member" @manage="manage_room" />
+    <aside v-if="show_rail || retained_rail" v-show="show_rail" ref="member_rail" id="channel-member-rail" v-keep-reading class="channel-member-rail" :inert="share && !order_mode ? true : undefined" :aria-label="t('当前焦点与讨论进度')">
+      <section class="channel-rail-board"><OrderRail v-if="order_mode" :session="order_mode.session" :room-id="room?.id || ''" /><InvitedRoomRail v-else-if="invited_page" /><MossRail v-else-if="steward_room" :key="room.id" @open-room="choose_room" @open-message="open_detail" /><InlineBoard v-else-if="room" @history="open_consensus()" @locate="locate_member" @manage="manage_room" />
         <div v-else-if="creating_preview" class="progress-board is-docked free-board"><header class="pb-header"><strong>{{ t("房间") }}</strong><span class="pb-mode">{{ creating_preview.host_name ? t('{value1} 主持', { value1: creating_preview.host_name }) : t('无主持人') }}</span></header>
           <section class="pb-status is-primary" :aria-label="t('房间状态')"><div class="pb-status-line"><span class="pb-dot"></span><button type="button" disabled class="pb-status-trigger" :title="creating_preview.detail"><strong role="status">{{ t("正在创建") }}</strong><UIcon name="i-lucide-chevron-down" /></button><UButton :label="t('全部停止')" size="xs" color="error" variant="soft" class="pb-primary-slot" disabled><template #leading><span class="pb-stop-glyph" aria-hidden="true"></span></template></UButton></div></section>
           <section class="pb-section" :aria-label="t('发言顺序')"><h4>{{ t('发言顺序') }}</h4><ul class="pb-members">
