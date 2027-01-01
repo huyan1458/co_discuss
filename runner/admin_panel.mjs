@@ -24,6 +24,7 @@ import { parseArgs } from 'node:util';
 import { account_home, add_account, data_home, entry_settings, entry_status, instance_home as plain_instance_home, read_accounts, remove_account, reset_password, save_entry_settings,
   instance_key, set_account_disabled, set_account_protected, set_instance_wanted, start_entry, stop_entry, ENTRY_WAYS } from '../gateway/gateway.mjs';
 import { owner_key_file, signed_site_url, site_fetch, verified_connection } from './entry_client.mjs';
+import { change_moss_window, moss_windows } from './moss_windows.mjs';
 import { API_PROVIDERS, admin_key_record, api_base_url, save_api_key, saved_api_keys, update_api_key } from './discussion_api.mjs';
 import { speech_key_ref } from './tts.mjs';
 import { STT_PROVIDERS, TTS_PROVIDERS } from './tts_providers.mjs';
@@ -1221,6 +1222,8 @@ export function create_panel({ data, key, port, ops = {}, sessions = new Set() }
       const { order_request } = await import('./orders.mjs');
       return order_request(data, name, body);
     }
+    if (method === 'POST' && /^\/api\/room\/(list|archive|destroy)$/.test(path))
+      return panel_room_request(data, name, body);
     if (path === '/api/room-links/room-links' && method === 'POST') {
       const room = body.room;
       if (typeof room !== 'string' || !/^[a-zA-Z0-9_-]{1,64}$/.test(room)) throw panel_error('房间编号无效');
@@ -2682,11 +2685,50 @@ async function panel_moss_groups(data, input) {
   return panel_moss_request(data, 'notify', input);
 }
 
-/** Forward a panel-authenticated MOSS request to the owner's local service, not a URL from its payload. */
+/** Use the site's room directory even when a group no longer has a notification binding. */
+async function panel_room_request(data, action, input) {
+  const { room, kind = 'all', archived = false, confirm } = input || {};
+  if (action === 'destroy' && confirm !== true)
+    throw Object.assign(new Error(t('销毁房间须用 --confirm 确认')), { status: 400 });
+  if (action !== 'list' && (typeof room !== 'string' || !/^[a-zA-Z0-9_-]{1,64}$/.test(room)))
+    throw Object.assign(panel_error('房间编号无效'), { status: 400 });
+  if (!['all', 'free', 'steward', 'steward_private', 'steward_group'].includes(kind) || typeof archived !== 'boolean')
+    throw Object.assign(new Error(t('房间筛选条件无效')), { status: 400 });
+
+  const site = site_url(data);
+  const { rooms } = await panel_site_request(data, new URL('api/rooms', site));
+  if (action === 'list') {
+    return { rooms: rooms.filter(row => (archived || !row.archived) &&
+      (kind === 'all' || (row.system_kind || 'free') === kind))
+      .map(({ id, title, system_kind, archived, window }) => ({ id, title, system_kind, archived,
+        ...(window && { window: { channel: window.channel, chat_id: window.chat_id } }) })) };
+  }
+  // The delete receipt no longer contains the room kind. Only reconcile after the site accepts the write.
+  const group = rooms.some(row => row.id === room && row.system_kind === 'steward_group');
+  const url = new URL(`api/rooms/${room}/${action === 'destroy' ? 'delete' : 'archive'}`, site);
+  const result = await panel_site_request(data, url, { actor: '用户' });
+  const receipt = action === 'archive' ? { id: room, archived: result.archived } : result;
+  if (group) {
+    try {
+      for (const [key, window] of Object.entries(moss_windows(data))) {
+        if (window?.room === room) change_moss_window(data, key, current =>
+          current?.room === room && current.enabled ? { ...current, enabled: false } : null);
+      }
+    } catch (error) {
+      receipt.warning = t('房间操作已完成，但停用群窗口登记失败：{reason}', { reason: error.message });
+    }
+  }
+  return receipt;
+}
+
 async function panel_moss_request(data, action, input) {
-  const { href, port } = new URL(`api/local/${action}`, site_url(data));
+  return panel_site_request(data, new URL(`api/local/${action}`, site_url(data)), input ?? {});
+}
+
+/** Forward panel-authenticated requests only to the configured local service. */
+async function panel_site_request(data, { href, port }, input) {
   const key_file = owner_key_file(data);
-  const response = await site_fetch(href, { method: 'POST', redirect: 'error',
+  const response = await site_fetch(href, { method: input === undefined ? 'GET' : 'POST', redirect: 'error',
     headers: { 'Content-Type': 'application/json', 'X-CoDiscuss-Local': '1' }, body: JSON.stringify(input) },
   existsSync(key_file) ? { key_file, key_port: Number(port || 80) } : undefined);
   const result = await response.json();

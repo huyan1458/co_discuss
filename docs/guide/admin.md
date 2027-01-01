@@ -165,6 +165,8 @@ Windows 可以从托盘打开面板。macOS 和 Linux 的命令行入口见下�
 | 查看状态、启停服务、开机自启、托管服务 | `codiscuss admin status [--full]`、`service start\|stop\|restart`, `service open [devices]`、`autostart on\|off`、`hosting on\|off` |
 | 查看存储占用与清理临时文件 | `codiscuss admin storage`、`storage clean`、`storage repair`（预览）、`storage repair logs --confirm` |
 | 让平台主理人分析占用 | `codiscuss admin storage analyze` |
+| 查找本机房间 | `codiscuss admin room list` 默认列出未存档房间，加 `--archived` 包含已存档房间。`--kind` 可选 `free`（普通房间）、`steward`（主理人）、`steward_private`（私信）、`steward_group`（群窗口）或 `all`（默认）。群登记已清空时仍可查到房间。 |
+| 存档或销毁房间 | 核对清单中的房间编号和群标识后，运行 `codiscuss admin room archive ROOM_ID` 存档，或用 `codiscuss admin room destroy ROOM_ID --confirm` 永久销毁。两项操作都会停用仍指向该房间的群窗口登记。已固定的房间须先取消固定，销毁前还须撤销有效分享链接。 |
 | 按房间查看与清理附件 | `codiscuss admin storage attachments`（各房间占用）、`storage attachments ROOM`（列出附件）、`storage attachments ROOM clear ID... --confirm` |
 | 批量清理多房间附件 | `codiscuss admin storage attachments clear-batch --file FILE --confirm`。先列出各房间附件，用明确的 ID 写入 JSON，例如 `{"rooms":[{"room_id":"ROOM","ids":["ID"]}]}`。结果按房间返回。面板批量清理请求上限为 4 MiB，按房间和附件编号组成的 JSON 大小计算，超限时请分批选择。 |
 | 绑定、切换、解绑自建中转，添加设备，生成接入码 | `codiscuss admin site status`、`site connect <接入码\|站点> [--switch [--force]]`、`site pair`、`site disconnect [--force]`、`entry code` |

@@ -53,7 +53,7 @@ const edit_input = ref(null);
 const busy_ids = ref(new Set());
 const saving_add = ref(false);
 
-const is_main = computed(() => props.windowKind === "steward");
+const is_main = computed(() => ["steward", "steward_private"].includes(props.windowKind));
 const is_host = computed(() => props.windowKind === "host");
 const add_modal_title = computed(() => is_host.value ? t("新增临时规则") : t("新增记忆"));
 const add_placeholder = computed(() => is_host.value ? t("写下一条需要主持人记住的观察或事实") : t("写下一条需要 MOSS 记住的内容"));
@@ -205,6 +205,13 @@ const has_visible_content = computed(() => {
   return visible_items.value.length > 0;
 });
 const no_cache_loading = computed(() => !props.memory && props.loading);
+const show_search = computed(() => {
+  if (no_cache_loading.value) return false;
+  if (has_query.value) return true;
+  if (show_main_work.value) return work_active_items.value.length > 0;
+  if (show_main_rule.value) return rule_active_items.value.length > 0;
+  return (active_filter.value === "expired" ? expired_items.value.length : active_items.value.length) > 0;
+});
 const no_cache_error = computed(() => Boolean(props.memory?.error && !items.value.length));
 const bg_error = computed(() => Boolean(props.memory?.error && !no_cache_error.value));
 const is_group = computed(() => props.windowKind === "steward_group");
@@ -538,7 +545,7 @@ function on_form_keydown(event, submit_fn, cancel_fn) {
       </div>
     </header>
 
-    <div v-if="items.length > 0 && !no_cache_loading" class="ml-search">
+    <div v-if="show_search" class="ml-search">
       <UIcon name="i-lucide-search" class="ml-search-icon" aria-hidden="true" />
       <input v-model="search_query" type="text" class="ml-search-input"
         :placeholder="t('查找记忆…')" :aria-label="t('查找记忆')" />
@@ -1599,12 +1606,12 @@ function on_form_keydown(event, submit_fn, cancel_fn) {
 
 .ml-row.is-pinned {
   padding-inline-start: 10px;
-  border-inline-start: 2px solid var(--channel-accent, var(--ui-primary));
+  border-inline-start: 2px solid color-mix(in srgb, var(--channel-accent, var(--ui-primary)) 46%, transparent);
 }
 
 .ml-child-row.is-pinned {
   padding-inline-start: 8px;
-  border-inline-start: 2px solid var(--channel-accent, var(--ui-primary));
+  border-inline-start: 2px solid color-mix(in srgb, var(--channel-accent, var(--ui-primary)) 46%, transparent);
 }
 
 .ml-row.is-highlighted,
@@ -1652,12 +1659,10 @@ function on_form_keydown(event, submit_fn, cancel_fn) {
   display: inline-flex;
   align-items: center;
   gap: 3px;
-  padding: 1px 6px;
-  border-radius: 4px;
+  padding: 0;
   font-size: 11px;
-  font-weight: 500;
-  background: color-mix(in srgb, var(--channel-accent, var(--ui-primary)) 12%, transparent);
-  color: var(--channel-accent, var(--ui-primary));
+  font-weight: 400;
+  color: var(--ui-text-muted);
   white-space: nowrap;
 }
 
@@ -1665,6 +1670,7 @@ function on_form_keydown(event, submit_fn, cancel_fn) {
   width: 11px;
   height: 11px;
   flex-shrink: 0;
+  color: color-mix(in srgb, var(--channel-accent, var(--ui-primary)) 72%, var(--ui-text-muted));
 }
 
 .ml-tag.is-on-demand {

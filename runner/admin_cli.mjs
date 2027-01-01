@@ -116,6 +116,9 @@ API 密钥、技能、工作流、系统提示词（目标同上）
   + t('  storage cache [clear] [--account NAME]  查看附件缓存或清理未使用的本机副本') + '\n'
   + t('  notify groups CHANNEL；notify group-enable|group-disable|group-clear-pending|group-sync CHANNEL CHAT_ID  管理 MOSS 群窗口') + '\n'
   + t('  software [refresh | connect ID [PATH] | disconnect ID | install ID PACKAGE@VERSION | update ID | update --all | defer ID | cancel ID | disable ID | enable ID]  查看和检测本机软件，接入、清理接入路径、按清单来源安装、更新、空闲后更新、取消等待、停用或启用') + '\n'
+  + t('  room list [--kind steward_group|steward|steward_private|free|all] [--archived]  列出本机房间，加 --archived 包含已存档房间') + '\n'
+  + t('  room archive ROOM_ID  存档房间并停用对应群窗口') + '\n'
+  + t('  room destroy ROOM_ID --confirm  不可恢复地销毁房间并停用对应群窗口') + '\n'
   + t('  moss-bots list|prepare|test|create|update|delete [BOT_ID] [--file JSON]  管理 MOSS 外部 Bot') + '\n'
   + t('    update 的 JSON 里 schedules[].handoff = {"room_id": 房间, "instruction": 指令} 设定定时任务完成后交给哪个房间（room_id 填 "steward" 交给主理人），留空为不转交') + '\n'
   + t('托管账号请使用管理员云空间；独立存储须使用独立的存储桶和 Key') + '\n'
@@ -156,7 +159,7 @@ export async function panel_client(data) {
     if (!response.ok) {
       const message = (result.error_text ? t(result.error_text.template, result.error_text.params) : result.error)
         || t('管理面板返回 {value1}', { value1: response.status });
-      throw Object.assign(new Error(message), typeof result.code === 'string' ? { code: result.code } : {});
+      throw Object.assign(new Error(message), { status: response.status }, typeof result.code === 'string' ? { code: result.code } : {});
     }
     return result;
   };
@@ -714,7 +717,7 @@ export async function admin_cli(args, { client = panel_client, print = text => p
     since: { type: 'string' }, until: { type: 'string' }, by: { type: 'string' }, weeks: { type: 'string' }, all: { type: 'boolean' },
     'project-data-root': { type: 'string' },
     migrate: { type: 'boolean' },
-    confirm: { type: 'boolean' },
+    confirm: { type: 'boolean' }, archived: { type: 'boolean' },
     provider: { type: 'string' }, region: { type: 'string' }, bucket: { type: 'string' },
     url: { type: 'string' }, 'key-file': { type: 'string' }, 'use-admin': { type: 'boolean' }, 'retention-days': { type: 'string' }, test: { type: 'boolean' }, clear: { type: 'boolean' }, account: { type: 'string' },
     'quota-mib': { type: 'string' }, 'threshold-mib': { type: 'string' },
@@ -762,6 +765,23 @@ export async function admin_cli(args, { client = panel_client, print = text => p
   // An order is the owner's own job: never started from inside a room task, whatever instance it belongs to.
   if (command === 'orders' && (process.env.DISCUSS_ACCESS_FILE !== undefined || args.some(arg => /^--access-file(?:=|$)/.test(arg))))
     throw new Error(t('房间任务里不能运行订单命令，请在房主本人的终端运行'));
+  if (command === 'room') {
+    const [action, room] = rest;
+    if (action === 'destroy' && !values.confirm)
+      throw Object.assign(new Error(t('销毁房间须用 --confirm 确认')), { status: 400 });
+    const options = { list: ['kind', 'archived'], archive: [], destroy: ['confirm'] };
+    if (!Object.hasOwn(options, action) || rest.length !== (action === 'list' ? 1 : 2) ||
+        Object.keys(values).some(key => key !== 'data' && !options[action].includes(key)))
+      throw Object.assign(new Error(HELP), { status: 400 });
+    if (action !== 'list' && !/^[a-zA-Z0-9_-]{1,64}$/.test(room))
+      throw Object.assign(new Error(t('房间编号无效')), { status: 400 });
+    const call = await client(data);
+    const result = await call(`room/${action}`, action === 'list'
+      ? { kind: values.kind ?? 'all', archived: Boolean(values.archived) }
+      : { room, confirm: values.confirm === true });
+    print(`${JSON.stringify(result, null, 2)}\n`);
+    return result;
+  }
   const call = await with_elevation(await client(data), data);
   if (command === 'orders') {
     const result = await orders_command(call, rest, values);

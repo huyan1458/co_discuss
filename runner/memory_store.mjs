@@ -113,6 +113,70 @@ function import_now(home, dir, rows) {
   return marker;
 }
 
+// One-time, lossless merge of legacy moss_private.jsonl (or private MEMORY.md) into moss_main.jsonl.
+// Merged entries default to pinned: false so they never displace main's pinned items or weaken detail_only.
+function ensure_backup(backup, raw) {
+  const info = lstatSync(backup,{throwIfNoEntry:false});
+  if (info) {
+    if (!info.isFile() || info.nlink !== 1) fail(403);
+    if (!readFileSync(backup).equals(raw)) {
+      throw Object.assign(new Error(t('记忆备份与当前源文件不一致，已保留源文件未执行合并。')), { http_status: 409, code: 'memory_conflict' });
+    }
+    return;
+  }
+  const tmp = backup+'.'+id();
+  writeFileSync(tmp,raw,{flag:'wx',mode:0o600});
+  renameSync(tmp,backup);
+}
+function merge_private(dir, rows, main_cwd, private_cwd) {
+  const marker = join(dir,'moss_private.merged');
+  const marker_info = lstatSync(marker,{throwIfNoEntry:false});
+  if (marker_info) {
+    if (!marker_info.isFile() || marker_info.nlink !== 1) fail(403);
+    return;
+  }
+  const known = new Set(rows.map(row => row.id));
+  const path = join(dir,'moss_private.jsonl');
+  const info = lstatSync(path,{throwIfNoEntry:false});
+  if (info) {
+    if (!info.isFile() || info.nlink !== 1) fail(403);
+    const raw = readFileSync(path);
+    const lines = raw.toString('utf8').replace(/^\uFEFF/,'').split(/\r?\n/).filter(Boolean);
+    if (lines.length) {
+      ensure_backup(path+'.legacy',raw);
+      lines.forEach((line, index) => {
+        const parsed = JSON.parse(line);
+        const key = valid_id(parsed.id) ? parsed.id : 'm'+digest(JSON.stringify(['private',index,parsed])).slice(0,20);
+        const normalized = { ...entry(parsed, key), pinned: false };
+        if (valid_kind(parsed.kind)) normalized.kind = parsed.kind;
+        if (!known.has(normalized.id)) {
+          rows.push(normalized);
+          known.add(normalized.id);
+        }
+      });
+      return marker;
+    }
+  }
+  if (!private_cwd || (main_cwd && private_cwd === main_cwd)) return;
+  const legacy_md = join(private_cwd,'MEMORY.md');
+  const md_info = lstatSync(legacy_md,{throwIfNoEntry:false});
+  if (!md_info) return;
+  if (!md_info.isFile() || md_info.nlink !== 1) fail(403);
+  const md_raw = readFileSync(legacy_md);
+  const md_body = md_raw.toString('utf8').replace(/^\uFEFF/,'');
+  const chunks = (md_raw.length <= limit ? [md_body] : md_body.split(/(?=^## )/m)).filter(text => text.trim());
+  if (!chunks.length) return;
+  ensure_backup(join(dir,'moss_private.md.legacy'),md_raw);
+  chunks.forEach((text, index) => {
+    const key = 'm'+digest(JSON.stringify(['private-md',index,text])).slice(0,20);
+    if (!known.has(key)) {
+      rows.push({ ...entry({ text }, key), pinned: false });
+      known.add(key);
+    }
+  });
+  return marker;
+}
+
 const is_expired = (row, today = day()) => Boolean(row?.expires_at && row.expires_at < today);
 const is_rule = row => row?.kind === 'rule';
 const valid_kind = value => value === 'work' || value === 'rule';
@@ -227,7 +291,7 @@ function clear_children(rows, parent_id) {
 }
 
 // Scope and migration directory come only from the registered window, never from a task payload.
-export function memory_store(home, scope, input = {}, cwd, update, detail_only = false) {
+export function memory_store(home, scope, input = {}, cwd, update, detail_only = false, private_cwd) {
   const host = scope === 'host', main = scope === 'main';
   if (input.pinned !== undefined && (!main || typeof input.pinned !== 'boolean')) fail();
   if (input.kind !== undefined && (!main || (input.kind !== null && input.kind !== '' && !valid_kind(input.kind)))) fail();
@@ -261,13 +325,14 @@ export function memory_store(home, scope, input = {}, cwd, update, detail_only =
       return normalized;
     });
     const marker = main && import_now(home,dir,rows);
+    const private_marker = main && merge_private(dir,rows,cwd,private_cwd);
     const action = input.action ?? 'view';
     if (input.expected_hash && input.revision && input.expected_hash !== input.revision) fail();
     const today = day();
     if (action !== 'view' || update) {
       const rev = input.expected_hash ?? input.revision;
       if (!rev) fail();
-      if (fresh || marker || rev !== digest(raw)) fail(409);
+      if (fresh || marker || private_marker || rev !== digest(raw)) fail(409);
       const before_pinned = detail_only && main ? pinned_signature(rows, today) : '';
       if (main) rows = normalize_parent_links(rows, today);
       const index = rows.findIndex(row => row.id === input.id);
@@ -318,7 +383,7 @@ export function memory_store(home, scope, input = {}, cwd, update, detail_only =
       if (detail_only && main && pinned_signature(rows, today) !== before_pinned) fail(403);
     }
     let body = raw;
-    if (fresh || marker || action !== 'view' || update) {
+    if (fresh || marker || private_marker || action !== 'view' || update) {
       if (main) rows = normalize_parent_links(rows, today);
       body = rows.map(row => JSON.stringify(row)+'\n').join('');
       const tmp = path+'.'+id();
@@ -328,6 +393,7 @@ export function memory_store(home, scope, input = {}, cwd, update, detail_only =
       } finally { if (existsSync(tmp)) unlinkSync(tmp); }
     }
     if (marker) writeFileSync(marker,'1',{flag:'wx',mode:0o600});
+    if (private_marker) writeFileSync(private_marker,'1',{flag:'wx',mode:0o600});
     const now_migrated = main && existsSync(join(dir,'NOW.imported'));
     const result = snapshot(rows,digest(body),existsSync(backup) || now_migrated,action === 'view' ? input : {},main);
     if (main) result.now_migrated = now_migrated;

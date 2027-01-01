@@ -47,7 +47,7 @@ import { room_text, room_payload } from './room_text.mjs';
 import { question_notice } from './question_weixin.mjs';
 import { guest_protection, guest_state_of, HOST_ACTION_ITEMS, host_allowed, host_permissions } from './host_permissions.mjs';
 import { memory_store } from './memory_store.mjs';
-import { steward_system_prompt, steward_task_catalog, steward_task_permissions, steward_task_proactive, steward_task_skills } from './steward.mjs';
+import { steward_defaults, steward_private_defaults, steward_system_prompt, steward_task_catalog, steward_task_permissions, steward_task_proactive, steward_task_skills } from './steward.mjs';
 import { CHANNEL_FILE_MAX_BYTES, moss_private_channel_task, moss_request_source, refresh_moss_private_routes } from './channels.mjs';
 import { moss_authority_rules, moss_group_access, moss_group_enabled, moss_task_settings, moss_window_habits, moss_window_key, moss_window_prompt, moss_windows } from './moss_windows.mjs';
 const room_snapshot_epochs = new WeakMap();
@@ -1016,8 +1016,22 @@ export function free_task_files(config, member, execution, binding, { session = 
     return cache_entry || folder === fallback_directory ? [folder] : [];
   })])];
   const readable_directories = [...extra_directories, ...attachment_directories.map(path => ({ path, access: 'read' }))];
+  const steward_settings = !group_key && (config.steward || config.steward_private) && config.api_home
+    ? moss_task_settings(config.api_home) : null;
   const window_memory = config.cwd && !execution.restricted_group_report && (config.steward || config.steward_private || config.moss_window)
-    && config.api_home ? memory_store(config.api_home, group_key || (config.steward_private ? 'private' : 'main'), {}, config.cwd) : null;
+    && config.api_home
+    ? (group_key
+      ? memory_store(config.api_home, group_key, {}, config.cwd)
+      : memory_store(
+        config.api_home,
+        'main',
+        {},
+        steward_defaults(config.api_home, steward_settings).cwd,
+        undefined,
+        false,
+        steward_private_defaults(config.api_home, steward_settings).cwd,
+      ))
+    : null;
   // The adapters build their command allow rules from extra_commands, so every command added to subcommands below
   // must be listed here too, or a restricted software refuses it (MOSS Direct messages could not run channel send).
   const steward_commands = config.steward || config.steward_private ? ['channel send', 'room dispatches',

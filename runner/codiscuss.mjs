@@ -325,6 +325,8 @@ async function main(args = process.argv.slice(2)) {
 }
 
 main().catch(error => {
-  process.stderr.write(`${error.message}\n`);
+  const room_admin = process.argv[2] === 'admin' && process.argv[3] === 'room';
+  const status = room_admin && Number.isInteger(error.status) ? `[${error.status}] ` : '';
+  process.stderr.write(`${status}${error.message}\n`);
   process.exitCode = 1;
 });

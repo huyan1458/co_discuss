@@ -8334,8 +8334,13 @@ function window_memory_directory(home, window) {
 }
 
 function edit_window_memory(home, window, action, text, options, detail_only = false) {
-  const scope = window.key || (window.kind === 'steward' ? 'main' : 'private');
-  return memory_store(home, scope, { ...options, action, text }, window_memory_directory(home, window), undefined, detail_only);
+  const scope = window.key || 'main';
+  if (window.key) return memory_store(home, scope, { ...options, action, text }, window_memory_directory(home, window), undefined, detail_only);
+  const main_cwd = window.kind === 'steward'
+    ? window_memory_directory(home, window)
+    : window_memory_directory(home, steward_window(home, 'main'));
+  const private_cwd = window_memory_directory(home, steward_window(home, 'private'));
+  return memory_store(home, 'main', { ...options, action, text }, main_cwd, undefined, detail_only, private_cwd);
 }
 
 /** Resolve task memory using the originally bound credential and the live room execution. */
@@ -8359,7 +8364,7 @@ export async function steward_task_memory(home, access_file, action, { text, bod
     if (text !== undefined || !inside_room({ cwd: realpathSync(member_drafts(config, access.member)) }, path) || statSync(path).size > 20 * 1024) refuse();
     text = readFileSync(path, 'utf8').replace(/^\uFEFF/, '');
   }
-  const release = window === 'main' ? acquire_lock(join(home, 'steward-command')) : null;
+  const release = ['main', 'private'].includes(window) ? acquire_lock(join(home, 'steward-command')) : null;
   try {
     const active = steward_window(home, window);
     if (active.room_id !== config.room || (config.moss_window && !active.enabled) || !config.cwd) refuse();
@@ -8946,7 +8951,7 @@ export async function steward_command(home, action, input = {}, options = {}) {
   if (action === 'steward-memory') {
     if (['token','access_file','_moss_owner'].some(key => Object.hasOwn(input,key)))
       reject('owner_required',t('只有用户能管理经验。'),403);
-    const release = [undefined, 'main', 'steward'].includes(input.window) ? acquire_lock(join(home, 'steward-command')) : null;
+    const release = [undefined, 'main', 'steward', 'private'].includes(input.window) ? acquire_lock(join(home, 'steward-command')) : null;
     try { return edit_window_memory(home, steward_window(home, input.window), input.action, input.text, input); }
     finally { release?.(); }
   }

@@ -277,7 +277,7 @@ async function join({ channel, group, settings, introduce }) {
   <UModal v-model:open="private_help" :title="t('私信')" :ui="{ content: 'glass-panel studio-modal channel-folder-modal', body: 'dialog-body' }">
     <template #body>
       <div class="moss-private-help">
-        <p>{{ t("你在微信、QQ 等聊天渠道里发给 MOSS 的私信，都汇到这个窗口；它和主理人的对话、记忆互不相通。") }}</p>
+        <p>{{ t("你在微信、QQ 等聊天渠道里发给 MOSS 的私信，都汇到这个窗口。对话各自独立，记忆与主理人共享；群窗口仍相互隔离。") }}</p>
         <p v-if="channel_bound === false">{{ t("还没有绑定聊天渠道。在“设置 → 通知”里绑定后，就能在手机上给 MOSS 发私信。") }}</p>
         <p v-else>{{ t("在已绑定的聊天渠道里给 MOSS 发一条私信，就会出现在这里。") }}</p>
         <UButton v-if="channel_bound === false" :label="t('去绑定聊天渠道')" icon="i-lucide-settings" @click="private_help = false; emit('notify-settings')" />

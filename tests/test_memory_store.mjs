@@ -557,3 +557,142 @@ test('non-main host view explicitly rejects parent_id with 400 (N4)', async t =>
   const ok = await steward_task_memory(home, access_path, 'view', {});
   assert.ok(Array.isArray(ok.items));
 });
+
+test('steward and steward_private share moss_main.jsonl with lossless idempotent legacy merge and group isolation', async t => {
+  const { createHash } = await import('node:crypto');
+  const { existsSync } = await import('node:fs');
+  const { steward_command } = await import('../runner/discussion_launch.mjs');
+  const home = resolve(fixture(t));
+  const workspace = join(home, 'workspace');
+  const priv_cwd = join(home, 'private-ws');
+  const group_cwd = join(home, 'group-ws');
+  mkdirSync(workspace, { recursive: true });
+  mkdirSync(priv_cwd, { recursive: true });
+  mkdirSync(group_cwd, { recursive: true });
+  const dir = join(home, 'memories');
+  mkdirSync(dir, { recursive: true });
+
+  // 1) Empty moss_private.jsonl does not touch moss_main.jsonl or create .legacy.
+  const main_path = join(dir, 'moss_main.jsonl');
+  const priv_path = join(dir, 'moss_private.jsonl');
+  writeFileSync(main_path, JSON.stringify({ id: 'm1', text: 'main pinned', pinned: true }) + '\n');
+  writeFileSync(priv_path, '');
+  const main_before = readFileSync(main_path, 'utf8');
+  const after_empty = memory_store(home, 'main');
+  assert.equal(after_empty.items.length, 1);
+  assert.equal(readFileSync(main_path, 'utf8'), main_before);
+  assert.equal(existsSync(priv_path + '.legacy'), false);
+  assert.equal(existsSync(join(dir, 'moss_private.merged')), false);
+
+  // 2) Non-empty legacy moss_private.jsonl merges once losslessly with .legacy backup and pinned: false.
+  const priv_raw = [
+    JSON.stringify({ id: 'm1', text: 'duplicate id ignored' }),
+    JSON.stringify({ id: 'm2', text: 'legacy private note', pinned: true, expires_at: '2099-01-01' }),
+    JSON.stringify({ id: 'm3', text: 'legacy private rule', kind: 'rule' }),
+  ].join('\n') + '\n';
+  writeFileSync(priv_path, priv_raw);
+  const sha = bytes => createHash('sha256').update(bytes).digest('hex');
+  const merged = memory_store(home, 'main');
+  assert.deepEqual(merged.items.map(r => r.id), ['m1', 'm2', 'm3']);
+  assert.equal(merged.items.find(r => r.id === 'm1').text, 'main pinned');
+  assert.equal(merged.items.find(r => r.id === 'm1').pinned, true);
+  assert.equal(merged.items.find(r => r.id === 'm2').text, 'legacy private note');
+  assert.equal(merged.items.find(r => r.id === 'm2').pinned, false);
+  assert.equal(merged.items.find(r => r.id === 'm2').expires_at, '2099-01-01');
+  assert.equal(merged.items.find(r => r.id === 'm3').pinned, false);
+  assert.equal(merged.items.find(r => r.id === 'm3').kind, 'rule');
+  assert.equal(sha(readFileSync(priv_path + '.legacy')), sha(Buffer.from(priv_raw, 'utf8')));
+  assert.equal(existsSync(join(dir, 'moss_private.merged')), true);
+
+  // Idempotent: deleting a merged entry does NOT resurrect it on subsequent reads.
+  const after_del = memory_store(home, 'main', { action: 'delete', id: 'm2', revision: merged.revision });
+  assert.deepEqual(memory_store(home, 'main').items.map(r => r.id), ['m1', 'm3']);
+  assert.equal(after_del.revision, memory_store(home, 'main').revision);
+
+  // 3) steward-memory window 'main' and 'private' share the same store and support kind/parent_id.
+  writeFileSync(join(home, 'local-settings.json'), JSON.stringify({ workspace }));
+  writeFileSync(join(home, 'launch-settings.json'), JSON.stringify({
+    steward: { room_id: 'r-main', private: { room_id: 'r-priv', cwd: priv_cwd } },
+  }));
+  const priv_view = await steward_command(home, 'steward-memory', { window: 'private', action: 'view' });
+  assert.deepEqual(priv_view.items.map(r => r.id), ['m1', 'm3']);
+  const added = await steward_command(home, 'steward-memory', {
+    window: 'private',
+    action: 'append',
+    kind: 'work',
+    parent_id: 'm1',
+    text: 'from private linked to m1',
+    revision: priv_view.revision,
+  });
+  const main_view = await steward_command(home, 'steward-memory', { window: 'main', action: 'view' });
+  assert.equal(main_view.revision, added.revision);
+  const child = main_view.items.find(r => r.text === 'from private linked to m1');
+  assert.equal(child.kind, 'work');
+  assert.equal(child.parent_id, 'm1');
+
+  // 4) Group window remains completely isolated.
+  const grp = memory_store(home, 'onebot:group-999', {}, group_cwd);
+  const grp_added = memory_store(home, 'onebot:group-999', { action: 'append', text: 'group only', revision: grp.revision }, group_cwd);
+  assert.deepEqual(grp_added.items.map(r => r.text), ['group only']);
+  assert.ok(memory_store(home, 'main').items.every(r => r.text !== 'group only'));
+});
+
+test('first migration always uses main cwd regardless of open order, and merge_private is deterministic and validates backups', async t => {
+  const { existsSync, unlinkSync } = await import('node:fs');
+  const { steward_command } = await import('../runner/discussion_launch.mjs');
+
+  // Both opening orders: private-first and main-first.
+  for (const first_window of ['private', 'main']) {
+    const home = resolve(fixture(t));
+    const ws = join(home, 'ws');
+    const main_cwd = join(ws, 'steward');
+    const priv_cwd = join(ws, 'steward-private');
+    mkdirSync(main_cwd, { recursive: true });
+    mkdirSync(priv_cwd, { recursive: true });
+    writeFileSync(join(main_cwd, 'MEMORY.md'), 'main legacy rule');
+    writeFileSync(join(priv_cwd, 'MEMORY.md'), 'private legacy note');
+    writeFileSync(join(home, 'local-settings.json'), JSON.stringify({ workspace: ws }));
+    writeFileSync(join(home, 'launch-settings.json'), JSON.stringify({
+      steward: { room_id: 'r-main', private: { room_id: 'r-priv' } },
+    }));
+    const first = await steward_command(home, 'steward-memory', { window: first_window, action: 'view' });
+    const main_item = first.items.find(r => r.text === 'main legacy rule');
+    const priv_item = first.items.find(r => r.text === 'private legacy note');
+    assert.ok(main_item, `${first_window}: main MEMORY.md missing`);
+    assert.ok(priv_item, `${first_window}: private MEMORY.md missing`);
+    assert.equal(main_item.pinned, true);
+    assert.equal(priv_item.pinned, false);
+    assert.equal(existsSync(join(home, 'memories', 'moss_private.md.legacy')), true);
+    assert.equal(existsSync(join(home, 'memories', 'moss_private.merged')), true);
+  }
+
+  // Deterministic IDs for rows without id (crash before .merged marker) + private internal dedupe + backup mismatch guard.
+  const home = resolve(fixture(t));
+  const dir = join(home, 'memories');
+  mkdirSync(dir, { recursive: true });
+  const priv_path = join(dir, 'moss_private.jsonl');
+  const raw = [
+    JSON.stringify({ text: 'no id row' }),
+    JSON.stringify({ id: 'mdup', text: 'first dup' }),
+    JSON.stringify({ id: 'mdup', text: 'second dup ignored' }),
+  ].join('\n') + '\n';
+  writeFileSync(priv_path, raw);
+  const first_merge = memory_store(home, 'main');
+  assert.equal(first_merge.items.length, 2);
+  assert.equal(first_merge.items.find(r => r.id === 'mdup').text, 'first dup');
+  // Simulate crash after moss_main.jsonl rename but before moss_private.merged exists.
+  unlinkSync(join(dir, 'moss_private.merged'));
+  const retry_merge = memory_store(home, 'main');
+  assert.equal(retry_merge.items.length, 2);
+  assert.deepEqual(retry_merge.items.map(r => r.id), first_merge.items.map(r => r.id));
+
+  // Mismatched existing .legacy backup refuses merge, preserves source and does not write .merged marker.
+  const home2 = resolve(fixture(t));
+  const dir2 = join(home2, 'memories');
+  mkdirSync(dir2, { recursive: true });
+  writeFileSync(join(dir2, 'moss_private.jsonl'), JSON.stringify({ id: 'm1', text: 'new source' }) + '\n');
+  writeFileSync(join(dir2, 'moss_private.jsonl.legacy'), JSON.stringify({ id: 'm1', text: 'different backup' }) + '\n');
+  assert.throws(() => memory_store(home2, 'main'), { http_status: 409, code: 'memory_conflict' });
+  assert.equal(existsSync(join(dir2, 'moss_private.merged')), false);
+  assert.match(readFileSync(join(dir2, 'moss_private.jsonl'), 'utf8'), /new source/);
+});
