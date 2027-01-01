@@ -2,6 +2,11 @@
 
 This changelog records major changes by npm package version. Entries before 0.5.0 cover selected milestones. The Chinese edition is available in `CHANGELOG.zh-CN.md`. The version number at the top left of the website links to the changelog.
 
+## 0.7.52 (2027-01-01 13:05)
+
+- Changed: MOSS direct messages now share memory with the main Steward window (conversations stay separate and groups remain isolated), merging legacy DM memory automatically.
+- Changed: Improved responsiveness when switching rooms or returning from “Files” to “Messages”, avoiding unnecessary background private-chat mounts.
+
 ## 0.7.51 (2026-12-31 22:32)
 
 - Changed: MOSS Steward “Memory” now splits into “Work” and “Preferences & rules”, decoupling priority pinning from parent links with easy category switching.
