@@ -70,7 +70,8 @@ import ModelRefresh from "./ModelRefresh.vue";
 import { t } from "./i18n.js";
 
 // `compactSpeed`: the speed switch shows short labels (the member card back, 228px wide).
-const props = defineProps({ name: { type: String, required: true }, profile: { type: Object, required: true }, portable: Boolean, hideSpeed: Boolean, compactSpeed: Boolean });
+// `inline`: wide form single-row layout (`强度 | [slider]  Medium  [∞]`).
+const props = defineProps({ name: { type: String, required: true }, profile: { type: Object, required: true }, portable: Boolean, hideSpeed: Boolean, compactSpeed: Boolean, inline: Boolean });
 const emit = defineEmits(["model", "effort", "service-tier", "reset"]);
 const { view, bridge } = inject("discussion");
 
@@ -129,16 +130,25 @@ defineExpose({ load_models, models });
       <span :title="models.error">{{ models.error }}</span>
       <button v-if="view.launch.available" type="button" @click="load_models(true)">{{ t('重试') }}</button>
     </div>
-    <div class="expert-card-effort model-effort-slot">
-      <EffortSlider v-if="effort_items" :caption="t('强度')" :items="effort_items" :model-value="profile.effort || ''" :ghost-index="ghost_index" :value-text="is_persistent ? t('持续推理') : ''" :label="t('{value1} 的思考强度', { value1: name })" @update:model-value="emit('effort', $event)">
-        <template #caption-left>
-          <button v-if="supports_persistent" type="button" class="effort-persistent-toggle" :class="{ 'is-active': is_persistent }"
+    <div class="expert-card-effort model-effort-slot" :class="{ 'is-inline': inline }">
+      <span v-if="inline" class="model-effort-label">{{ t('强度') }}</span>
+      <EffortSlider v-if="effort_items" :inline="inline" :caption="inline ? '' : t('强度')" :items="effort_items" :model-value="profile.effort || ''" :ghost-index="ghost_index" :value-text="is_persistent && inline ? t('持续推理') : ''" :label="t('{value1} 的思考强度', { value1: name })" @update:model-value="emit('effort', $event)">
+        <template v-if="inline" #inline-end>
+          <button v-if="supports_persistent" type="button" class="effort-persistent-btn" :class="{ 'is-active': is_persistent }"
             :aria-pressed="is_persistent" :aria-label="t('持续推理（长任务耗时更长，消耗更多额度）')"
-            :title="t('持续推理（长任务耗时更长，消耗更多额度）')" @click="toggle_persistent">{{ t('∞ 持续') }}</button>
+            :title="t('持续推理（长任务耗时更长，消耗更多额度）')" @click="toggle_persistent">∞</button>
+        </template>
+        <template v-else #caption-right>
+          <button v-if="supports_persistent && !is_persistent" type="button" class="effort-persistent-text"
+            :aria-pressed="false" :aria-label="t('持续推理（长任务耗时更长，消耗更多额度）')"
+            :title="t('持续推理（长任务耗时更长，消耗更多额度）')" @click="toggle_persistent">∞</button>
+          <button v-else-if="supports_persistent && is_persistent" type="button" class="effort-persistent-text is-active"
+            :aria-pressed="true" :aria-label="t('持续推理（长任务耗时更长，消耗更多额度）')"
+            :title="t('持续推理（长任务耗时更长，消耗更多额度）')" @click="toggle_persistent">{{ t('∞ 持续推理') }}</button>
         </template>
       </EffortSlider>
       <template v-else>
-        <span class="model-effort-label">{{ t('强度') }}</span>
+        <span v-if="!inline" class="model-effort-label">{{ t('强度') }}</span>
         <p class="model-effort-note" :title="models.effort_note">{{ models.effort_note }}</p>
       </template>
     </div>
@@ -171,24 +181,43 @@ defineExpose({ load_models, models });
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.effort-persistent-toggle {
+.effort-persistent-btn {
   display: inline-flex;
   align-items: center;
-  height: 16px;
-  padding: 0 5px;
+  justify-content: center;
+  flex: 0 0 28px;
+  width: 28px;
+  height: 28px;
+  padding: 0;
   border: 1px solid var(--ui-border-accented);
-  border-radius: 999px;
+  border-radius: 6px;
   background: transparent;
   color: var(--ui-text-muted);
-  font-size: 10px;
-  font-weight: 600;
-  line-height: 14px;
-  white-space: nowrap;
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 1;
   cursor: pointer;
   transition: background-color .15s ease, border-color .15s ease, color .15s ease;
 }
-.effort-persistent-toggle:hover { border-color: #d97706; color: #92400e; }
-.effort-persistent-toggle.is-active { border-color: #d97706; background: color-mix(in srgb, #f59e0b 18%, transparent); color: #92400e; }
-.dark .effort-persistent-toggle:hover, .dark .effort-persistent-toggle.is-active { border-color: #f59e0b; color: #fcd34d; }
-.effort-persistent-toggle:focus-visible { outline: 2px solid #d97706; outline-offset: 1px; }
+.effort-persistent-btn:hover { border-color: var(--channel-accent); background: var(--ui-bg-elevated); color: #0550ae; }
+.effort-persistent-btn.is-active { border-color: #0969da; background: color-mix(in srgb, #0969da 8%, transparent); color: #0550ae; }
+.dark .effort-persistent-btn:hover, .dark .effort-persistent-btn.is-active { border-color: #9ba5ff; background: color-mix(in srgb, #8791ff 10%, transparent); color: #b8c0ff; }
+.effort-persistent-btn:focus-visible { outline: 2px solid var(--channel-accent); outline-offset: 1px; }
+.effort-persistent-text {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 2px;
+  border: 0;
+  background: transparent;
+  color: var(--ui-text-muted);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 16px;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: color .15s ease;
+}
+.effort-persistent-text:hover, .effort-persistent-text.is-active { color: #0550ae; }
+.dark .effort-persistent-text:hover, .dark .effort-persistent-text.is-active { color: #b8c0ff; }
+.effort-persistent-text:focus-visible { outline: 2px solid var(--channel-accent); outline-offset: 1px; border-radius: 3px; }
 </style>

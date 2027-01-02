@@ -23,7 +23,7 @@ import MemberDossier from "./MemberDossier.vue";
 import { asks_on_exceed, member_default_access, MAX_LABEL } from "./member-actions.js";
 import { profile_quota, quota_peak, quota_title } from "./quota.js";
 import { EXPERT_PROMPT_PRESETS } from "../runner/expert_prompts.mjs";
-import { adapter_capabilities, adapter_profile, platform_pet } from "../runner/adapters/profiles.mjs";
+import { PERSISTENT_EFFORT, adapter_capabilities, adapter_profile, platform_pet } from "../runner/adapters/profiles.mjs";
 import { builtin_cards, encode_portrait, portrait_src } from "./expert-portraits.js";
 import { t } from "./i18n.js";
 
@@ -328,6 +328,8 @@ function write_member(name, field, value) {
   bridge.write_launch(name, field, value);
 }
 
+const last_efforts = new Map();
+
 /** Apply one edit to whatever the stage shows. */
 function write(field, value) {
   const target = focused.value;
@@ -335,14 +337,37 @@ function write(field, value) {
   if (target.member) return write_member(target.name, field, value);
   if (field === "ask_on_exceed") { asks[target.key] = value === true; return; }
   const draft = drafts[target.key] ||= { ...source_values(target.entry) };
+  if (field === "effort") {
+    if (value === PERSISTENT_EFFORT && target.profile.effort !== PERSISTENT_EFFORT) {
+      last_efforts.set(target.key, target.profile.effort || "");
+    } else if (value !== PERSISTENT_EFFORT) {
+      last_efforts.set(target.key, value || "");
+    }
+  }
   draft[field] = value;
 }
 function write_model(value) {
   const target = focused.value;
   if (!target) return;
   if (target.member) return bridge.write_launch_model(target.name, value);
-  write("model", value === "__default__" ? "" : value);
-  write("effort", "");
+  const next_model = value === "__default__" ? "" : value;
+  const previous_effort = target.profile.effort || "";
+  if (previous_effort && previous_effort !== PERSISTENT_EFFORT) last_efforts.set(target.key, previous_effort);
+  write("model", next_model);
+  const state = bridge.launch_model_state(target.name, view.value.launch, { ...target.profile, model: next_model }, true);
+  const next_efforts = state?.efforts || [];
+  if (previous_effort && !next_efforts.includes(previous_effort)) {
+    if (previous_effort === PERSISTENT_EFFORT) {
+      const remembered = last_efforts.get(target.key) || "";
+      const restore = remembered && next_efforts.includes(remembered) ? remembered : "";
+      write("effort", restore);
+      bridge.notify("warning", restore
+        ? t("所选模型不支持持续推理，已切回上一档。")
+        : t("所选模型不支持持续推理，已恢复为默认强度。"));
+    } else {
+      write("effort", "");
+    }
+  }
 }
 function reset_model() { write("model", ""); write("effort", ""); write("service_tier", ""); }
 function write_mode(mode) {

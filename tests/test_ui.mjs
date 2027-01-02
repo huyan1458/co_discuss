@@ -9734,6 +9734,8 @@ test("persistent effort appears only when supported, sits behind a separator, an
   assert.deepEqual(with_persistent.map(item => item.value), ["", "low", "high", "persistent"]);
   assert.equal(with_persistent.at(-1).separator, true);
   assert.equal(with_persistent.at(-1).persistent, true);
+  assert.match(with_persistent.at(-1).label, /^∞ (持续推理|Persistent)$/);
+  assert.equal(with_persistent.at(-1).hint, undefined);
   const without_persistent = member_efforts(codex, { efforts: ["low", "high"] });
   assert.deepEqual(without_persistent.map(item => item.value), ["", "low", "high"]);
 
@@ -9797,4 +9799,77 @@ test("persistent effort appears only when supported, sits behind a separator, an
   picker_ctx.toggle_persistent();
   assert.equal(props.profile.effort, "");
   assert.deepEqual(emitted, [["effort", "persistent"], ["effort", ""]]);
+
+  // RosterPicker draft write_model must remember prior non-persistent effort (incl. "") and warn when falling back.
+  const roster_vue = readFileSync(new URL("../frontend/RosterPicker.vue", import.meta.url), "utf8");
+  const rw_start = roster_vue.indexOf("const last_efforts =");
+  const rw_end = roster_vue.indexOf("function reset_model()");
+  const roster_warnings = [];
+  const roster_drafts = {};
+  const roster_target = { key: "codex-entry", name: "Codex", member: false, entry: {}, profile: { model: "gpt-6.3-astra", effort: "" } };
+  const roster_ctx = vm.createContext({
+    PERSISTENT_EFFORT: "persistent",
+    focused: { value: roster_target },
+    drafts: roster_drafts,
+    asks: {},
+    view: { value: { launch: {} } },
+    source_values: () => ({ model: "gpt-6.3-astra", effort: "" }),
+    write_member: () => {},
+    t: (text) => text,
+    bridge: {
+      launch_model_state: (_name, _launch, draft) => ({
+        efforts: draft.model === "gpt-6.3-astra" ? ["low", "high", "xhigh", "persistent"] : ["low", "high", "xhigh"],
+      }),
+      notify: (level, message) => roster_warnings.push([level, message]),
+    },
+  });
+  vm.runInContext(roster_vue.slice(rw_start, rw_end), roster_ctx);
+  roster_ctx.write("effort", "xhigh");
+  roster_target.profile.effort = "xhigh";
+  roster_ctx.write("effort", "persistent");
+  roster_target.profile.effort = "persistent";
+  roster_ctx.write_model("gpt-6-luna");
+  assert.equal(roster_drafts["codex-entry"].effort, "xhigh");
+  assert.equal(roster_warnings.length, 1);
+  assert.equal(roster_warnings[0][0], "warning");
+  assert.match(roster_warnings[0][1], /上一档/);
+  roster_target.profile.model = "gpt-6-luna";
+  roster_target.profile.effort = "xhigh";
+  roster_ctx.write_model("gpt-6.3-astra");
+  assert.equal(roster_drafts["codex-entry"].effort, "xhigh");
+  assert.equal(roster_warnings.length, 1);
+
+  // Prefilled xhigh without calling write("effort", "xhigh") first: toggling ∞ on then switching to Luna must still restore xhigh.
+  const prefilled_warnings = [];
+  const prefilled_drafts = {};
+  const prefilled_target = { key: "codex-prefilled", name: "Codex", member: false, entry: {}, profile: { model: "gpt-6.3-astra", effort: "xhigh" } };
+  const prefilled_ctx = vm.createContext({
+    PERSISTENT_EFFORT: "persistent",
+    focused: { value: prefilled_target },
+    drafts: prefilled_drafts,
+    asks: {},
+    view: { value: { launch: {} } },
+    source_values: () => ({ model: "gpt-6.3-astra", effort: "xhigh" }),
+    write_member: () => {},
+    t: (text) => text,
+    bridge: {
+      launch_model_state: (_name, _launch, draft) => ({
+        efforts: draft.model === "gpt-6.3-astra" ? ["low", "high", "xhigh", "persistent"] : ["low", "high", "xhigh"],
+      }),
+      notify: (level, message) => prefilled_warnings.push([level, message]),
+    },
+  });
+  vm.runInContext(roster_vue.slice(rw_start, rw_end), prefilled_ctx);
+  prefilled_ctx.write("effort", "persistent");
+  prefilled_target.profile.effort = "persistent";
+  prefilled_ctx.write_model("gpt-6-luna");
+  assert.equal(prefilled_drafts["codex-prefilled"].effort, "xhigh");
+  assert.equal(prefilled_warnings.length, 1);
+  assert.equal(prefilled_warnings[0][0], "warning");
+  assert.match(prefilled_warnings[0][1], /上一档/);
+  prefilled_target.profile.model = "gpt-6-luna";
+  prefilled_target.profile.effort = "xhigh";
+  prefilled_ctx.write_model("gpt-6.3-astra");
+  assert.equal(prefilled_drafts["codex-prefilled"].effort, "xhigh");
+  assert.equal(prefilled_warnings.length, 1);
 });

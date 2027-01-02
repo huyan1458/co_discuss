@@ -1873,7 +1873,6 @@
   "∞ 持续": "∞",
   "持续推理": "Persistent",
   "∞ 持续推理": "∞ Persistent",
-  "∞ 持续推理（长任务）": "∞ Persistent (long tasks)",
   "持续推理（长任务耗时更长，消耗更多额度）": "Persistent reasoning (longer runs consume more quota)",
   "所选模型不支持持续推理，已切回上一档。": "The selected model does not support persistent reasoning; switched back to the previous effort.",
   "所选模型不支持持续推理，已恢复为默认强度。": "The selected model does not support persistent reasoning; reset to default effort."

@@ -1468,10 +1468,10 @@ watch(() => [room.value.id, is_bot_window.value], () => {
             <p class="overview-model-feedback" role="status" :title="model_feedback">{{ model_feedback }}</p>
           </div>
           <EffortSlider show-stops :caption="t('思考强度')" :items="model_efforts" :model-value="model_edit.draft.effort" :ghost-index="model_ghost_index" :value-text="model_is_persistent ? t('持续推理') : ''" :disabled="Boolean(model_effort_reason)" :reason="model_effort_reason" :label="t('{name} 的思考强度', { name: model_edit.name })" @update:model-value="(val) => { if (val !== PERSISTENT_EFFORT) model_last_effort = val; model_edit.draft.effort = val; }">
-            <template #caption-left>
-              <button v-if="model_supports_persistent && !model_effort_reason" type="button" class="effort-persistent-toggle" :class="{ 'is-active': model_is_persistent }"
+            <template #caption-right>
+              <button v-if="model_supports_persistent && !model_effort_reason" type="button" class="effort-persistent-btn" :class="{ 'is-active': model_is_persistent }"
                 :aria-pressed="model_is_persistent" :aria-label="t('持续推理（长任务耗时更长，消耗更多额度）')"
-                :title="t('持续推理（长任务耗时更长，消耗更多额度）')" @click="toggle_model_persistent">{{ t('∞ 持续') }}</button>
+                :title="t('持续推理（长任务耗时更长，消耗更多额度）')" @click="toggle_model_persistent">∞</button>
             </template>
           </EffortSlider>
           <div v-if="model_state.service_tier_items?.length" class="overview-model-section"><span class="overview-model-caption">{{ t('速度') }}</span><SpeedTierSwitch class="overview-switch" :locked="Boolean(model_readonly)" :value="model_edit.draft.service_tier" :items="model_state.service_tier_items" :label="t('速度')" @change="model_edit.draft.service_tier = $event" /></div>

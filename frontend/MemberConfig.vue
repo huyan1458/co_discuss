@@ -157,7 +157,7 @@ watch(() => props.profile.adapter, (next, previous) => {
       <UInput :model-value="profile[item.field] || ''" :placeholder="item.placeholder" :aria-label="`${name} ${item.placeholder}`" size="sm" class="w-full" @update:model-value="emit('field', item.field, $event)" />
     </div>
     <ApiSettings v-if="api_member" class="member-config-api" :name="name" effort />
-    <ModelEffortPicker v-else-if="configurable && !connection.length" :name="name" :profile="profile" :portable="!member" @model="emit('model', $event)" @effort="emit('field', 'effort', $event)" @service-tier="emit('field', 'service_tier', $event)" @reset="emit('reset')" />
+    <ModelEffortPicker v-else-if="configurable && !connection.length" :name="name" :profile="profile" :portable="!member" inline @model="emit('model', $event)" @effort="emit('field', 'effort', $event)" @service-tier="emit('field', 'service_tier', $event)" @reset="emit('reset')" />
     <p v-else class="member-config-note"><UIcon name="i-lucide-monitor" />{{ configuration_note }}</p>
     <div class="member-config-row">
       <span>{{ t("项目") }}</span>
@@ -190,8 +190,10 @@ watch(() => props.profile.adapter, (next, previous) => {
 .member-config .member-config-access button { flex: 1 1 auto; padding: 0 4px; overflow: visible; text-overflow: clip; }
 .member-config :deep(.expert-card-modes[aria-disabled="true"]) { opacity: .5; }
 .member-config :deep(.speed-tier-switch), .member-config :deep(.speed-tier-unavailable) { width: 100%; }
+/* Align ModelRefresh with the 28x28 square [∞] button on the inline effort row directly below. */
+.member-config :deep(.model-picker .model-refresh) { width: 28px; height: 28px; justify-content: center; border: 1px solid var(--ui-border-accented); border-radius: 6px; padding: 0; }
 /* The strength row aligns its label with the other rows; 恢复默认 sits at the end of the speed row. */
-.member-config :deep(.model-effort-slot) { grid-template-columns: 40px minmax(0, 1fr); block-size: auto; min-block-size: 28px; gap: 10px; }
+.member-config :deep(.model-effort-slot) { display: grid; grid-template-columns: 40px minmax(0, 1fr); align-items: center; block-size: auto; min-block-size: 28px; gap: 10px; }
 .member-config :deep(.model-effort-label) { display: block; grid-column: 1; color: var(--ui-text-dimmed); font-size: 12px; }
 .member-config :deep(.model-effort-slot > :not(.model-effort-label)) { grid-column: 2; }
 .member-config :deep(.expert-card-catalog) { margin: -4px 0 0 50px; display: flex; gap: 8px; color: var(--ui-text-dimmed); font-size: 11px; }

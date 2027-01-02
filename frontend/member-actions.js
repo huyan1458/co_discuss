@@ -156,8 +156,7 @@ export function member_efforts(draft, state) {
     label: EFFORT_LABELS[level] || level, value: level,
   }))];
   if (levels.includes(PERSISTENT_EFFORT)) {
-    items.push({ label: t("∞ 持续推理（长任务）"), value: PERSISTENT_EFFORT, persistent: true, separator: true,
-      hint: t("持续推理（长任务耗时更长，消耗更多额度）") });
+    items.push({ label: t("∞ 持续推理"), value: PERSISTENT_EFFORT, persistent: true, separator: true });
   }
   return items;
 }

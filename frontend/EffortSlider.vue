@@ -9,6 +9,7 @@ const props = defineProps({
   caption: { type: String, default: "" },
   ghostIndex: { type: Number, default: -1 },
   valueText: { type: String, default: "" },
+  inline: Boolean,
   showStops: Boolean,
   disabled: Boolean,
   reason: { type: String, default: "" },
@@ -141,13 +142,16 @@ onBeforeUnmount(() => cancelAnimationFrame(frame));
 </script>
 
 <template>
-  <div class="effort-field" :class="{ 'has-stop-labels': showStops, 'is-disabled': disabled, 'is-unselected': unselected }" :style="showStops ? { '--label-inset': LABELED_INSET + 'px' } : undefined">
-    <div v-if="caption || $slots['caption-left']" class="effort-caption">
+  <div class="effort-field" :class="{ 'is-inline': inline, 'has-stop-labels': showStops, 'is-disabled': disabled, 'is-unselected': unselected }" :style="showStops ? { '--label-inset': LABELED_INSET + 'px' } : undefined">
+    <div v-if="!inline && (caption || $slots['caption-left'] || $slots['caption-right'])" class="effort-caption">
       <span class="effort-caption-left"><span>{{ caption }}</span><slot name="caption-left" /></span>
-      <Transition v-if="!showStops || showing_value_text" name="effort-value" mode="out-in">
-        <strong v-if="showing_value_text" key="__value_text__" class="is-persistent">{{ valueText }}</strong>
-        <strong v-else-if="!showStops" :key="live">{{ unselected ? '' : items[live]?.label }}</strong>
-      </Transition>
+      <span class="effort-caption-right">
+        <Transition v-if="!showStops || showing_value_text" name="effort-value" mode="out-in">
+          <strong v-if="showing_value_text" key="__value_text__" class="is-persistent">{{ valueText }}</strong>
+          <strong v-else-if="!showStops" :key="live">{{ unselected ? '' : items[live]?.label }}</strong>
+        </Transition>
+        <slot name="caption-right" />
+      </span>
     </div>
     <div ref="track" class="effort-slider" :class="{ 'is-dragging': body.pointer !== null, 'is-unselected': unselected }" :style="{ '--progress': ratio }"
       role="slider" :tabindex="disabled ? -1 : 0" :aria-label="label" :aria-disabled="disabled || undefined"
@@ -160,7 +164,11 @@ onBeforeUnmount(() => cancelAnimationFrame(frame));
         :style="{ '--at': index / maximum }" :title="item.label" />
       <span v-if="!disabled" class="effort-slider-thumb" :class="{ 'is-ghost': unselected }" aria-hidden="true" />
     </div>
-    <div v-if="showStops" class="effort-stop-labels">
+    <div v-if="inline" class="effort-inline-end">
+      <span class="effort-inline-label" :class="{ 'is-persistent': showing_value_text }">{{ showing_value_text ? valueText : (unselected ? '' : items[live]?.label) }}</span>
+      <slot name="inline-end" />
+    </div>
+    <div v-if="showStops && !inline" class="effort-stop-labels">
       <span v-if="reason" class="effort-stop-reason" :title="reason">{{ reason }}</span>
       <span v-for="(item, index) in reason ? [] : items" :key="item.value" class="effort-stop-label" aria-hidden="true"
         :class="{ 'is-current': !unselected && index === live }" :style="{ '--at': index / maximum, '--points': items.length }">{{ item.short || item.label }}</span>
@@ -170,10 +178,15 @@ onBeforeUnmount(() => cancelAnimationFrame(frame));
 
 <style scoped>
 .effort-field { display: grid; gap: 2px; }
+.effort-field.is-inline { display: flex; align-items: center; gap: 8px; height: 28px; min-width: 0; }
+.effort-field.is-inline .effort-slider { flex: 1 1 auto; min-width: 0; }
+.effort-inline-end { display: flex; align-items: center; justify-content: flex-end; gap: 6px; flex: 0 0 100px; min-width: 100px; height: 28px; }
+.effort-inline-label { color: #0550ae; font-size: 11px; font-weight: 600; line-height: 16px; white-space: nowrap; text-align: right; }
 .effort-caption { display: flex; align-items: center; justify-content: space-between; gap: 6px; min-height: 16px; color: var(--ui-text-dimmed); font-size: 11px; line-height: 16px; }
 .effort-caption-left { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
-.effort-caption strong { color: var(--channel-accent); font-size: 11px; font-weight: 600; white-space: nowrap; }
-.effort-caption strong.is-persistent { color: #92400e; }
+.effort-caption-right { display: inline-flex; align-items: center; justify-content: flex-end; gap: 4px; min-width: 0; }
+.effort-caption strong { color: #0550ae; font-size: 11px; font-weight: 600; white-space: nowrap; }
+.effort-caption strong.is-persistent { color: #0550ae; }
 .effort-value-enter-active, .effort-value-leave-active { transition: opacity .1s ease, transform .1s ease; }
 .effort-value-enter-from { opacity: 0; transform: translateY(3px); }
 .effort-value-leave-to { opacity: 0; transform: translateY(-3px); }
@@ -187,7 +200,7 @@ onBeforeUnmount(() => cancelAnimationFrame(frame));
 .effort-slider-stop.is-current { transform: translate(-50%, -50%) scale(0); }
 .effort-slider-thumb { position: absolute; top: 50%; left: calc(var(--inset) + var(--travel) * var(--progress)); width: 16px; height: 16px; border-radius: 50%; background: #fff; box-shadow: 0 1px 3px #0000004d, 0 0 0 0 transparent; transform: translate(-50%, -50%); transition: transform .15s ease, box-shadow .15s ease; }
 .effort-slider:hover .effort-slider-thumb { box-shadow: 0 1px 3px #0000004d, 0 0 0 4px color-mix(in srgb, var(--channel-accent) 20%, transparent); }
-.effort-slider-thumb.is-ghost { background: color-mix(in srgb, var(--ui-bg) 72%, transparent); border: 1.5px dashed #d97706; box-shadow: none; opacity: .82; }
+.effort-slider-thumb.is-ghost { background: color-mix(in srgb, var(--ui-bg) 78%, transparent); border: 1.5px dashed var(--channel-accent); box-shadow: none; opacity: .88; }
 .effort-slider.is-dragging .effort-slider-thumb.is-ghost { border-style: solid; background: #fff; opacity: 1; }
 .effort-slider.is-dragging { cursor: grabbing; }
 .effort-slider.is-dragging .effort-slider-thumb { transform: translate(-50%, -50%) scale(1.15); box-shadow: 0 2px 6px #0000004d, 0 0 0 6px color-mix(in srgb, var(--channel-accent) 22%, transparent); }
@@ -203,5 +216,7 @@ onBeforeUnmount(() => cancelAnimationFrame(frame));
 </style>
 
 <style>
-.dark .effort-caption strong.is-persistent { color: #fcd34d; }
+.dark .effort-inline-label,
+.dark .effort-caption strong,
+.dark .effort-caption strong.is-persistent { color: #b8c0ff; }
 </style>

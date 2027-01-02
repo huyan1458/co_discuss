@@ -207,7 +207,7 @@ function effort_items(agent) {
   const regular = raw.filter((level) => level !== PERSISTENT_EFFORT);
   const items = [{ label: t('默认'), value: DEFAULT_EFFORT }, ...regular.map((level) => ({ label: EFFORT_LABELS[level] || level, value: level }))];
   if (raw.includes(PERSISTENT_EFFORT)) {
-    items.push({ type: "separator" }, { label: t('∞ 持续推理（长任务）'), value: PERSISTENT_EFFORT });
+    items.push({ type: "separator" }, { label: t('∞ 持续推理'), value: PERSISTENT_EFFORT });
   }
   return items;
 }
