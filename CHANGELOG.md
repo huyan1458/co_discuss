@@ -2,6 +2,11 @@
 
 This changelog records major changes by npm package version. Entries before 0.5.0 cover selected milestones. The Chinese edition is available in `CHANGELOG.zh-CN.md`. The version number at the top left of the website links to the changelog.
 
+## 0.7.56 (2027-01-02 19:46)
+
+- Changed: Switching a member’s model now keeps the previous reasoning effort and falls back with a notice if “∞ Persistent” is unsupported.
+- Changed: Refined the inline reasoning-effort slider layout and “∞ Persistent” toggle styling.
+
 ## 0.7.55 (2027-01-02 17:29)
 
 - New: Codex models now support the “∞ Persistent” reasoning effort when listed by the model catalog, automatically falling back with a notice on unsupported models.
