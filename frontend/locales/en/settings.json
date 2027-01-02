@@ -1461,5 +1461,21 @@
   "观点原文（views.md）": "Views in full (views.md)",
   "追更记录（tracking.md）": "Update log (tracking.md)",
   "原始文件 {count}": "Source files {count}",
-  "创建房间": "Create room"
+  "创建房间": "Create room",
+  "已保留你的版本，不再提示这次官方更新。": "Kept your version; this official update will not be prompted again.",
+  "已备份原文件并更新到官方新版。": "Backed up your previous version and updated to the official version.",
+  "有官方新版": "Official update available",
+  "查看与官方新版的差异": "View differences from the official version",
+  "有新版": "Update",
+  "官方顾问有新版": "Official advisor update available",
+  "正在读取差异…": "Loading differences…",
+  "未找到旧版基线，当前版本与官方新版存在以下差异，默认保留你的本地版本。": "No previous baseline was found. Your local version differs from the official version below and is kept by default.",
+  "你和官方都改过以下内容，默认保留你的本地版本。": "Both you and the official release changed the items below. Your local version is kept by default.",
+  "当前本地": "Current local",
+  "（空）": "(empty)",
+  "官方新版": "Official version",
+  "技能文件：{path}": "Skill file: {path}",
+  "（已移除）": "(removed)",
+  "保留我的": "Keep mine",
+  "采用官方新版（先备份）": "Use official version (back up first)"
 }

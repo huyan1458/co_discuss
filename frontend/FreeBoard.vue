@@ -567,7 +567,7 @@ function model_menu(member, batch = false) {
  */
 function speed_menu(draft, state, reason, save) {
   if (!adapter_profile(draft?.adapter)?.service_tiers?.length) return [];
-  const items = state?.service_tier_items || [];
+  const items = (state?.service_tier_items || []).map(({ hint, ...item }) => item);
   return [choice_submenu(t("速度"), "i-lucide-gauge", reason || (!items.length && t("尚未读取此软件的模型列表")), items,
     draft.service_tier || "__default__", value => save({ ...draft, service_tier: value === "__default__" ? "" : value }))];
 }

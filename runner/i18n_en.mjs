@@ -2326,4 +2326,11 @@ export default {
   "讨论服务已手动停止": "Discussion service stopped manually",
   "讨论服务正在启动…": "Discussion service is starting…",
   "讨论服务已 {seconds} 秒无响应，点“重启”即可恢复": "Discussion service has not responded for {seconds}s; click Restart to recover",
+  "找不到要切换平台的专家。": "Could not find the expert to switch platforms for.",
+  "切换平台后须保留原专家编号。": "Keep the original expert ID when switching platforms.",
+  "目标平台已存在同名专家：{name}": "An expert with this name already exists on the target platform: {name}",
+  "不是随包顾问：{name}": "Not a bundled advisor: {name}",
+  "找不到顾问：{name}": "Advisor not found: {name}",
+  "找不到官方顾问源文件：{name}": "Official advisor source files not found: {name}",
+  "无效的顾问更新方式。": "Invalid advisor update mode.",
 };

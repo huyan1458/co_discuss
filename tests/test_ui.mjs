@@ -9730,11 +9730,12 @@ test("persistent effort appears only when supported, sits behind a separator, an
   const { context } = theme_fixture();
   context.window.discuss_backup = { adapter_profile };
   const codex = { adapter: "codex_cli", model: "gpt-6.3-astra", effort: "persistent" };
-  const with_persistent = member_efforts(codex, { efforts: ["low", "high", "persistent"] });
+  const with_persistent = member_efforts(codex, { efforts: ["low", "high", "persistent"], defaults: { effort: "low" } });
   assert.deepEqual(with_persistent.map(item => item.value), ["", "low", "high", "persistent"]);
+  assert.equal(with_persistent[0].label, "默认 · Low");
   assert.equal(with_persistent.at(-1).separator, true);
   assert.equal(with_persistent.at(-1).persistent, true);
-  assert.match(with_persistent.at(-1).label, /^∞ (持续推理|Persistent)$/);
+  assert.equal(with_persistent.at(-1).label, "Persistent");
   assert.equal(with_persistent.at(-1).hint, undefined);
   const without_persistent = member_efforts(codex, { efforts: ["low", "high"] });
   assert.deepEqual(without_persistent.map(item => item.value), ["", "low", "high"]);

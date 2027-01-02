@@ -1,7 +1,7 @@
 import { model_configured, model_settings, model_specialist_patch } from './model_service.mjs';
 import { bind_design_member, design_check, design_configured, design_settings, is_design_member } from './design_service.mjs';
 import { generate_design } from './design_generate.mjs';
-import { ensure_global_experts_migrated, replace_global_experts, change_designer_platform, change_project_expert, project_experts } from './experts.mjs';
+import { apply_bundled_update, bundled_update_diff, change_designer_platform, change_project_expert, ensure_global_experts_migrated, project_experts, replace_global_experts, switch_expert_platform } from './experts.mjs';
 import { read_custom_portrait, save_custom_portrait } from './portraits.mjs';
 import { local_settings } from './discussion_setup.mjs';
 /** Shared launch configuration for an existing AI conversation and the local website. */
@@ -2552,7 +2552,7 @@ export function save_expert_presets(home, input) {
         const { custom_portrait, ...preset } = item;
         return preset;
       }
-      const { scope, id, platform, skills, builtin_role, custom_portrait, ...preset } = item;
+      const { scope, id, platform, skills, builtin_role, custom_portrait, bundled_update, ...preset } = item;
       return preset;
     }) : input.presets;
   const templates = input.description_templates === undefined ? current.description_templates : input.description_templates;
@@ -4587,6 +4587,15 @@ export function presets_command(home, input = {}, restricted = false) {
   } else if (input.action === 'design-platform') {
     ensure_global_experts_migrated(home);
     change_designer_platform(home, input.source, input.preset, validate_preset);
+  } else if (input.action === 'switch-platform') {
+    ensure_global_experts_migrated(home);
+    switch_expert_platform(home, input.source, input.preset, validate_preset);
+  } else if (input.action === 'bundled-update-diff') {
+    ensure_global_experts_migrated(home);
+    return { diff: bundled_update_diff(home, input.name) };
+  } else if (input.action === 'apply-bundled-update') {
+    ensure_global_experts_migrated(home);
+    apply_bundled_update(home, input.name, input.mode, validate_preset);
   } else if (input.action === 'save' || input.action === 'delete') {
     ensure_global_experts_migrated(home);
     change_project_expert(home, null, input, validate_preset);

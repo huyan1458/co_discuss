@@ -11299,6 +11299,94 @@ test('bundled advisor installs with its portrait and knowledge once and respects
   assert.equal(project_experts(existing, null).find(item => item.name === preset.name).system_prompt, 'Local');
 });
 
+test('bundled advisor 3-way merge auto-updates non-conflicting fields and surfaces conflicts', async t => {
+  const { apply_bundled_update, bundled_update_diff, project_experts, switch_expert_platform, sync_bundled_advisors } = await import('../runner/experts.mjs');
+  const home = task_fixture(t).config.directory;
+  const official_root = task_fixture(t).config.directory;
+  const official_dir = join(official_root, 'poteto_advisor');
+  mkdirSync(join(official_dir, 'skills/sources'), { recursive: true });
+  const write_official = ({ platform = 'Claude', model = 'opus', description = 'desc v1', prompt = 'prompt v1', views = 'views v1' }) => {
+    writeFileSync(join(official_dir, 'poteto_advisor.md'), `---\nname: poteto_advisor\nplatform: ${platform}\nlabel: 土豆姐\ndescription: ${description}\nmodel: ${model}\n---\n${prompt}\n`);
+    writeFileSync(join(official_dir, 'skills/sources/views.md'), views);
+  };
+  const sources = [{ id: 'poteto_advisor', dir: official_dir }];
+
+  // Initial install writes baseline hashes.
+  write_official({});
+  sync_bundled_advisors(home, sources);
+  assert.ok(existsSync(join(home, 'expert-bundled-poteto_advisor-base.json')));
+  assert.deepEqual(bundled_update_diff(home, 'Claude-poteto_advisor', sources).conflicts, []);
+
+  // User switches platform to Codex with Codex model (preserving skills & prompt).
+  switch_expert_platform(home, 'Claude-poteto_advisor', { name: 'Codex-poteto_advisor', model: 'gpt-6.3-astra', effort: 'high' });
+  const moved = project_experts(home, null).find(item => item.name === 'Codex-poteto_advisor');
+  assert.ok(moved);
+  assert.equal(moved.model, 'gpt-6.3-astra');
+  assert.equal(moved.effort, 'high');
+  assert.ok(existsSync(join(home, 'experts/codex-poteto_advisor/skills/sources/views.md')));
+  assert.equal(project_experts(home, null).some(item => item.name === 'Claude-poteto_advisor'), false);
+
+  // Official updates prompt & old-platform model -> auto-merges prompt, keeps Codex & gpt-6.3-astra!
+  write_official({ model: 'opus-next', prompt: 'prompt v2' });
+  sync_bundled_advisors(home, sources);
+  const merged = project_experts(home, null).find(item => item.name === 'Codex-poteto_advisor');
+  assert.equal(merged.system_prompt, 'prompt v2');
+  assert.equal(merged.model, 'gpt-6.3-astra');
+  assert.equal(merged.effort, 'high');
+  assert.deepEqual(bundled_update_diff(home, 'Codex-poteto_advisor', sources).conflicts, []);
+
+  // Both user and official edit description and views.md differently -> conflict kept local, diff available.
+  writeFileSync(join(home, 'experts/codex-poteto_advisor/codex-poteto_advisor.md'),
+    `---\nname: poteto_advisor\nplatform: Codex\nlabel: 土豆姐\ndescription: user desc\nmodel: gpt-6.3-astra\neffort: high\n---\nprompt v2\n`);
+  writeFileSync(join(home, 'experts/codex-poteto_advisor/skills/sources/views.md'), 'user views');
+  write_official({ model: 'opus-next', description: 'official desc v3', prompt: 'prompt v2', views: 'official views v3' });
+  sync_bundled_advisors(home, sources);
+  const conflicted = project_experts(home, null).find(item => item.name === 'Codex-poteto_advisor');
+  assert.equal(conflicted.description, 'user desc');
+  const diff = bundled_update_diff(home, 'Codex-poteto_advisor', sources);
+  assert.deepEqual(diff.conflicts.sort(), ['description', 'skills/sources/views.md']);
+  assert.equal(diff.fields[0].local, 'user desc');
+  assert.equal(diff.fields[0].official, 'official desc v3');
+  assert.equal(diff.skills[0].local, 'user views');
+  assert.equal(diff.skills[0].official, 'official views v3');
+
+  // Keep mine dismisses this official revision without overwriting local.
+  apply_bundled_update(home, 'Codex-poteto_advisor', 'keep', undefined, sources);
+  const kept_base = JSON.parse(readFileSync(join(home, 'expert-bundled-poteto_advisor-base.json'), 'utf8'));
+  assert.equal(kept_base.dismissed_official_hash, diff.official_hash);
+  assert.equal(project_experts(home, null).find(item => item.name === 'Codex-poteto_advisor').description, 'user desc');
+
+  // Overwrite backs up local, applies official content, keeps switched platform & model.
+  apply_bundled_update(home, 'Codex-poteto_advisor', 'overwrite', undefined, sources);
+  const overwritten = project_experts(home, null).find(item => item.name === 'Codex-poteto_advisor');
+  assert.equal(overwritten.description, 'official desc v3');
+  assert.equal(overwritten.platform, 'Codex');
+  assert.equal(overwritten.model, 'gpt-6.3-astra');
+  assert.equal(readFileSync(join(home, 'experts/codex-poteto_advisor/skills/sources/views.md'), 'utf8'), 'official views v3');
+  assert.deepEqual(bundled_update_diff(home, 'Codex-poteto_advisor', sources).conflicts, []);
+  assert.ok(existsSync(join(home, 'backups')));
+  assert.ok(readdirSync(join(home, 'backups')).some(name => name.startsWith('expert-poteto_advisor-')));
+});
+
+test('switch_expert_platform moves any global preset and keeps its skills', async t => {
+  const { change_project_expert, project_experts, switch_expert_platform } = await import('../runner/experts.mjs');
+  const home = task_fixture(t).config.directory;
+  change_project_expert(home, null, { action: 'save', preset: { name: 'Claude-custom_exp', label: '自定义', description: 'desc', model: 'opus', system_prompt: 'Hello' } });
+  const folder = join(home, 'experts/custom_exp');
+  mkdirSync(join(folder, 'skills/demo'), { recursive: true });
+  writeFileSync(join(folder, 'custom_exp.md'), readFileSync(join(home, 'experts/custom_exp.md')));
+  rmSync(join(home, 'experts/custom_exp.md'));
+  writeFileSync(join(folder, 'skills/demo/SKILL.md'), '# demo\n');
+  switch_expert_platform(home, 'Claude-custom_exp', { name: 'Codex-custom_exp', model: 'gpt-6.3-astra' });
+  const list = project_experts(home, null);
+  assert.equal(list.some(item => item.name === 'Claude-custom_exp'), false);
+  const next = list.find(item => item.name === 'Codex-custom_exp');
+  assert.equal(next.label, '自定义');
+  assert.equal(next.model, 'gpt-6.3-astra');
+  assert.equal(next.system_prompt, 'Hello');
+  assert.deepEqual(next.skills, ['demo']);
+});
+
 test('observer architect preset seeds existing expert libraries once without restoring a deleted copy', async t => {
   const { config } = task_fixture(t);
   const { change_project_expert, ensure_global_experts_migrated, project_experts } = await import('../runner/experts.mjs');

@@ -451,15 +451,15 @@ function commit_prompt(text) {
 }
 
 // ---- save bar ----
+const is_global_preset = (entry) => Boolean(entry?.preset && (entry.preset.scope || "global") === "global");
 const preset_lock = computed(() => {
   const target = focused.value;
   if (!target) return "";
   if (target.kind === "platform" && !target.entry.preset) return t("平台成员是基础项，改动请另存");
-  if (target.entry.bundled) return t("随包顾问不能覆盖，请另存");
   if (target.entry.readonly) return t("只读目录里的预设不能覆盖，请另存");
   return "";
 });
-const update_lock = computed(() => preset_lock.value || (focused.value?.entry.preset && focused.value.platform !== focused.value.entry.platform
+const update_lock = computed(() => preset_lock.value || (focused.value?.entry.preset && focused.value.platform !== focused.value.entry.platform && !is_global_preset(focused.value.entry)
   ? t("切换平台后，请另存为新专家") : ""));
 const is_new = computed(() => focused.value?.key === NEW_KEY);
 // The save bar's ⋯: always at the right end, holding save/reset/delete actions without crowding the stage.
@@ -467,13 +467,14 @@ const remove_lock = computed(() => {
   const entry = focused.value?.entry;
   if (!entry) return "";
   if (entry.kind === "platform" && !entry.preset) return t("平台成员不能删除");
-  if (entry.bundled) return t("随包顾问不能删除");
   return entry.readonly || !entry.removable ? t("只读目录里的预设不能删除") : "";
 });
 const more_items = computed(() => {
   const items = [];
-  if (changes.value.length && !update_lock.value) {
-    items.push({ label: t("更新专家"), icon: "i-lucide-save", disabled: Boolean(saving.value), onSelect: update });
+  if (changes.value.length) {
+    items.push(update_lock.value
+      ? { label: update_lock.value, icon: "i-lucide-save", disabled: true }
+      : { label: t("更新专家"), icon: "i-lucide-save", disabled: Boolean(saving.value), onSelect: update });
   }
   items.push({ label: t("另存为新专家"), icon: "i-lucide-copy-plus", disabled: Boolean(saving.value) || !view.value.launch.available, onSelect: save_as });
   if (changes.value.length) {
@@ -515,10 +516,35 @@ async function update() {
   if (!target || update_lock.value || !changes.value.length || saving.value) return;
   saving.value = "update";
   try {
-    if (changed_fields(target).length) {
-      if (target.member) await bridge.save_expert_preset(target.name, undefined, { cwd: view.value.launch.workspace?.cwd || "" });
-      else if (await bridge.save_preset_values(save_target(target.entry), target.values, { cwd: view.value.launch.workspace?.cwd || "" })) delete drafts[target.key];
+    if (!changed_fields(target).length) return;
+    if (target.entry.preset && target.platform !== target.entry.platform && is_global_preset(target.entry)) {
+      const origin = target.entry.preset;
+      const id = origin.id || origin.name.slice(target.entry.platform.length + 1);
+      const next_name = `${target.platform}-${id}`;
+      const label = String(target.values.label || "").trim();
+      const preset = {
+        name: next_name,
+        ...(label && label !== next_name ? { label } : {}),
+        description: String(target.values.description || "").trim(),
+        model: target.values.model || "",
+        effort: target.values.effort || "",
+        service_tier: target.values.service_tier || "",
+        ...(target.values.system_prompt !== null && target.values.system_prompt !== undefined ? { system_prompt: target.values.system_prompt } : {}),
+        ...(target.values.portrait ? { portrait: target.values.portrait } : {}),
+      };
+      const action = origin.builtin_role === "senior_designer" ? "design-platform" : "switch-platform";
+      await bridge.save_presets({ action, source: origin.name, preset });
+      delete drafts[target.key];
+      bridge.notify("info", t("已更新专家「{name}」", { name: label || next_name }));
+      await nextTick();
+      const moved = props.entries.find((entry) => entry.preset?.name === next_name && (entry.preset.scope || "global") === "global");
+      if (moved && !target.member) focus.value = { kind: "entry", key: moved.key };
+      return;
     }
+    if (target.member) await bridge.save_expert_preset(target.name, undefined, { cwd: view.value.launch.workspace?.cwd || "" });
+    else if (await bridge.save_preset_values(save_target(target.entry), target.values, { cwd: view.value.launch.workspace?.cwd || "" })) delete drafts[target.key];
+  } catch (error) {
+    bridge.notify("error", t("预设未保存：{value1}", { value1: error.message }));
   } finally { saving.value = ""; }
 }
 

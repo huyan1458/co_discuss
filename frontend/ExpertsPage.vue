@@ -107,7 +107,54 @@ const values = computed(() => values_of(current.value));
 const EDITABLE = ["label", "description", "portrait", "system_prompt"];
 const changed = (entry) => Boolean(entry) && (entry.fresh || EDITABLE.some((field) => (values_of(entry)[field] ?? "") !== (source_values(entry)[field] ?? "")));
 const dirty = computed(() => changed(current.value));
-const lock = computed(() => current.value?.bundled ? t("随包顾问不能覆盖，请另存") : "");
+const lock = computed(() => "");
+
+// Bundled advisor official updates (only shown when local edits conflict with a new official version).
+const update_modal_open = ref(false);
+const update_diff = ref(null);
+const update_diff_loading = ref(false);
+const update_applying = ref("");
+const FIELD_LABELS = computed(() => ({
+  platform: t("平台"),
+  label: t("名称"),
+  description: t("描述"),
+  model: t("模型"),
+  effort: t("思考强度"),
+  service_tier: t("速度"),
+  portrait: t("形象"),
+  system_prompt: t("主卡提示词"),
+}));
+const current_update = computed(() => current.value?.preset?.bundled_update || null);
+async function open_update_diff() {
+  const entry = current.value;
+  if (!entry?.preset?.bundled_update || !available.value) return;
+  update_modal_open.value = true;
+  update_diff.value = null;
+  update_diff_loading.value = true;
+  try {
+    const result = await bridge.local_request("presets", { action: "bundled-update-diff", name: entry.preset.name });
+    update_diff.value = result?.diff || null;
+  } catch (error) {
+    bridge.notify("error", error.message);
+    update_modal_open.value = false;
+  } finally { update_diff_loading.value = false; }
+}
+async function apply_official_update(mode) {
+  const entry = current.value;
+  if (!entry?.preset || update_applying.value) return;
+  update_applying.value = mode;
+  try {
+    await bridge.save_presets({ action: "apply-bundled-update", name: entry.preset.name, mode });
+    if (mode === "overwrite") delete drafts[entry.key];
+    update_modal_open.value = false;
+    update_diff.value = null;
+    bridge.notify("info", mode === "keep"
+      ? t("已保留你的版本，不再提示这次官方更新。")
+      : t("已备份原文件并更新到官方新版。"));
+  } catch (error) {
+    bridge.notify("error", error.message);
+  } finally { update_applying.value = ""; }
+}
 
 // One quiet line under a name: the platform, with 顾问 in front for an advisor.
 const sub_label = (entry) => entry.kind === "advisor" ? `${t("顾问")} · ${bridge.default_name(entry.platform)}` : bridge.default_name(entry.platform);
@@ -262,7 +309,7 @@ const more_items = computed(() => {
     { label: t("另存为新专家"), icon: "i-lucide-copy-plus", disabled: Boolean(saving[entry.key]) || !available.value, onSelect: save_as },
     { label: t("导出"), icon: "i-lucide-download", disabled: !available.value, onSelect: export_current },
   ], [
-    { label: entry.bundled ? t("随包顾问不能删除") : t("删除专家"), icon: "i-lucide-trash-2", color: "error", disabled: entry.bundled || !available.value, onSelect: () => { removing.value = entry; } },
+    { label: t("删除专家"), icon: "i-lucide-trash-2", color: "error", disabled: !available.value, onSelect: () => { removing.value = entry; } },
   ]];
 });
 
@@ -447,6 +494,7 @@ const source_links = computed(() => {
               <CardPet v-else :platform="entry.platform" :icon="identity(entry.platform).icon" pace="roster" />
               <span class="experts-vignette" />
               <span class="experts-sign"><UAvatar :src="identity(entry.platform).icon" :text="identity(entry.platform).initials" :alt="entry.platform" size="3xs" class="channel-avatar" :class="identity(entry.platform).style" /></span>
+              <span v-if="entry.preset?.bundled_update" class="experts-update-dot" :title="t('有官方新版')" />
               <span class="experts-tile-name"><b>{{ values_of(entry).label || t("未命名") }}</b><small>{{ sub_label(entry) }}</small></span>
               <i class="experts-edge" />
             </button>
@@ -498,7 +546,10 @@ const source_links = computed(() => {
             <div class="experts-title">
               <input ref="name_input" class="experts-name" :value="values.label" :maxlength="MAX_LABEL" spellcheck="false" :placeholder="t('专家名称')" :aria-label="t('专家名称')"
                 @input="write('label', $event.target.value)" @keydown.enter.prevent="$event.target.blur()" />
-              <small v-if="!current.fresh" class="experts-sub" :title="sub_label(current)">{{ sub_label(current) }}</small>
+              <div v-if="!current.fresh" class="experts-sub-row">
+                <small class="experts-sub" :title="sub_label(current)">{{ sub_label(current) }}</small>
+                <button v-if="current_update && !is_trial" type="button" class="experts-update-chip" :title="t('查看与官方新版的差异')" @click="open_update_diff">{{ t("有新版") }}</button>
+              </div>
               <USelect v-if="current.fresh" :model-value="drafts[NEW_KEY].platform" :items="platforms" size="xs" class="experts-platform" :aria-label="t('平台')" @update:model-value="(value) => write('platform', value)" />
             </div>
             <div class="experts-about">
@@ -556,7 +607,7 @@ const source_links = computed(() => {
             </template>
             <template v-else-if="section === 'skills'">
               <p v-if="!skill_source || !available" class="experts-note">{{ !available ? t("连接本机服务后可读取技能与出处") : t("先保存这位专家，再给它加技能") }}</p>
-              <ExpertSkills v-else :source="skill_source" :readonly="current.bundled" :readonly-note="current.bundled ? t('随包顾问的技能只读，另存后可修改') : ''" :exclude="[SOURCES]" />
+              <ExpertSkills v-else :source="skill_source" :exclude="[SOURCES]" />
             </template>
           </div>
         </template>
@@ -568,6 +619,34 @@ const source_links = computed(() => {
     </div>
     <ConfirmDialog :open="Boolean(removing)" :title="t('删除专家「{name}」', { name: removing ? values_of(removing).label : '' })" :description="t('删除后将从预设列表中移除，已加入房间的成员不受影响。')"
       :confirm-label="t('删除')" danger @update:open="(value) => { if (!value) removing = null; }" @confirm="confirm_remove" />
+    <UModal v-model:open="update_modal_open" :title="t('官方顾问有新版')" :ui="{ content: 'max-w-2xl' }">
+      <template #body>
+        <p v-if="update_diff_loading" class="experts-note">{{ t("正在读取差异…") }}</p>
+        <div v-else-if="update_diff" class="experts-diff-body">
+          <p class="experts-note">{{ update_diff.legacy_base ? t("未找到旧版基线，当前版本与官方新版存在以下差异，默认保留你的本地版本。") : t("你和官方都改过以下内容，默认保留你的本地版本。") }}</p>
+          <section v-for="item in update_diff.fields" :key="item.key" class="experts-diff-item">
+            <h4>{{ FIELD_LABELS[item.key] || item.key }}</h4>
+            <div class="experts-diff-cols">
+              <div><span>{{ t("当前本地") }}</span><pre>{{ item.local || t("（空）") }}</pre></div>
+              <div><span>{{ t("官方新版") }}</span><pre>{{ item.official || t("（空）") }}</pre></div>
+            </div>
+          </section>
+          <section v-for="item in update_diff.skills" :key="item.path" class="experts-diff-item">
+            <h4>{{ t("技能文件：{path}", { path: item.path }) }}</h4>
+            <div class="experts-diff-cols">
+              <div><span>{{ t("当前本地") }}</span><pre>{{ item.missing_local ? t("（已删除）") : item.local }}</pre></div>
+              <div><span>{{ t("官方新版") }}</span><pre>{{ item.missing_official ? t("（已移除）") : item.official }}</pre></div>
+            </div>
+          </section>
+        </div>
+      </template>
+      <template #footer>
+        <div class="experts-diff-footer">
+          <UButton color="neutral" variant="soft" :label="t('保留我的')" :loading="update_applying === 'keep'" :disabled="Boolean(update_applying)" @click="apply_official_update('keep')" />
+          <UButton color="primary" :label="t('采用官方新版（先备份）')" :loading="update_applying === 'overwrite'" :disabled="Boolean(update_applying)" @click="apply_official_update('overwrite')" />
+        </div>
+      </template>
+    </UModal>
   </div>
 </template>
 
@@ -673,6 +752,18 @@ const source_links = computed(() => {
 .experts-field { display: flex; flex-direction: column; gap: 8px; }
 .experts-field > span { display: flex; align-items: baseline; gap: 8px; color: var(--ui-text-highlighted); font-size: 13.5px; font-weight: 650; }
 .experts-sub { color: var(--ui-text-dimmed); font-size: 12px; }
+.experts-sub-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.experts-update-dot { position: absolute; top: 7px; right: 7px; width: 8px; height: 8px; border-radius: 50%; background: var(--ui-warning, #f59e0b); box-shadow: 0 0 0 1.5px #14151a; }
+.experts-update-chip { height: 20px; padding: 0 8px; border-radius: 999px; background: color-mix(in srgb, var(--ui-warning, #f59e0b) 18%, transparent); color: var(--ui-warning, #d97706); font-size: 11px; font-weight: 650; }
+.experts-update-chip:hover { background: color-mix(in srgb, var(--ui-warning, #f59e0b) 28%, transparent); }
+.experts-diff-body { display: flex; flex-direction: column; gap: 14px; max-height: 60vh; overflow: auto; }
+.experts-diff-item h4 { margin: 0 0 6px; font-size: 12.5px; font-weight: 650; color: var(--ui-text-highlighted); }
+.experts-diff-cols { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.experts-diff-cols > div { min-width: 0; border-radius: 8px; border: 1px solid var(--ui-border); background: var(--ui-bg-elevated); padding: 8px 10px; }
+.experts-diff-cols span { display: block; margin-bottom: 4px; font-size: 11px; color: var(--ui-text-muted); }
+.experts-diff-cols pre { margin: 0; max-height: 180px; overflow: auto; white-space: pre-wrap; word-break: break-word; font-size: 12px; line-height: 1.5; }
+.experts-diff-footer { display: flex; justify-content: flex-end; gap: 8px; width: 100%; }
+@media (max-width: 640px) { .experts-diff-cols { grid-template-columns: 1fr; } }
 .experts-description { width: 100%; margin: 4px 0 0 -6px; padding: 4px 6px; border: 0; border-radius: 6px; outline: none; resize: none; field-sizing: content; min-height: 2lh; max-height: 6lh; background: transparent; color: var(--ui-text-toned); font: inherit; font-size: 13px; line-height: 1.6; }
 .experts-description:hover { background: var(--ui-bg-elevated); }
 .experts-views { display: flex; flex-direction: column; gap: 8px; }

@@ -28,7 +28,7 @@ const effort_items = name => {
   const regular = levels.filter(level => level !== PERSISTENT_EFFORT);
   const items = [{ label: t('CLI 默认'), value: "default" }, ...regular.map(level => ({ label: level, value: level }))];
   if (levels.includes(PERSISTENT_EFFORT)) {
-    items.push({ type: "separator" }, { label: t('∞ 持续推理'), value: PERSISTENT_EFFORT });
+    items.push({ type: "separator" }, { label: "Persistent", value: PERSISTENT_EFFORT });
   }
   return items;
 };

@@ -1755,6 +1755,7 @@
   "只读目录里的预设不能删除": "Presets in read-only folders cannot be deleted",
   "另存为新专家": "Save as new expert",
   "更新专家": "Update expert",
+  "已更新专家「{name}」": "Updated expert “{name}”",
   "删除专家": "Delete expert",
   "{count} 项未保存": "{count} unsaved",
   "收起档案": "Close profile",

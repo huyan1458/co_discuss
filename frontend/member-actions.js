@@ -152,11 +152,13 @@ export function member_efforts(draft, state) {
   const levels = state?.efforts || (!adapter?.models ? adapter?.efforts : null);
   if (!levels?.length) return [];
   const regular = levels.filter(level => level !== PERSISTENT_EFFORT);
-  const items = [{ label: t("默认强度"), value: "" }, ...regular.map(level => ({
+  const raw_default = state?.defaults?.effort || "";
+  const default_label = raw_default === PERSISTENT_EFFORT ? "Persistent" : (EFFORT_LABELS[raw_default] || raw_default);
+  const items = [{ label: default_label ? t("默认 · {value1}", { value1: default_label }) : t("默认强度"), value: "" }, ...regular.map(level => ({
     label: EFFORT_LABELS[level] || level, value: level,
   }))];
   if (levels.includes(PERSISTENT_EFFORT)) {
-    items.push({ label: t("∞ 持续推理"), value: PERSISTENT_EFFORT, persistent: true, separator: true });
+    items.push({ label: "Persistent", value: PERSISTENT_EFFORT, persistent: true, separator: true });
   }
   return items;
 }
