@@ -1,6 +1,6 @@
 {
   "manifest_version": 1,
-  "app_version": "0.7.53",
+  "app_version": "0.7.54",
   "min_shell_version": 1,
   "relay_protocol": 1,
   "files": {
@@ -450,8 +450,8 @@
       "type": "text/css; charset=utf-8"
     },
     "/modern.js": {
-      "sha256": "e877591d25408a3102e859a084c0406cac9f063f41e55275a2e786beb7de91f9",
-      "size": 5285877,
+      "sha256": "564a5085ec7e9afc6bd77d76c3aa9d8dec17dbf350df2120bbfa1107cae84351",
+      "size": 5286506,
       "type": "text/javascript; charset=utf-8"
     },
     "/office/assets/pptx-source-worker-559Vl2R3.mjs": {
@@ -1975,5 +1975,5 @@
       "type": "text/javascript; charset=utf-8"
     }
   },
-  "signature": "itIho-h4_MNmCVlflClChXD_KRoppIVkxeEv80QrEf3B6QaZctRxfrksI9DT4c8UvlXW9-FEy8UspxU3PG4EBQ"
+  "signature": "wAyY7ARkmmwyk6yCTKc4CzPq4cByGoB5RmsRLZp70XJUjU-h-vyFLRuGwo6c_cKelwnXFMQ9oWwsk4tAPz1oAw"
 }

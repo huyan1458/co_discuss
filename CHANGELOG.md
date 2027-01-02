@@ -2,6 +2,11 @@
 
 This changelog records major changes by npm package version. Entries before 0.5.0 cover selected milestones. The Chinese edition is available in `CHANGELOG.zh-CN.md`. The version number at the top left of the website links to the changelog.
 
+## 0.7.54 (2027-01-02 15:57)
+
+- Changed: Moved “Reply” and “Retract” into the “…” menu on desktop message cards for a cleaner action bar.
+- Changed: Added success, warning, and danger theme color variables for embedded HTML visuals across light and dark modes.
+
 ## 0.7.53 (2027-01-01 20:20)
 
 - Fixed: Fixed an issue after computer restarts where the local discussion service could fail to start and leave messages stuck on “Waking up”.
