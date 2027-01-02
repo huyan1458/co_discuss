@@ -26,6 +26,7 @@ import { active_workflow } from "../frontend/workflow-state.js";
 import { answer_stages, close_deploy, confirm_deploy, deploy_source, direct_stage_preview, generate_site_password, legacy_stage_entry, valid_site_password, load_room_sites, merge_answer_files, open_deploy, resolve_staged_entry, sites_state } from "../frontend/sites.js";
 import { compare_versions, version_mismatch_notice } from "../frontend/version-notice.js";
 import { member_protection, paused_reason } from "../frontend/external-guests.js";
+import { local_service_issue } from "../frontend/service-health.js";
 import { account_peaks, cell_text, member_quota, ordered_lines, pinned_lines, profile_quota, quota_line, quota_peak,
   quota_rows, quota_state, quota_text, quota_title, remaining_fraction } from "../frontend/quota.js";
 import { build_default_share_copy, encode_cover, resolve_share_copy, share_card_diagnostic } from "../frontend/share-card.js";
@@ -5150,7 +5151,7 @@ function free_card_fixture({ messages = [], members = [], executions = [], reque
     setInterval: callback => { timers.set(++timer_id, callback); return timer_id; }, clearInterval: id => timers.delete(id),
     bridge: { request: async () => ({ notes: [] }) }, line_marks: () => ({ badges: [], edge: "" }),
     is_moss: ref(false), is_group_window: ref(false), experience_owner: ref(false),
-    proactive_requests: ref(new Set()), member_protection, guest_state: ref(null) });
+    proactive_requests: ref(new Set()), member_protection, local_service_issue, can_retract: () => false, guest_state: ref(null) });
   const busy_start = discussion_source.indexOf("const free = computed(");
   const busy_end = discussion_source.indexOf("/** Late text is owner-only", busy_start);
   vm.runInContext(`${discussion_source.slice(busy_start, busy_end)}\nglobalThis.cards = { busy: free_busy, working: free_working, now: free_now };`, context);
@@ -5310,6 +5311,34 @@ test("an interrupted requeued request hides its ghost waking card only behind a 
   });
   assert.deepEqual([...f_route.state.layout.value].map(item => item.id), [1, "stopped-5746", "queued-6230", 2]);
   assert.equal(f_route.state.layout.value.find(item => item.id === "queued-6230").text, "正在唤醒");
+});
+
+test("queued runner card surfaces local discussion service errors instead of waking forever", async () => {
+  const member = { id: 9, name: "Gemini", access: "runner", status: "active", adapter: "antigravity_cli", pending: 1, execution: null };
+  const pending = { id: 6235, member_id: 9, message_id: 1, status: "pending", execution_id: null, purpose: "ask",
+    created_at: 1000, layout_after: 1, layout_at: 1000, retried: false, next_batch: true };
+  const f = free_card_fixture({
+    messages: [{ id: 1, author: "用户", created_at: 1000 }],
+    members: [member], executions: [], requests: [pending],
+  });
+  assert.equal(f.state.layout.value.find(item => item.id === "queued-6235").text, "正在唤醒");
+
+  f.view.launch = {
+    available: true,
+    service_health: { state: "stale_lock", healthy: false, reused: true, lock_pid: 19980 },
+  };
+  await nextTick();
+  assert.match(f.state.layout.value.find(item => item.id === "queued-6235").text, /PID 19980/);
+
+  f.view.launch = {
+    available: true,
+    service_health: { state: "stalled", healthy: false, stale_seconds: 120 },
+  };
+  await nextTick();
+  assert.match(f.state.layout.value.find(item => item.id === "queued-6235").text, /120 秒无响应/);
+
+  assert.equal(local_service_issue({ available: true, service_health: { state: "healthy", healthy: true } }), null);
+  assert.equal(local_service_issue({ available: false, service_health: { state: "stopped", healthy: false } }), null);
 });
 
 test("undeliverable requests share next_batch dedupe and layout_at ordering, quiet checkins require their notice, and host failure wakes keep the failed card visible", async () => {

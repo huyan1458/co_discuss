@@ -28,6 +28,7 @@ import MossWindowList, { preload_moss_windows } from "./MossWindowList.vue";
 import WorkflowOverview from "./WorkflowOverview.vue";
 import { is_moss_room, moss_avatar, moss_bot_name, moss_group_title, moss_group_window, remember_moss_window, room_attention, use_moss_scope } from "./moss.js";
 import { failure_dismissed, wait_ended } from "./room-seen.js";
+import { local_service_issue } from "./service-health.js";
 import ExecutionTimeline from "./ExecutionTimeline.vue";
 import EventLog from "./EventLog.vue";
 import ProjectFiles from "./ProjectFiles.vue";
@@ -262,6 +263,7 @@ const rail_toggles = computed(() => rail_inline.value && !file_preview.dock_widt
 const info_label = computed(() => rail_toggles.value && (order_mode || invited_page.value || view.value.tab === "discussion") ? (rail_collapsed.value ? t("展开房间概览") : t("收起房间概览")) : steward_room.value ? t("派出的工作") : t("讨论进度"));
 const LIVE_EXECUTION = ["dispatched", "started"];
 const STATUS_AVATARS = 4;
+const service_issue = computed(() => local_service_issue(view.value.launch));
 /** Who is working right now, or why the idle room wants the user; lamp colour always matches the label. */
 const work_status = computed(() => {
   // A room shown from its directory entry until its full view arrives: the entry says only whether anyone is working.
@@ -271,8 +273,11 @@ const work_status = computed(() => {
   const listed_only = !room.value?.free || (room.value.cached_view && !cached_working.length);
   if (room.value && listed_only && room.value.running) return { tone: "primary", text: t("执行中"), members: [], title: t("执行中") };
   const working = listed_only ? [] : cached_working.length ? cached_working : (room.value.free.members || []).filter(busy);
+  const service_blocked = (member) => Boolean(service_issue.value && member.pending && member.access === "runner"
+    && !LIVE_EXECUTION.includes(member.execution?.status) && !member.held_until);
   const state = (member) => member.execution?.stale ? t("等待接入程序续租")
     : member.pending && member.adopt_error && !LIVE_EXECUTION.includes(member.execution?.status) ? t("无法投递")
+    : service_blocked(member) ? service_issue.value.short
     : LIVE_EXECUTION.includes(member.execution?.status) ? t("执行中") : t("待投递");
   if (!working.length) {
     const entry = room.value?.free && Object.hasOwn(room.value, "attention")
@@ -291,13 +296,18 @@ const work_status = computed(() => {
     return { tone: "neutral", text: t("空闲"), members: [], title: t("空闲") };
   }
   const waiting_renewal = working.some((member) => member.execution?.stale);
-  const has_error = working.some((member) =>
+  const has_service_block = working.some(service_blocked);
+  const has_error = has_service_block || working.some((member) =>
     member.pending && member.adopt_error && !LIVE_EXECUTION.includes(member.execution?.status));
   // Grace-period renewal is amber, matching the card and right rail; red is kept for real delivery errors.
   const tone = has_error ? "error" : waiting_renewal ? "warning" : "primary";
   const text = working.length === 1 ? `${bridge.display_name(working[0].name)} ${state(working[0])}`
+    : has_service_block && !working.some((member) => LIVE_EXECUTION.includes(member.execution?.status)) ? service_issue.value.short
     : waiting_renewal ? t("等待接入程序续租") : t("{count} 位执行中", { count: working.length });
-  return { tone, text, members: working.slice(0, STATUS_AVATARS), title: working.map((member) => `${bridge.display_name(member.name)} ${state(member)}`).join("\n") };
+  const title = has_service_block
+    ? `${service_issue.value.detail}\n${working.map((member) => `${bridge.display_name(member.name)} ${state(member)}`).join("\n")}`
+    : working.map((member) => `${bridge.display_name(member.name)} ${state(member)}`).join("\n");
+  return { tone, text, members: working.slice(0, STATUS_AVATARS), title };
 });
 /** Card kinds the transcript filter offers; ChannelDiscussion recognises each value. */
 const CARD_FILTERS = [

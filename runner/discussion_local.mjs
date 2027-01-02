@@ -9,8 +9,8 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 
 import { atomic_json } from './files.mjs';
-import { acquire_lock } from './discussion_runner.mjs';
-import { assert_shared_home, main as service_main, service_home, service_pid, service_ready, service_stopped_by_user, start_service } from './discussion_service.mjs';
+import { acquire_lock, kill_process_tree, process_command_line, read_runner_lock, runner_pid_alive, terminate_runner_lock } from './discussion_runner.mjs';
+import { assert_shared_home, main as service_main, service_health, service_home, service_pid, service_stopped_by_user, start_service } from './discussion_service.mjs';
 import { detect_python, local_settings } from './discussion_setup.mjs';
 import { unlink_machine } from './remote_launch.mjs';
 import { tone } from './discussion_tui.mjs';
@@ -149,17 +149,21 @@ export async function bind_machine(home, origin, setup_key, { queue_only = false
   return link.id;
 }
 
-/** Read the website supervisor's lock and last startup receipt. */
+/** Read the website supervisor's lock, last startup receipt, and discussion service health. */
 export function local_status(home = service_home()) {
   const directory = join(home, 'local');
   const pid = service_pid(directory);
   const path = join(directory, 'status.json');
   const status = existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : {};
   const website_running = Boolean(pid && pid === status.pid && status.ready);
-  const service = service_pid(home);
+  const health = service_health(home);
+  const service = health.pid;
+  const unhealthy_reason = health.state === 'stalled' || health.state === 'stale_lock' ? health.reason : undefined;
   return { ...status, ready: website_running, website_pid: website_running ? status.website_pid : 0,
-    website_running, running: website_running && service_ready(home, service), service_pid: service,
-    service_error: service ? undefined : status.service_error, pid, home };
+    website_running, running: website_running && health.healthy, service_pid: service,
+    service_state: health.state, service_health: health,
+    service_error: health.healthy ? undefined : (unhealthy_reason || (service ? undefined : status.service_error)),
+    pid, home };
 }
 
 /** Wait for this Python child to bind, rather than trusting another process on the same port. */
@@ -219,8 +223,10 @@ let revived_at = 0;
  */
 async function requested_service(home, status, owned_service) {
   const path = join(home, 'local', 'start.request');
+  const health = service_health(home);
+  const alive_or_starting = health.healthy || health.state === 'starting';
   if (existsSync(path)) unlinkSync(path);
-  else if (service_pid(home) || service_stopped_by_user(home) || Date.now() - revived_at < SERVICE_REVIVE_MS) return owned_service;
+  else if (alive_or_starting || service_stopped_by_user(home) || Date.now() - revived_at < SERVICE_REVIVE_MS) return owned_service;
   revived_at = Date.now();
   const status_path = join(home, 'local', 'status.json');
   try {
@@ -355,14 +361,29 @@ export function restart_reason(home = service_home()) {
   return null;
 }
 
-/** Stop the supervisor and any discussion service, retaining the database and user configuration. */
+/** Stop the supervisor and any discussion service, recovering from stale locks or hung processes. */
 async function stop_local(home) {
-  if (local_status(home).pid) {
-    atomic_json(join(home, 'local', 'stop.request'), { requested_at: Date.now() });
-    for (let waited = 0; waited < STOP_WAIT_MS && local_status(home).pid; waited += POLL_MS) await sleep(POLL_MS);
+  const directory = join(home, 'local');
+  await terminate_runner_lock(directory, { force: false });
+  const initial = local_status(home);
+  if (initial.pid) {
+    const owner_pid = initial.pid, website_pid = initial.website_pid;
+    const stop_path = join(directory, 'stop.request');
+    atomic_json(stop_path, { requested_at: Date.now() });
+    for (let waited = 0; waited < STOP_WAIT_MS && (local_status(home).pid || runner_pid_alive(owner_pid) || (website_pid && runner_pid_alive(website_pid))); waited += POLL_MS) {
+      await sleep(POLL_MS);
+    }
+    if (local_status(home).pid || runner_pid_alive(owner_pid)) {
+      await terminate_runner_lock(directory, { force: true, expected_script: 'discussion_local.mjs' });
+      if (website_pid && runner_pid_alive(website_pid)
+          && process_command_line(website_pid).toLowerCase().includes('server.py')) {
+        kill_process_tree(website_pid);
+      }
+      rmSync(stop_path, { force: true });
+    }
     if (local_status(home).pid) throw new Error(t('本机服务尚未停止，请查看 local/supervisor.log'));
   }
-  if (service_pid(home)) await service_main(['stop'], () => {});
+  if (service_pid(home) || read_runner_lock(home) !== null) await service_main(['stop'], () => {});
   return local_status(home);
 }
 

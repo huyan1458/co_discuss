@@ -911,5 +911,12 @@
   "目标路径不是文件夹": "The target path is not a folder.",
   "迁移时新旧工作区目录不能互相嵌套": "The old and new workspace folders cannot be nested inside each other when migrating.",
   "目标目录已存在同名项：{name}，请更换空目录或选择仅对新房间生效": "An item named {name} already exists in the target folder. Choose an empty folder or apply to new rooms only.",
-  "工作区目录不存在：{path}": "Workspace folder does not exist: {path}"
+  "工作区目录不存在：{path}": "Workspace folder does not exist: {path}",
+  "讨论服务无响应": "Discussion service unresponsive",
+  "服务锁过期": "Stale service lock",
+  "讨论服务已停止": "Discussion service stopped",
+  "讨论服务已 {seconds} 秒无响应，点“重启”即可恢复": "Discussion service has not responded for {seconds}s; click Restart to recover",
+  "检测到过期的服务锁（PID {pid} 已被其他程序复用），点“重启”即可恢复": "Stale service lock detected (PID {pid} was reused by another program); click Restart to recover",
+  "讨论服务异常退出并遗留了旧锁文件，点“重启”即可恢复": "The discussion service exited unexpectedly and left a stale lock file; click Restart to recover",
+  "讨论服务已手动停止，点“重启”即可恢复": "Discussion service was stopped manually; click Restart to resume"
 }

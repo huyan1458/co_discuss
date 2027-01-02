@@ -113,7 +113,11 @@ function website_cli(args) {
 function print_result(result) {
   const lines = [];
   if (typeof result.running === 'boolean') {
-    lines.push(result.running ? t('讨论服务{value1}（PID {value2}）', { value1: result.ready === false ? t('尚未确认就绪') : t('运行中'), value2: result.pid }) : t('讨论服务未运行'));
+    if (!result.healthy && (result.state === 'stalled' || result.state === 'stale_lock') && result.reason) {
+      lines.push(result.reason);
+    } else {
+      lines.push(result.running ? t('讨论服务{value1}（PID {value2}）', { value1: result.ready === false ? t('尚未确认就绪') : t('运行中'), value2: result.pid }) : t('讨论服务未运行'));
+    }
   }
   if (result.home) lines.push(t('服务目录：{value1}', { value1: result.home }));
   if (result.configs) lines.push(t('已登记 {value1} 个房间', { value1: result.configs.length }), ...result.configs);

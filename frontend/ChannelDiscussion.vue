@@ -64,6 +64,7 @@ import QuestionAnswerCard from "./QuestionAnswerCard.vue";
 import ConfirmDialog from "./ConfirmDialog.vue";
 import MemberTextDialog from "./MemberTextDialog.vue";
 import { room_image_mode } from "./use-discussion.js";
+import { local_service_issue } from "./service-health.js";
 import { cached_media_settings, read_media_settings } from "./ImageService.vue";
 import TokenUsage from "./TokenUsage.vue";
 import { computed, h, inject, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from "vue";
@@ -1197,6 +1198,7 @@ const free_queued = computed(() => {
     && !(request.purpose === "route" && routing_messages.value.has(request.message_id) && !scheduler_decisions.value.get(request.message_id)?.length));
   const has_batch = new Set(visible.filter((request) => request.next_batch).map((request) => request.member_id));
   const posted = new Map((view.value.messages || []).map((message) => [message.id, message]));
+  const service_issue = local_service_issue(view.value.launch);
   const cards = visible.map((request) => {
       const member = members.get(request.member_id);
       const busy = ["dispatched", "started"].includes(member.execution?.status);
@@ -1207,16 +1209,20 @@ const free_queued = computed(() => {
       // The same states as the member's line in the side panel: a manual member is not woken by the runner, and one
       // out of quota is not delivered to until it recovers.
       const paused = member_protection(guest_state.value, member, view.value.launch?.room_models?.room_id === room.value?.id ? view.value.launch.room_models : null)?.paused;
+      const service_blocked = Boolean(service_issue && !paused && member.access !== "manual"
+        && !member.quota_until && !busy && !waits_batch && !later && !member.held_until);
       const text = paused ? t('暂停接单：外部用户在场，保守档下不投递；对方离开或切到信任档后再处理')
         : member.access === "manual" ? t('等它在自己的会话里接入')
         : member.quota_until ? t('额度已用尽，预计 {time} 恢复', { time: format_clock_time(member.quota_until * 1000, { hour: "2-digit", minute: "2-digit" }) })
         : busy ? t('排队中：等当前执行结束')
         : waits_batch ? t('排队中：等上一轮结束')
         : later ? (in_batch ? t('将和上一条一起处理') : t('排队中：等上一轮结束'))
-        : member.held_until ? t('排队中：等上一轮结束') : t('正在唤醒');
+        : member.held_until ? t('排队中：等上一轮结束')
+        : service_blocked ? service_issue.detail : t('正在唤醒');
       const queued_at = request.layout_at ?? request.created_at;
       const message = posted.get(request.message_id);
       return { id: `queued-${request.id}`, author: member.name, member_id: member.id, queued: true, slot_card: true, text,
+        service_warning: service_blocked,
         compact_queue: busy && member.access !== "manual" && !member.quota_until, created_at: queued_at, request_message_id: request.message_id,
         send_mode: busy ? busy_send_mode(member.name) : "", owner_message: Boolean(message && can_retract(message)),
         layout_after: request.layout_after ?? request.message_id, layout_at: queued_at, layout_slot: request.layout_slot, marks: line_marks(member.name, null) };
@@ -1468,7 +1474,7 @@ function replaced_title(replaced) {
  * Silence while a command runs is expected, so it is named as such instead of a possible hang.
  */
 function working_status(message, now) {
-  if (message.stale) return { text: message.text, live: false, warning: true };
+  if (message.stale || message.service_warning) return { text: message.text, live: false, warning: true };
   // Data shown after the page was hidden or offline may be old; silence counts only up to when it was last current.
   const observed = view.value.observed_until ? Math.min(now, Math.floor(view.value.observed_until / 1000)) : now;
   const silent = Math.max(0, observed - (message.activity_at || message.created_at));
@@ -5811,7 +5817,7 @@ function message_actions(message) {
   const link_item = view.value.share ? [] : [{ label: t('复制链接'), icon: "i-lucide-link", onSelect: () => copy_message(message) }];
   if (narrow.value) {
     return [[
-      ...(view.value.share ? [] : [{ label: t('回复'), icon: "i-lucide-corner-up-left", onSelect: () => reply_to(message) }]),
+      ...(view.value.share ? [] : [{ label: t('回复'), icon: "i-lucide-message-square-reply", onSelect: () => reply_to(message) }]),
       ...(message.text && !message.withdrawn ? [{ label: t('复制正文'), icon: "i-lucide-copy", onSelect: () => act('copy', message.text) }] : []),
       ...link_item,
       ...private_item,
@@ -6932,7 +6938,7 @@ function copy_message(message) { act("copy", `${view.value.room_site}/r/${room.v
             </div></div></div>
           </template>
           <div class="channel-working-main">
-            <LiveClock :message="message" v-slot="{ now, work }"><span v-for="status in [working_status(work, now)]" :key="message.id" class="channel-working-status" :class="{ 'channel-working-warning': status.warning }" role="status" :title="shows_progress(message) ? (message.waiting ? message.text : status.text) : t('此接入方式看不到进度，可在原窗口查看')">
+            <LiveClock :message="message" v-slot="{ now, work }"><span v-for="status in [working_status(work, now)]" :key="message.id" class="channel-working-status" :class="{ 'channel-working-warning': status.warning, 'is-multiline': work.service_warning }" role="status" :title="shows_progress(message) ? (message.waiting ? message.text : status.text) : t('此接入方式看不到进度，可在原窗口查看')">
               <span v-if="message.waiting">{{ message.text }}</span>
               <template v-else-if="status.live">
                 <span :class="{ 'channel-working-status-full': status.short }"><WorkingText :text="status.text" :seed="message.author" :beat="work.activity_at" :silent="now - (work.activity_at || message.created_at)" dots :muted="!shows_progress(message)" /></span>
@@ -7206,7 +7212,7 @@ function copy_message(message) { act("copy", `${view.value.room_site}/r/${room.v
           <template #header><div data-slot="header" class="channel-message-actions"><div class="channel-message-stack"><div class="channel-message-toolbar">
             <!-- "…" heads the column on desktop (order: -1) and closes the row on touch/narrow screens; retract closes the desktop column (order: 1). -->
             <button v-if="message.text && !message.withdrawn" type="button" class="channel-toolbar-key" :title="t('复制正文')" :aria-label="t('复制正文')" @click="act('copy', message.text)"><svg aria-hidden="true" role="img" class="iconify iconify--lucide" width="1em" height="1em" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2"><rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></g></svg></button>
-            <button v-if="!is_share" type="button" class="channel-toolbar-key" :title="t('回复')" :aria-label="t('回复 #{value1}', { value1: message.id })" @click="reply_to(message)"><svg aria-hidden="true" role="img" class="iconify iconify--lucide" width="1em" height="1em" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2"><path d="M20 20v-7a4 4 0 0 0-4-4H4"/><path d="M9 14L4 9l5-5"/></g></svg></button>
+            <button v-if="!is_share" type="button" class="channel-toolbar-key" :title="t('回复')" :aria-label="t('回复 #{value1}', { value1: message.id })" @click="reply_to(message)"><svg aria-hidden="true" role="img" class="iconify iconify--lucide" width="1em" height="1em" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2"><path d="M22 17a2 2 0 0 1-2 2H6.828a2 2 0 0 0-1.414.586l-2.202 2.202A.71.71 0 0 1 2 21.286V5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2z"/><path d="m10 8l-3 3l3 3"/><path d="M17 14v-1a2 2 0 0 0-2-2H7"/></g></svg></button>
             <button v-if="card.can_branch && message.author !== '用户'" type="button" class="channel-toolbar-key" :title="t('从这里分支')" :aria-label="t('从这里分支')" @click="act('fork_room', message.id)"><svg aria-hidden="true" role="img" class="iconify iconify--lucide" width="1em" height="1em" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2"><path d="M15 6a9 9 0 0 0-9 9V3"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/></g></svg></button>
             <button v-if="card.can_take_back && !card.editing" type="button" class="channel-toolbar-key" :title="t('从这里回退')" :aria-label="t('从消息 #{value1} 回退', { value1: message.id })" aria-expanded="false" @click="start_edit(message)"><UIcon name="i-lucide-history" aria-hidden="true" /></button>
             <button v-if="card.can_retract && !card.editing" type="button" class="channel-toolbar-key channel-retract-key" :disabled="card.retracting" :title="t('撤回')" :aria-label="t('撤回 #{value1}', { value1: message.id })" @click="retract(message.id)"><UIcon :name="card.retracting ? 'i-lucide-loader-circle' : 'i-lucide-undo-2'" :class="{ 'animate-spin': card.retracting }" aria-hidden="true" /></button>

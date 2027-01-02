@@ -65,7 +65,7 @@ import { skill_digest } from './discussion_skills.mjs';
 import { transfer_workflow, bound_workflow, room_workflow_store, assert_workflow_enabled, bind_room_workflow, delete_workflow, get_workflow, list_workflows, load_room_workflow, parse_workflow_draft, preview_workflow, rename_workflow, save_workflow, set_workflow_disabled, workflow_cards, workflow_directory, workflow_revision, workflow_member_list, WORKFLOW_ID_PATTERN,
   card_folder, expert_disk_key, CARD_ID_PATTERN, expert_skills, experts_home, load_room_workflow as load_workflow_for_cards, parse_markdown, serialize_markdown, SKILL_FILE,
   SKILL_NAME_PATTERN, SKILLS_DIRECTORY, workflow_part_files, write_workflow_part_file, delete_workflow_part_file } from './workflows.mjs';
-import { assert_shared_home, CONNECTION_FIELDS, configuration_snapshot, phone_link, read_registry, registered_identity, register_room, ROOM_TOKENS_HEADER, service_home, service_pid, start_service } from './discussion_service.mjs';
+import { assert_shared_home, CONNECTION_FIELDS, configuration_snapshot, phone_link, read_registry, registered_identity, register_room, ROOM_TOKENS_HEADER, service_health, service_home, service_pid, start_service } from './discussion_service.mjs';
 import { own_website, site_fetch } from './entry_client.mjs';
 import { authorize_daemon, DAEMON_ACTIONS, DAEMON_LIMITS, daemon_request, daemon_revision } from './room_daemons.mjs';
 import { channel_locale, t, with_channel_locale } from './i18n.mjs';
@@ -794,7 +794,8 @@ export async function room_models(home, raw, { read_defaults = profile => cached
     image_generation: Boolean(config.image_generation), image_mode: config.image_mode ?? 'api', image_configured: image_settings(home).configured,
     native_image_configured: native_image_platforms(home).length > 0,
     model_specialist: config.model_specialist || '', model_generation: Boolean(config.model_generation), model_configured: model_configured(home),
-    video_generation: Boolean(config.video_generation), video_configured: video_settings(home).configured };
+    video_generation: Boolean(config.video_generation), video_configured: video_settings(home).configured,
+    service_health: service_health(home) };
 }
 
 /**
@@ -9283,6 +9284,7 @@ export async function launch_main(args = process.argv.slice(2), input_text, retu
       Object.assign(result, { room_templates: templates, default_room_template_id: default_id });
     }
     result.schedule_timezone ??= '';
+    result.service_health = service_health(home);
     result.host_experience = experience_view(home, experience_state(result));
     delete result.host_strategies;
     delete result.strategy_trials;

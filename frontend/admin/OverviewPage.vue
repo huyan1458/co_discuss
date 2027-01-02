@@ -13,6 +13,34 @@ import { t } from '../i18n.js';
 
 const { state, reload, notify, refreshed, updating } = inject("panel");
 const service = computed(() => state.value.service || {});
+const service_view = computed(() => {
+  const s = service.value;
+  if (s.running) {
+    return { tag_class: "is-green", icon: "i-lucide-check", label: t("运行中"), can_control: true,
+      sub: s.error || t("本机网站与讨论服务 · 数据目录 {value1}", { value1: s.home }) };
+  }
+  if (s.service_state === "stalled") {
+    const seconds = Number(s.stale_seconds) || 90;
+    return { tag_class: "is-red", icon: "i-lucide-circle-alert", label: t("讨论服务无响应"), can_control: true,
+      sub: t("讨论服务已 {seconds} 秒无响应，点“重启”即可恢复", { seconds }) };
+  }
+  if (s.service_state === "stale_lock") {
+    const sub = s.reused_lock && s.lock_pid
+      ? t("检测到过期的服务锁（PID {pid} 已被其他程序复用），点“重启”即可恢复", { pid: s.lock_pid })
+      : t("讨论服务异常退出并遗留了旧锁文件，点“重启”即可恢复");
+    return { tag_class: "is-red", icon: "i-lucide-circle-alert", label: t("服务锁过期"), can_control: true, sub };
+  }
+  if (s.website) {
+    const sub = s.error || (s.stopped_by_user
+      ? t("讨论服务已手动停止，点“重启”即可恢复")
+      : t("启动后才能在房间里唤醒本机的 AI 成员"));
+    return { tag_class: s.error ? "is-red" : "is-amber", icon: s.error ? "i-lucide-circle-alert" : "i-lucide-minus",
+      label: s.stopped_by_user ? t("讨论服务已停止") : t("讨论服务未就绪"), can_control: true, sub };
+  }
+  return { tag_class: s.error ? "is-red" : "is-gray", icon: s.error ? "i-lucide-circle-alert" : "i-lucide-minus",
+    label: t("已停止"), can_control: false,
+    sub: s.error || t("启动后才能在房间里唤醒本机的 AI 成员") };
+});
 const libreoffice = computed(() => state.value.libreoffice || {});
 async function copy_install_command() {
   try { await navigator.clipboard.writeText(libreoffice.value.install_command); notify("info", t('已复制')); }
@@ -181,13 +209,13 @@ async function ensure_panel_schedule_timezone() {
       <div class="panel-row service-row">
         <div class="panel-tile"><UIcon name="i-lucide-server" /></div>
         <div class="panel-main">
-          <div class="panel-title">{{ t('共议服务') }} <span class="panel-tag" :class="service.running ? 'is-green' : service.website ? 'is-amber' : 'is-gray'">
-              <UIcon :name="service.running ? 'i-lucide-check' : 'i-lucide-minus'" />{{ service.running ? t('运行中') : service.website ? t('讨论服务未就绪') : t('已停止') }}</span></div>
-          <span class="panel-sub">{{ service.error || (service.running ? t('本机网站与讨论服务 · 数据目录 {value1}', { value1: service.home }) : t('启动后才能在房间里唤醒本机的 AI 成员')) }}</span>
+          <div class="panel-title">{{ t('共议服务') }} <span class="panel-tag" :class="service_view.tag_class">
+              <UIcon :name="service_view.icon" />{{ service_view.label }}</span></div>
+          <span class="panel-sub">{{ service_view.sub }}</span>
         </div>
         <div class="panel-side">
-          <template v-if="service.website || service.running">
-            <button v-if="service.url" type="button" class="panel-button is-outline is-small" @click="open_site"><UIcon name="i-lucide-external-link" />{{ t('打开网站') }}</button>
+          <template v-if="service_view.can_control">
+            <button v-if="service.url && service.website" type="button" class="panel-button is-outline is-small" @click="open_site"><UIcon name="i-lucide-external-link" />{{ t('打开网站') }}</button>
             <button type="button" class="panel-button is-plain is-small" :disabled="Boolean(busy)" :title="t('进行中的执行会中断，随后在原会话里续跑')" @click="run('restart', t('共议服务已重启'))">
               <UIcon :name="busy === 'restart' ? 'i-lucide-loader' : 'i-lucide-rotate-cw'" :class="{ 'animate-spin': busy === 'restart' }" />{{ t('重启') }}</button>
             <button type="button" class="panel-button is-plain is-small is-danger" :disabled="Boolean(busy)" :title="t('本机网站与讨论服务都会停止')" @click="run('stop', t('共议服务已停止'))">

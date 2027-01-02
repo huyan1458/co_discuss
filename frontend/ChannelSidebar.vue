@@ -12,6 +12,7 @@ import { is_moss_room, last_moss_window, moss_avatar as moss_picture, moss_windo
 import { is_unread, mark_read } from "./room-seen.js";
 import { t } from "./i18n.js";
 import { is_trial_mode } from "./trial-mode.js";
+import { local_service_issue } from "./service-health.js";
 import { order_mode } from "./order/order-mode.js";
 import OrderRecords from "./order/OrderRecords.vue";
 
@@ -109,6 +110,7 @@ const account_status = computed(() => {
   if (!admin.registered) return t("设置管理员账号");
   return admin.logged_in ? "" : t("未登录 · 点击登录");
 });
+const service_issue = computed(() => local_service_issue(view.value.launch));
 
 </script>
 
@@ -146,7 +148,7 @@ const account_status = computed(() => {
   <footer class="channel-sidebar-footer">
     <button type="button" class="channel-self-button" :disabled="is_trial" :aria-label="is_trial ? bridge.display_name(author) : (t('账号与设置：{name}', { name: bridge.display_name(author) }) + (account_status ? t('，') + account_status : ''))" @click="!is_trial && emit('settings')">
       <UAvatar :src="bridge.identities[author]?.icon" :text="bridge.identities[author]?.initials" :alt="bridge.display_name(author)" size="sm" class="channel-avatar" :class="bridge.identities[author]?.style" />
-      <span class="channel-self"><strong>{{ bridge.display_name(author) }}</strong><span class="channel-connection" :class="{ 'is-action': !is_trial && account_status }"><span :class="{ connected: view.connected, 'is-connecting': !view.connected && (view.reconnecting || view.rooms_loading) }" :title="view.connected ? t('网站已连接') : t('网站未连接')"></span>{{ is_trial ? t("试用模式") : (account_status || (view.connected ? t('网站已连接') : view.reconnecting ? t('正在重新连接…') : view.rooms_loading ? t('正在连接…') : t('网站未连接'))) }}</span></span>
+      <span class="channel-self"><strong>{{ bridge.display_name(author) }}</strong><span class="channel-connection" :class="{ 'is-action': !is_trial && account_status }" :title="!is_trial && !account_status && view.connected && service_issue ? service_issue.detail : undefined"><span :class="{ connected: view.connected && !service_issue, 'is-connecting': !view.connected && (view.reconnecting || view.rooms_loading) }" :title="view.connected ? (service_issue ? service_issue.detail : t('网站已连接')) : t('网站未连接')"></span>{{ is_trial ? t("试用模式") : (account_status || (view.connected ? (service_issue ? service_issue.short : t('网站已连接')) : view.reconnecting ? t('正在重新连接…') : view.rooms_loading ? t('正在连接…') : t('网站未连接'))) }}</span></span>
     </button>
     <UTooltip v-if="!view.connected && !is_trial" :text="t('重新连接')"><UButton icon="i-lucide-refresh-cw" color="neutral" variant="ghost" size="sm" class="channel-icon-button" :aria-label="t('重新连接网站')" :loading="view.reconnecting" @click="bridge.reconnect()" /></UTooltip>
     <UTooltip v-if="!is_trial" :text="t('设置')"><UButton icon="i-lucide-settings-2" color="neutral" variant="ghost" size="sm" class="channel-icon-button" :aria-label="t('设置')" @click="emit('settings')" /></UTooltip>

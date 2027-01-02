@@ -1,6 +1,6 @@
 import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
-import { runner_pid_alive } from './discussion_runner.mjs';
+import { runner_lock_owner_alive } from './discussion_runner.mjs';
 import { account_space } from './account_space.mjs';
 import { join } from 'node:path';
 import { randomBytes, createHash } from 'node:crypto';
@@ -242,7 +242,7 @@ function stale_lock(path) {
     const current = lstatSync(path,{throwIfNoEntry:false});
     return current?.ino === stat.ino && Date.now() - current.mtimeMs > 30000;
   }
-  return !runner_pid_alive(pid);
+  return !runner_lock_owner_alive(path, pid);
 }
 
 function recover_lock(dir, path) {

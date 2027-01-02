@@ -149,7 +149,12 @@ const HELP = t(`用法：codiscuss panel [run|start|open|stop] [--port {value1}]
 /** The owner's own service as the overview shows it: whether it runs, where, and which version. */
 function service_overview(data) {
   const status = local_status(data);
-  return { running: Boolean(status.running), website: Boolean(status.website_running), url: status.url || '', version: status.version || '',
+  const health = status.service_health;
+  return { running: Boolean(status.running), website: Boolean(status.website_running),
+    service_state: status.service_state || (status.running ? 'healthy' : 'stopped'),
+    stale_seconds: health?.stale_seconds || 0, lock_pid: health?.lock_pid || 0,
+    reused_lock: Boolean(health?.reused), stopped_by_user: Boolean(health?.stopped_by_user),
+    url: status.url || '', version: status.version || '',
     home: data, pid: status.service_pid, error: status.service_error || '' };
 }
 
@@ -1150,6 +1155,13 @@ export function create_panel({ data, key, port, ops = {}, sessions = new Set() }
   // A switch of entry cut short (the panel stopped between binding the new site and leaving the old) is finished here.
   try { finish_switch(data); } catch { /* Retried at the next start. */ }
   const run_service = async command => {
+    if (command === 'restart') {
+      let stop_failure = null;
+      try { await op.run_owner_service(data, 'stop'); } catch (error) { stop_failure = error; }
+      try { await op.run_owner_service(data, 'start'); }
+      catch (start_failure) { throw stop_failure || start_failure; }
+      return op.service_overview(data);
+    }
     if (command !== 'start') await op.run_owner_service(data, 'stop');
     if (command !== 'stop') await op.run_owner_service(data, 'start');
     return op.service_overview(data);
@@ -2837,7 +2849,7 @@ function run_panel(data, port) {
     // Restarting and closing take seconds and show nothing of their own, so the icon says what is happening.
     if (action === 'restart') {
       tray.notify('busy', t('正在重启共议服务…'));
-      run_owner_service(data, 'stop').then(() => run_owner_service(data, 'start'))
+      run_owner_service(data, 'stop').catch(() => {}).then(() => run_owner_service(data, 'start'))
         .then(() => tray.notify('done', t('共议服务已重启')), error => tray.notify('error', t('重启失败：{value1}。可在命令行运行 codiscuss local open', { value1: error.message })));
     }
     if (action === 'stop') {

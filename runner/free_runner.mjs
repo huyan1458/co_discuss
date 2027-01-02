@@ -15,7 +15,8 @@ import { pipeline } from 'node:stream/promises';
 import { adapter_profile, host_model_rules, managed_project_access, no_desktop, project_access_rank, quota_account } from './adapters/profiles.mjs';
 import { admit_software } from './software_gate.mjs';
 import { account_quota, adapter_of, await_process_exit, member_platform, PLATFORM_NICKNAMES, platform_label, BRANCHABLE_ADAPTERS, launch_policy, resolve_launch, branch_session, capabilities_of, chosen_settings, cleanup_room, deliver_task, delivery_model_identity, project_skill_directories, delivery_receipt, preflight_stoppable, readonly_artifact_directories, reads_quota, recover_turn, session_exists, observe_session, software_defaults_stamp, stored_delivery, takes_images } from './adapters/index.mjs';
-import { acquire_lock, api as raw_api, overlapping_directories, read_rule, room_draft_key } from './discussion_runner.mjs';
+import { acquire_lock, api as raw_api, overlapping_directories, process_started, read_rule, room_draft_key } from './discussion_runner.mjs';
+export { process_started };
 import { SegmentLog } from './execution_progress.mjs';
 import { account_fully_disabled, launch_settings, software_is_disabled } from './launch_settings.mjs';
 import { host_documents } from './experience_documents.mjs';
@@ -95,8 +96,6 @@ const FOLLOWUP_ENDED_ONLY = ['stopped', 'killed'];
 // Requests the program opens for a turn the software started on its own (a background report, the host's schedule):
 // nobody waits for their answer, so one that brings nothing ends quietly.
 const PROGRAM_OPENED = ['followup', 'scheduled'];
-// How long reading one process's start time may take.
-const PROCESS_QUERY_MS = 10_000;
 // Notices quote at most this much of a room message.
 const NOTICE_EXCERPT = 300;
 const WAIT_EXCERPT_LINES = 3;
@@ -325,18 +324,6 @@ export function member_folders(directory) {
 /** Whether a process with this pid exists; signal 0 only checks, and EPERM means it exists under another user. */
 function process_alive(pid) {
   try { process.kill(pid, 0); return true; } catch (error) { return error.code === 'EPERM'; }
-}
-
-/**
- * When a process started, as the system reports it ('' when it cannot be read): with the pid it tells a process from a
- * later one that reused the pid.
- */
-export function process_started(pid) {
-  const result = process.platform === 'win32'
-    ? spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `(Get-Process -Id ${Number(pid)} -ErrorAction Stop).StartTime.ToUniversalTime().ToString('o')`],
-      { windowsHide: true, encoding: 'utf8', timeout: PROCESS_QUERY_MS })
-    : spawnSync('ps', ['-o', 'lstart=', '-p', String(Number(pid))], { encoding: 'utf8', timeout: PROCESS_QUERY_MS });
-  return result.status === 0 ? String(result.stdout || '').trim() : '';
 }
 
 /** End a process and, on Windows, its whole tree (a kill alone leaves its tool commands running). */

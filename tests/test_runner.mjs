@@ -103,7 +103,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { listen_local } from './local_port.mjs';
-import { detect_python, DiscussionStore, load_config, service_drafts, validate_config } from '../runner/discussion_runner.mjs';
+import { acquire_lock, detect_python, DiscussionStore, load_config, runner_lock_alive, runner_lock_owner_alive, service_drafts, validate_config } from '../runner/discussion_runner.mjs';
 import { slash_insertion } from '../runner/slash_names.mjs';
 import { host_room_changes, recent_excerpt, chat_task_files, cwd_key, edited_changes, expert_prompt_delivery, free_task_files, FreeRoomRunner, interjection_text, process_started, named_workflows, request_attachments, member_drafts, member_extra_directories, member_folders, review_capability_version, room_goal, user_request_texts, WAIT_COOLDOWN_MS, WAIT_NOTICE_MS } from '../runner/free_runner.mjs';
 import { ADAPTER_IDS, HOST_MODEL_RULES, host_model_rules, terminal_style } from '../runner/adapters/profiles.mjs';
@@ -116,7 +116,7 @@ import { EXPERT_PROMPT_PRESETS, expert_prompt, free_task_text, software_rules } 
 import { execute_tool, participant_tools, system_prompt } from '../runner/adapters/api.mjs';
 import { pi_delivery, pi_provider } from '../runner/adapters/api_pi.mjs';
 import { glob_regex, open_project, run_file_tool } from '../runner/adapters/api_files.mjs';
-import { DiscussionService, migrate_platform_ids, migrate_service_home, persisted_env, read_registry, register_room, remove_room_files, service_pid, service_ready, start_service, sweep_service_home, unregister_room } from '../runner/discussion_service.mjs';
+import { DiscussionService, migrate_platform_ids, migrate_service_home, persisted_env, read_registry, register_room, remove_room_files, service_health, service_pid, service_ready, start_service, stop_service, sweep_service_home, unregister_room } from '../runner/discussion_service.mjs';
 import { card_platform_ready, chat_approval, execution_approval, expert_presets, host_control, launch_settings, participant_profile, restore_room, room_profiles, save_expert_presets, save_launch_settings } from '../runner/discussion_launch.mjs';
 import { adapter_of, capabilities_of, delivery_model_identity, deliver_task, execution_details, recover_turn, software_defaults, software_models, valid_software_executable } from '../runner/adapters/index.mjs';
 import { codebuddy_permission_gate, codebuddy_rule_path, codebuddy_tool_allowed } from '../runner/adapters/codebuddy.mjs';
@@ -7985,6 +7985,128 @@ test('an existing process is reused only after its own readiness receipt arrives
   assert.equal(ready.pid, process.pid);
   assert.equal(ready.started, false);
   assert.equal(ready.ready, true);
+});
+
+test('runner lock rejects reused PIDs via metadata or legacy mtime and fails safe when unreadable', () => {
+  const home = mkdtempSync(join(tmpdir(), 'discussion-lock-reuse-'));
+  const lock = join(home, 'runner.lock');
+  try {
+    const started_ms = Date.UTC(2027, 0, 2, 3, 15, 26);
+    const actual_started = new Date(started_ms).toISOString();
+    writeFileSync(lock, String(process.pid));
+    // Legacy plain-PID lock older than the live process start time (e.g. PID reused after reboot).
+    const before_boot = new Date(started_ms - 120_000);
+    utimesSync(lock, before_boot, before_boot);
+    assert.equal(runner_lock_alive(home, process.pid, { query_started: () => actual_started, use_cache: false }), false);
+    assert.equal(runner_lock_owner_alive(lock, process.pid, { query_started: () => '', use_cache: false }), true);
+
+    // Exact start-time metadata rejects a reused PID even if mtime looks recent, and accepts the true owner.
+    writeFileSync(`${lock}.meta`, JSON.stringify({ pid: process.pid, started: new Date(started_ms - 5_000).toISOString() }));
+    const recent = new Date(started_ms + 1_000);
+    utimesSync(lock, recent, recent);
+    assert.equal(runner_lock_alive(home, process.pid, { query_started: () => actual_started, use_cache: false }), false);
+    const release = acquire_lock(home, { query_started: () => actual_started });
+    assert.equal(readFileSync(lock, 'utf8'), String(process.pid));
+    assert.deepEqual(JSON.parse(readFileSync(`${lock}.meta`, 'utf8')), { pid: process.pid, started: actual_started });
+    assert.equal(runner_lock_alive(home, process.pid, { query_started: () => actual_started, use_cache: false }), true);
+    release();
+    assert.equal(existsSync(lock), false);
+    assert.equal(existsSync(`${lock}.meta`), false);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('service_health distinguishes healthy, starting, stalled, stale_lock and stopped states', () => {
+  const home = mkdtempSync(join(tmpdir(), 'discussion-health-'));
+  const lock = join(home, 'runner.lock');
+  try {
+    const now_sec = 1_800_000_000;
+    const now_ms = now_sec * 1000;
+    const started = new Date(now_ms - 60_000).toISOString();
+    assert.equal(service_health(home, { now: now_ms }).state, 'stopped');
+
+    // Reused PID lock (legacy lock older than live PID start time).
+    writeFileSync(lock, String(process.pid));
+    const old_date = new Date(now_ms - 300_000);
+    utimesSync(lock, old_date, old_date);
+    const stale = service_health(home, { now: now_ms, query_started: () => started });
+    assert.equal(stale.state, 'stale_lock');
+    assert.equal(stale.healthy, false);
+    assert.equal(stale.reused, true);
+    assert.equal(stale.lock_pid, process.pid);
+
+    // Valid lock owner without receipt -> starting.
+    const release = acquire_lock(home, { query_started: () => started });
+    assert.equal(service_health(home, { now: now_ms, query_started: () => started }).state, 'starting');
+
+    // Fresh receipt -> healthy.
+    writeFileSync(join(home, 'status.json'), JSON.stringify({ pid: process.pid, ready: true, updated_at: now_sec - 20 }));
+    const healthy = service_health(home, { now: now_ms, query_started: () => started });
+    assert.equal(healthy.state, 'healthy');
+    assert.equal(healthy.healthy, true);
+
+    // Stale heartbeat (> 90s) -> stalled.
+    writeFileSync(join(home, 'status.json'), JSON.stringify({ pid: process.pid, ready: true, updated_at: now_sec - 150 }));
+    const stalled = service_health(home, { now: now_ms, query_started: () => started });
+    assert.equal(stalled.state, 'stalled');
+    assert.equal(stalled.healthy, false);
+    assert.equal(stalled.stale_seconds, 150);
+    release();
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('stop_service and start_service safely clean stale locks and force-recover a hung service without signaling unrelated PIDs', async t => {
+  const home = fixture_service_home('discussion-recover-');
+  const lock = join(home, 'runner.lock');
+  t.after(async () => {
+    await stop_service(home, { wait_ms: 2000 }).catch(() => {});
+    rmSync(home, { recursive: true, force: true });
+  });
+
+  // 1) Stale lock pointing to a reused live PID is cleaned immediately without calling terminate.
+  let terminated = 0;
+  writeFileSync(lock, String(process.pid));
+  writeFileSync(`${lock}.meta`, JSON.stringify({ pid: process.pid, started: '2020-01-01T00:00:00.000Z' }));
+  const cleaned = await stop_service(home, {
+    query_started: () => '2027-01-02T00:00:00.000Z',
+    terminate: () => { terminated++; },
+  });
+  assert.equal(cleaned.running, false);
+  assert.equal(cleaned.cleaned_stale_lock, true);
+  assert.equal(terminated, 0, 'must never terminate a reused unrelated PID');
+  assert.equal(existsSync(lock), false);
+
+  // 2) A hung child that owns runner.lock (verified via .meta) and ignores stop.request is force-terminated and replaced.
+  const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000);'], { stdio: 'ignore' });
+  track_fixture_child(t, child, home);
+  const child_started = process_started(child.pid) || '2027-01-02T03:00:00.000Z';
+  writeFileSync(lock, String(child.pid));
+  writeFileSync(`${lock}.meta`, JSON.stringify({ pid: child.pid, started: child_started }));
+  const stale_sec = Math.floor(Date.now() / 1000) - 200;
+  writeFileSync(join(home, 'status.json'), JSON.stringify({ pid: child.pid, ready: true, updated_at: stale_sec }));
+  assert.equal(service_health(home).state, 'stalled');
+
+  const forced = await stop_service(home, {
+    wait_ms: 600, stalled_wait_ms: 300,
+    query_started: () => child_started,
+  });
+  assert.equal(forced.running, false);
+  assert.equal(forced.forced, true);
+  assert.equal(existsSync(lock), false);
+
+  // 3) start_service cleans a stale lock automatically and brings up a fresh healthy service.
+  writeFileSync(lock, String(process.pid));
+  writeFileSync(`${lock}.meta`, JSON.stringify({ pid: process.pid, started: '2020-01-01T00:00:00.000Z' }));
+  const started = await start_service(home);
+  assert.equal(started.running, true);
+  assert.equal(started.ready, true);
+  assert.notEqual(started.pid, process.pid);
+  assert.equal(service_health(home).state, 'healthy');
+  await stop_service(home, { wait_ms: 5000 });
+  assert.equal(service_health(home).state, 'stopped');
 });
 
 test('CLI help and status do not start a service; unknown commands fail', async t => {

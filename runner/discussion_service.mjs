@@ -19,7 +19,7 @@ import { launch_settings, with_launch_settings_lock } from './launch_settings.mj
 import * as storage_guard from './storage_guard.mjs';
 import { relay_health_writer } from './relay_health.mjs';
 import { text_locale, t, with_channel_locale } from './i18n.mjs';
-import { DiscussionStore, acquire_lock, api, load_config, pause_if_running, read_runner_lock, runner_pid_alive, service_drafts, validate_config } from './discussion_runner.mjs';
+import { DiscussionStore, acquire_lock, api, load_config, pause_if_running, read_runner_lock, runner_lock_alive, runner_pid_alive, service_drafts, terminate_runner_lock, validate_config } from './discussion_runner.mjs';
 import { FreeRoomRunner, LIVE, member_drafts, write_proactive_access } from './free_runner.mjs';
 import { CHANNELS, can_notify, flush_moss_channel_replies, moss_approval_text, moss_question_channels, moss_setup_text,
   notice_sent, receive_replies, route_moss_message, send_notice } from './channels.mjs';
@@ -53,6 +53,8 @@ const FILE_CONTENT_CHECK_MS = 60_000;
 // The service loop only checks which rooms are due; each room keeps its own interval, so a short loop costs no site requests.
 const LOOP_MS = 500;
 const STATUS_HEARTBEAT_MS = 30_000;
+// Three heartbeat intervals (matching relay_health.mjs): longer silence means the service event loop is hung.
+export const SERVICE_STALE_MS = 90_000;
 // A hosted site is polled less often than a local one: every request spends its database quota.
 const REMOTE_POLL_MS = 10_000;
 // A hosted site is asked this often which rooms changed; an idle room is read in full only then, or at the safety interval.
@@ -1519,7 +1521,7 @@ export function sweep_service_home(home, now = Date.now(), log = () => {}, orpha
 /** Return the live service PID, or 0 when no service owns the home lock. */
 export function service_pid(home) {
   const pid = read_runner_lock(home);
-  return runner_pid_alive(pid) ? pid : 0;
+  return runner_lock_alive(home, pid) ? pid : 0;
 }
 
 /** Suspend work on uncertain ownership, and exit only on repeated positive evidence. */
@@ -1529,7 +1531,7 @@ function lock_loss_probe(home) {
     let pid;
     try { pid = read_runner_lock(home); } catch { misses = 0; return 'unknown'; }
     if (pid === process.pid) { misses = 0; return 'owned'; }
-    if (pid !== null && !runner_pid_alive(pid)) { misses = 0; return 'unknown'; }
+    if (pid !== null && !runner_lock_alive(home, pid)) { misses = 0; return 'unknown'; }
     const now = performance.now();
     if (!misses++) since = now;
     return misses >= LOCK_LOSS_CHECKS && now - since >= LOCK_LOSS_GRACE_MS ? 'lost' : 'unknown';
@@ -1552,6 +1554,48 @@ export function service_ready(home, pid = service_pid(home)) {
     const status = JSON.parse(readFileSync(join(home, 'status.json'), 'utf8'));
     return status.pid === pid && Boolean(status.updated_at) && status.ready !== false;
   } catch { return false; }
+}
+
+/**
+ * Inspect the discussion service's lock ownership and heartbeat freshness, distinguishing a healthy service from a
+ * starting one, a hung event loop (`stalled`), a stale/reused PID lock (`stale_lock`), and a stopped service.
+ */
+export function service_health(home, { now = Date.now(), stale_ms = SERVICE_STALE_MS, query_started } = {}) {
+  const raw_pid = read_runner_lock(home);
+  const lock_options = query_started ? { query_started, use_cache: false } : undefined;
+  const pid = raw_pid ? (runner_lock_alive(home, raw_pid, lock_options) ? raw_pid : 0) : 0;
+  const stopped_by_user = service_stopped_by_user(home);
+  if (raw_pid !== null && !pid) {
+    const reused = Boolean(raw_pid > 0 && runner_pid_alive(raw_pid));
+    const reason = reused
+      ? t('检测到过期的服务锁（PID {pid} 已被其他程序复用），点“重启”即可恢复', { pid: raw_pid })
+      : t('讨论服务异常退出并遗留了旧锁文件，点“重启”即可恢复');
+    return { state: 'stale_lock', healthy: false, running: false, ready: false, pid: 0, lock_pid: raw_pid || 0,
+      reused, updated_at: 0, stale_seconds: 0, stopped_by_user, reason };
+  }
+  if (!pid) {
+    const reason = stopped_by_user ? t('讨论服务已手动停止') : t('讨论服务未运行');
+    return { state: 'stopped', healthy: false, running: false, ready: false, pid: 0, lock_pid: 0,
+      reused: false, updated_at: 0, stale_seconds: 0, stopped_by_user, reason };
+  }
+  let saved = {};
+  try { saved = JSON.parse(readFileSync(join(home, 'status.json'), 'utf8')); } catch { saved = {}; }
+  const has_receipt = saved.pid === pid && Boolean(saved.updated_at) && saved.ready !== false;
+  if (!has_receipt) {
+    return { state: 'starting', healthy: false, running: true, ready: false, pid, lock_pid: pid,
+      reused: false, updated_at: 0, stale_seconds: 0, stopped_by_user, reason: t('讨论服务正在启动…') };
+  }
+  const updated_at = Number(saved.updated_at) || 0;
+  // Ignore synthetic non-epoch timestamps (e.g. `updated_at: 1` in readiness unit tests).
+  const age_ms = updated_at >= 1_000_000_000 ? Math.max(0, now - updated_at * 1000) : 0;
+  if (stale_ms > 0 && age_ms > stale_ms) {
+    const stale_seconds = Math.floor(age_ms / 1000);
+    return { state: 'stalled', healthy: false, running: true, ready: false, pid, lock_pid: pid,
+      reused: false, updated_at, stale_seconds, stopped_by_user,
+      reason: t('讨论服务已 {seconds} 秒无响应，点“重启”即可恢复', { seconds: stale_seconds }) };
+  }
+  return { state: 'healthy', healthy: true, running: true, ready: true, pid, lock_pid: pid,
+    reused: false, updated_at, stale_seconds: 0, stopped_by_user, reason: '' };
 }
 
 /** Foreground service loop; `start` runs this detached in the background. */
@@ -1706,12 +1750,16 @@ function cancel_unclaimed_start(home, child) {
   try { return child.kill(); } finally { try { release(); } catch { /* Lock may have disappeared. */ } }
 }
 
-/** Start the detached service once; an already running service is reused. */
+/** Start the detached service once; an already running healthy service is reused, while stale/hung ones are recovered. */
 export async function start_service(home, { spawn_process = spawn, wait_ms = START_WAIT_MS } = {}) {
   assert_shared_home(home);
   rmSync(join(home, STOPPED_MARKER), { force: true });
+  const initial = service_health(home);
+  if (initial.healthy) return { running: true, ready: true, pid: initial.pid, started: false };
+  if (initial.state === 'stale_lock') await terminate_runner_lock(home, { force: false });
+  else if (initial.state === 'stalled') await stop_service(home, { wait_ms: 3_000, force: true });
   const running = service_pid(home);
-  if (service_ready(home, running)) return { running: true, ready: true, pid: running, started: false };
+  if (service_ready(home, running) && service_health(home).healthy) return { running: true, ready: true, pid: running, started: false };
   mkdirSync(home, { recursive: true });
   let child, spawn_error, claimed = false;
   if (!running) {
@@ -1727,7 +1775,7 @@ export async function start_service(home, { spawn_process = spawn, wait_ms = STA
   for (let waited = 0; waited < wait_ms; waited += 200) {
     const pid = service_pid(home);
     if (child?.pid && pid === child.pid) claimed = true;
-    if (service_ready(home, pid)) {
+    if (service_ready(home, pid) && service_health(home).healthy) {
       return { running: true, ready: true, pid, started: pid === child?.pid };
     }
     if (spawn_error) throw spawn_error;
@@ -1765,24 +1813,58 @@ export function service_stopped_by_user(home) {
   return existsSync(join(home, STOPPED_MARKER));
 }
 
-/** Ask the service to pause its runs and exit, then wait for its lock to be released. */
-async function stop_service(home) {
-  if (!service_pid(home)) return { running: false };
-  atomic_json(join(home, 'stop.request'), { requested_at: Math.floor(Date.now() / 1000) });
-  for (let waited = 0; waited < STOP_WAIT_MS; waited += 500) {
-    if (!service_pid(home)) return { running: false };
-    await sleep(500);
+/**
+ * Ask the service to pause its runs and exit, then wait for its lock to be released.
+ * Stale locks are cleaned immediately without signaling any reused PID; a verified hung service is force-terminated
+ * after the graceful deadline when `force` is enabled.
+ */
+export async function stop_service(home, {
+  wait_ms = STOP_WAIT_MS, stalled_wait_ms = 5_000, force = true,
+  query_started, query_command, terminate,
+} = {}) {
+  const stop_path = join(home, 'stop.request');
+  const health = service_health(home, { query_started });
+  if (health.state === 'stale_lock') {
+    await terminate_runner_lock(home, { force: false, query_started });
+    rmSync(stop_path, { force: true });
+    return { running: false, cleaned_stale_lock: true };
+  }
+  if (!health.pid) {
+    rmSync(stop_path, { force: true });
+    return { running: false };
+  }
+  const owner_pid = health.pid;
+  atomic_json(stop_path, { requested_at: Math.floor(Date.now() / 1000) });
+  const budget = health.state === 'stalled' ? Math.min(wait_ms, stalled_wait_ms) : wait_ms;
+  for (let waited = 0; waited < budget; waited += 250) {
+    if (!service_pid(home) && (owner_pid === process.pid || !runner_pid_alive(owner_pid))) {
+      await terminate_runner_lock(home, { force: false, query_started });
+      rmSync(stop_path, { force: true });
+      return { running: false };
+    }
+    await sleep(250);
+  }
+  if (force) {
+    const outcome = await terminate_runner_lock(home, {
+      force: true, expected_script: 'discussion_service.mjs', query_started, query_command, terminate,
+    });
+    rmSync(stop_path, { force: true });
+    if (!service_pid(home)) return { running: false, forced: outcome.killed };
   }
   throw new Error('讨论服务未在 60 秒内退出；请查看 service.log');
 }
 
 /** Report liveness with the last per-room result written by the service. */
 function service_status(home) {
-  const pid = service_pid(home);
+  const health = service_health(home);
+  const pid = health.pid;
   const path = join(home, 'status.json');
   const saved = pid && existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : {};
   const last = saved.pid === pid ? saved : {};
-  return { running: Boolean(pid), ready: service_ready(home, pid), pid, home, drafts_root: drafts_root(home), configs: read_registry(home), updated_at: last.updated_at || 0, storage: last.storage || null, rooms: last.rooms || [] };
+  return { running: Boolean(pid) && health.state !== 'stalled', ready: health.healthy, state: health.state,
+    healthy: health.healthy, pid, lock_pid: health.lock_pid, stale_seconds: health.stale_seconds, reason: health.reason,
+    home, drafts_root: drafts_root(home), configs: read_registry(home), updated_at: last.updated_at || 0,
+    storage: last.storage || null, rooms: last.rooms || [] };
 }
 
 /** Open each registered site once in the default browser. */

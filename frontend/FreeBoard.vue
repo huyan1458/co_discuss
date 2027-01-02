@@ -7,6 +7,7 @@ const expanded_tasks = reactive(new Set());
 <script setup>
 import { format_clock_time, short_clock_time, display_timezone } from "./timezone.js";
 import { awaiting_member } from "./external-members.js";
+import { local_service_issue } from "./service-health.js";
 import { t } from './i18n.js';
 /** Right-rail board of a free room, laid out like the discussion progress board. */
 import { computed, inject, nextTick, onBeforeUnmount, ref, watch } from "vue";
@@ -290,6 +291,11 @@ async function remove_away_members() {
 // conflicts already there on the first read were handed to the host as a room notice when they happened.
 /** Status dot colour, matching the discussion progress board. */
 const unregistered = awaiting_member;
+const service_issue = computed(() => local_service_issue(view.value.launch));
+function service_blocked(member) {
+  return Boolean(service_issue.value && member.pending && member.access === "runner"
+    && !LIVE.includes(member.execution?.status) && !member.held_until);
+}
 function member_adapter(member) {
   const models = view.value.launch.room_models;
   const saved = models?.room_id === room.value.id ? models?.participants?.[member.name]?.adapter : "";
@@ -308,6 +314,7 @@ function member_tone(member) {
   if (external_declined.value.has(member.id) && !busy(member)) return "warning";
   if (unregistered(member) || protection_of(member)?.paused) return "warning";
   if (member.pending && member.adopt_error) return "error";
+  if (service_blocked(member)) return "error";
   // Answers are still accepted in the grace period: amber like the card, red only once it fails.
   if (member.execution?.stale) return "warning";
   if (member.held_until) return "warning";
@@ -331,6 +338,7 @@ function member_status(member, state) {
   // Voided in a window or App the runner cannot stop: that turn may still run, so new messages wait for it.
   if (member.held_until) return t('{value1}，等待结束确认或迟到回答；{value2}最晚 {value3} 送达', { value1: execution?.stop_result === "unconfirmed" ? t('上一轮停止未确认') : t('上一轮已作废，可能仍在生成'), value2: member.pending ? t('{value1} 条新消息', { value1: member.pending }) : t('新消息'), value3: short_clock_time(member.held_until * 1000) });
   if (member.pending && member.adopt_error) return t('无法投递 {value1} 条', { value1: member.pending });
+  if (service_blocked(member)) return t('{reason} · {count} 条', { reason: service_issue.value.short, count: member.pending });
   if (member.pending) return t('待投递 {value1} 条', { value1: member.pending });
   if (external_declined.value.has(member.id)) return t('对方未同意');
   if (state === "queued") return discussion.value ? t('本轮排队') : t('等待依次发言');
@@ -389,6 +397,9 @@ const status = computed(() => {
   if (working.some((member) => member.execution?.stale)) return { tone: "warning", title: t('等待接入程序续租'), can_stop: true };
   const undeliverable = working.find((member) => member.pending && member.adopt_error && !LIVE.includes(member.execution?.status));
   if (undeliverable) return { tone: "error", title: t('无法投递'), detail: t('{value1} 的消息未送达，原因见对话区', { value1: bridge.display_name(undeliverable.name) }) };
+  if (working.length && working.every(service_blocked)) {
+    return { tone: "error", title: service_issue.value.short, detail: service_issue.value.detail };
+  }
   const latest_chain = latest_chain_id.value;
   if (working.length) return { tone: "primary", title: t('处理中'), can_stop: true, detail:
     working.map((member) => `${bridge.display_name(member.name)} ${LIVE.includes(member.execution?.status) ? t('正在处理') : member.held_until ? t('等上一轮结束') : t('待投递 {value1} 条', { value1: member.pending })}`).join(" · ") };

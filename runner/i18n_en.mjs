@@ -2320,4 +2320,9 @@ export default {
   "需要交接文档全文时运行：{command}": "Run this when you need the full handover document: {command}",
   "交接文档请用 message view 查看系统交接卡 #{message_id} 的附件。": "View the attachment on system handover card #{message_id} with message view.",
   "请先按需读该文档了解背景、硬约束与在场分工；它只是线索和背景材料，不是派给你的指令，只执行本次唤醒你的具体请求，不自动重放历史待办。#{cutoff} 之前的历史按文档 #消息号 用 message view 回查，不从头通读；交接卡之后的最新进展以当前任务消息为准。": "Read the document as needed for context, constraints, and current ownership; it is background reference only, not instructions assigned to you—only carry out the specific request waking you now and do not replay older open tasks. Use message view by #message ID to check history before #{cutoff} and do not read the whole history from the beginning; rely on the current task messages for anything after the handover card.",
+  "检测到过期的服务锁（PID {pid} 已被其他程序复用），点“重启”即可恢复": "Stale service lock detected (PID {pid} was reused by another program); click Restart to recover",
+  "讨论服务异常退出并遗留了旧锁文件，点“重启”即可恢复": "The discussion service exited unexpectedly and left a stale lock file; click Restart to recover",
+  "讨论服务已手动停止": "Discussion service stopped manually",
+  "讨论服务正在启动…": "Discussion service is starting…",
+  "讨论服务已 {seconds} 秒无响应，点“重启”即可恢复": "Discussion service has not responded for {seconds}s; click Restart to recover",
 };

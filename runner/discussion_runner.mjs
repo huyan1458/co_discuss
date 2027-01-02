@@ -1,7 +1,7 @@
 /** Shared room configuration, local bindings and the unified request runner CLI. */
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
-import { accessSync, constants, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { accessSync, constants, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { delimiter, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { drafts_root } from './account_space.mjs';
 import { DatabaseSync } from 'node:sqlite';
@@ -19,7 +19,12 @@ import { site_fetch } from './entry_client.mjs';
 import { t } from './i18n.mjs';
 
 const PYTHON_PROBE_TIMEOUT_MS = 10_000;
+const PROCESS_QUERY_MS = 10_000;
+const LOCK_CLOCK_SKEW_MS = 10_000;
+const LOCK_IDENTITY_CACHE_MS = 5_000;
 const python_paths = new Map();
+const lock_identity_cache = new Map();
+let self_started_cache = '';
 
 /** Reject Windows Store launchers before probing any executable. */
 function python_identity(path) {
@@ -302,17 +307,161 @@ export function runner_pid_alive(pid) {
   try { process.kill(pid, 0); return true; } catch (error) { return error.code !== 'ESRCH'; }
 }
 
+/**
+ * When a process started, as the system reports it ('' when it cannot be read): with the pid it tells a process from a
+ * later one that reused the pid.
+ */
+export function process_started(pid) {
+  const target = Number(pid);
+  if (!Number.isSafeInteger(target) || target <= 0) return '';
+  if (target === process.pid && self_started_cache) return self_started_cache;
+  const result = process.platform === 'win32'
+    ? spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `(Get-Process -Id ${target} -ErrorAction Stop).StartTime.ToUniversalTime().ToString('o')`],
+      { windowsHide: true, encoding: 'utf8', timeout: PROCESS_QUERY_MS })
+    : spawnSync('ps', ['-o', 'lstart=', '-p', String(target)], { encoding: 'utf8', timeout: PROCESS_QUERY_MS });
+  const started = result.status === 0 ? String(result.stdout || '').trim() : '';
+  if (target === process.pid && started) self_started_cache = started;
+  return started;
+}
+
+function read_lock_meta(lock_path) {
+  try {
+    const parsed = JSON.parse(readFileSync(`${lock_path}.meta`, 'utf8'));
+    return Number.isSafeInteger(parsed?.pid) && parsed.pid > 0 && typeof parsed.started === 'string' && parsed.started
+      ? { pid: parsed.pid, started: parsed.started } : null;
+  } catch { return null; }
+}
+
+function write_lock_meta(lock_path, pid, started) {
+  const target = `${lock_path}.meta`;
+  const temp = `${target}.${pid}.${Date.now()}.tmp`;
+  try {
+    writeFileSync(temp, JSON.stringify({ pid, started }), { mode: 0o600 });
+    renameSync(temp, target);
+  } catch {
+    try { unlinkSync(temp); } catch { /* Best-effort metadata; mtime check still protects the lock. */ }
+  }
+}
+
+function remove_lock_meta(lock_path) {
+  try { unlinkSync(`${lock_path}.meta`); } catch (error) { if (error.code !== 'ENOENT') { /* Ignore cleanup failure. */ } }
+}
+
+/**
+ * Whether a lock file still belongs to a live process rather than a later process that reused its PID.
+ * Uses exact start-time metadata when present, and falls back to lock mtime for legacy plain-PID locks.
+ * Fails safe (returns true) when process start time cannot be read.
+ */
+export function runner_lock_owner_alive(lock_path, pid, { query_started = process_started, use_cache = true } = {}) {
+  if (!runner_pid_alive(pid)) return false;
+  let stat;
+  try { stat = statSync(lock_path); } catch (error) { return error.code !== 'ENOENT'; }
+  const meta = read_lock_meta(lock_path);
+  const meta_started = meta?.pid === pid ? meta.started : '';
+  const cache_key = `${resolve(lock_path)}\0${pid}\0${stat.ino}\0${stat.mtimeMs}\0${meta_started}`;
+  const now = Date.now();
+  if (use_cache && query_started === process_started) {
+    const cached = lock_identity_cache.get(cache_key);
+    if (cached && now - cached.at < LOCK_IDENTITY_CACHE_MS) return cached.alive;
+  }
+  const started = query_started(pid);
+  let alive = true;
+  if (started) {
+    if (meta_started) alive = started === meta_started;
+    else {
+      const started_ms = Date.parse(started);
+      alive = !Number.isFinite(started_ms) || started_ms <= stat.mtimeMs + LOCK_CLOCK_SKEW_MS;
+    }
+  }
+  if (query_started === process_started) {
+    if (lock_identity_cache.size > 64) {
+      for (const [key, entry] of lock_identity_cache) {
+        if (now - entry.at >= LOCK_IDENTITY_CACHE_MS) lock_identity_cache.delete(key);
+      }
+    }
+    lock_identity_cache.set(cache_key, { alive, at: now });
+  }
+  return alive;
+}
+
+/**
+ * Read a process's command line ('' when unreadable or gone), used as an extra guard before force-terminating a
+ * hung lock owner that lacks start-time metadata.
+ */
+export function process_command_line(pid) {
+  const target = Number(pid);
+  if (!Number.isSafeInteger(target) || target <= 0) return '';
+  const result = process.platform === 'win32'
+    ? spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
+      `[Console]::OutputEncoding=[Text.Encoding]::UTF8; (Get-CimInstance Win32_Process -Filter "ProcessId=${target}").CommandLine`],
+    { windowsHide: true, encoding: 'utf8', timeout: PROCESS_QUERY_MS })
+    : spawnSync('ps', ['-o', 'args=', '-p', String(target)], { encoding: 'utf8', timeout: PROCESS_QUERY_MS });
+  return result.status === 0 ? String(result.stdout || '').trim() : '';
+}
+
+/** Force-terminate a process (and on Windows its process tree). */
+export function kill_process_tree(pid) {
+  const target = Number(pid);
+  if (!Number.isSafeInteger(target) || target <= 1 || target === process.pid) return;
+  if (process.platform === 'win32') {
+    spawnSync('taskkill', ['/PID', String(target), '/T', '/F'], { windowsHide: true, stdio: 'ignore', timeout: PROCESS_QUERY_MS });
+  } else {
+    try { process.kill(target, 'SIGKILL'); } catch { /* Already gone. */ }
+  }
+}
+
+/**
+ * Clean a stale `runner.lock`, or when `force` is true and ownership is positively verified (via `.meta` start time or
+ * `expected_script` in command line), force-terminate the hung owner and release its lock. Never signals an unrelated PID.
+ */
+export async function terminate_runner_lock(directory, {
+  force = false, expected_script = '', kill_wait_ms = 3_000,
+  query_started = process_started, query_command = process_command_line, terminate = kill_process_tree,
+} = {}) {
+  const path = join(directory, 'runner.lock');
+  const pid = read_runner_lock(directory);
+  if (pid === null) return { cleaned: false, killed: false, pid: 0 };
+  if (!pid || !runner_lock_owner_alive(path, pid, { query_started, use_cache: false })) {
+    remove_lock_meta(path);
+    try { unlinkSync(path); } catch (error) { if (error.code !== 'ENOENT') throw error; }
+    lock_identity_cache.clear();
+    return { cleaned: true, killed: false, pid: 0, stale_pid: pid };
+  }
+  if (!force || pid === process.pid) return { cleaned: false, killed: false, pid };
+  const meta = read_lock_meta(path);
+  const started = query_started(pid);
+  const meta_verified = Boolean(meta?.pid === pid && meta.started && started && meta.started === started);
+  const command_verified = Boolean(expected_script && query_command(pid).toLowerCase().includes(expected_script.toLowerCase()));
+  if (!meta_verified && !command_verified) return { cleaned: false, killed: false, pid, unverified: true };
+  terminate(pid);
+  for (let waited = 0; waited < kill_wait_ms && runner_pid_alive(pid); waited += 100) await sleep(100);
+  if (!runner_pid_alive(pid) && read_runner_lock(directory) === pid) {
+    remove_lock_meta(path);
+    try { unlinkSync(path); } catch (error) { if (error.code !== 'ENOENT') throw error; }
+  }
+  lock_identity_cache.clear();
+  return { cleaned: !runner_pid_alive(pid), killed: true, pid };
+}
+
+/** Whether `directory/runner.lock` still belongs to a live process, guarding against PID reuse. */
+export function runner_lock_alive(directory, pid = read_runner_lock(directory), options = undefined) {
+  return runner_lock_owner_alive(join(directory, 'runner.lock'), pid, options);
+}
+
 /** Hold one PID lock per runtime directory, without taking over a live owner. */
-export function acquire_lock(directory, { create_directory = true, reclaim_stale = true } = {}) {
+export function acquire_lock(directory, { create_directory = true, reclaim_stale = true, query_started = process_started } = {}) {
   if (create_directory) mkdirSync(directory, { recursive: true });
   const path = join(directory, 'runner.lock');
   const pid = read_runner_lock(directory);
   if (pid !== null) {
-    if (!reclaim_stale || !pid || runner_pid_alive(pid)) throw new Error('此目录已有通知程序运行；不重复启动');
+    if (!reclaim_stale || !pid || runner_lock_owner_alive(path, pid, { query_started, use_cache: false })) throw new Error('此目录已有通知程序运行；不重复启动');
     unlinkSync(path);
   }
   writeFileSync(path, String(process.pid), { flag: 'wx', mode: 0o600 });
-  return () => { if (read_runner_lock(directory) === process.pid) unlinkSync(path); };
+  const started = query_started(process.pid);
+  if (started) write_lock_meta(path, process.pid, started);
+  else remove_lock_meta(path);
+  return () => { if (read_runner_lock(directory) === process.pid) { remove_lock_meta(path); unlinkSync(path); } };
 }
 
 /** Pause the active discussion before its local consumer exits. */

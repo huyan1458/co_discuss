@@ -409,7 +409,8 @@ async function stop_all(data) {
   rmSync(join(data, STATE_FILE), { force: true });
   if ((await entry_status(data)).running) { await stop_entry(data); steps.push(t('已停止登录入口')); }
   if (entry_settings(data).tunnel) { stop_tunnel(data); steps.push(t('已停止隧道')); }
-  if (local_status(data).pid || local_status(data).service_pid) {
+  const current_local = local_status(data);
+  if (current_local.pid || current_local.service_pid || current_local.service_state === 'stale_lock') {
     const result = spawnSync(process.execPath, [join(RUNNER, 'discussion_local.mjs'), 'stop'], { encoding: 'utf8', windowsHide: true,
       env: { ...process.env, DISCUSS_SERVICE_HOME: data }, timeout: 120_000 });
     if (result.status !== 0) throw new Error(t('共议服务没有停下：{value1}', { value1: (result.stderr || '').trim() }));

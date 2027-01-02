@@ -1176,7 +1176,7 @@ state.admin = { loaded: false, local: false, registered: false, setup_available:
 // The computers bound to a self-hosted site; null until read.
 state.admin.machines = null;
 state.device = { id: "", needs: "", pairing_code: "", pairing_fp: "", pairing_machine: "", list: null, prompt: null };
-state.launch = { available: false, remote: false, local_open: false, relay: null, connect_command: "", computer_version: "", profiles: {}, projects: [], presets: [], project_presets: [], create_project_roots: [], builtin_presets: [], hidden_builtins: [], skilled_presets: [], skilled_project_presets: [], workflows: [], project_workflows: [], project_roots: [], description_templates: {}, workspace: {}, scheduler: {}, create_preferences: {}, storage: null, storage_loading: false, storage_error: "", storage_read_at: 0, storage_cleaning: [], error: "", recoveries: [] };
+state.launch = { available: false, remote: false, local_open: false, relay: null, connect_command: "", computer_version: "", service_health: null, service_health_at: 0, profiles: {}, projects: [], presets: [], project_presets: [], create_project_roots: [], builtin_presets: [], hidden_builtins: [], skilled_presets: [], skilled_project_presets: [], workflows: [], project_workflows: [], project_roots: [], description_templates: {}, workspace: {}, scheduler: {}, create_preferences: {}, storage: null, storage_loading: false, storage_error: "", storage_read_at: 0, storage_cleaning: [], error: "", recoveries: [] };
 state.create_host_workflows = false;
 // The workflow the new room starts with (#24780): `{ scope, project_id?, id, label, members: { card: name }, auto: [names] }`.
 state.create_workflow = null;
@@ -3198,6 +3198,16 @@ async function refresh_room_content(room_id, version, versions, quiet_history = 
     // the room snapshot. Apply its withdrawals before publishing either outcome.
     else if (!history && room_changed) sync_loaded_withdrawals();
     if (details.status === "rejected") throw details.reason;
+    if (state.launch.available && state.room?.free) {
+      const waiting_runner = (state.room.free.members || []).some(member =>
+        member.status === "active" && member.access === "runner" && member.pending > 0
+        && !member.adopt_error && !["dispatched", "started"].includes(member.execution?.status));
+      const unhealthy = Boolean(state.launch.service_health && !state.launch.service_health.healthy);
+      if ((waiting_runner || unhealthy) && Date.now() - (state.launch.service_health_at || 0) >= 8_000) {
+        state.launch.service_health_at = Date.now();
+        void load_room_models(true);
+      }
+    }
     if (transcript.status === "rejected") throw transcript.reason;
     if (room_changed || rebuild) {
       // Publish the searchable transcript and its ready flag together. The directory read still runs to completion.
@@ -11535,6 +11545,10 @@ async function load_launch_settings({ relay_known = () => {} } = {}) {
     state.launch.card_platforms_source = settings.platforms || [];
     state.launch.card_platforms = state.launch.card_platforms_source.filter(name => !software_entry_disabled(state.launch.profiles?.[platform_of(name)]?.adapter));
     state.launch.computer_version = self_hosted_computer_version(settings);
+    if (settings.service_health) {
+      state.launch.service_health = settings.service_health;
+      state.launch.service_health_at = Date.now();
+    }
     Object.values(state.launch.profiles).forEach(fill_api_key);
     move_browser_description_templates();
     if (create_open) {
@@ -11554,7 +11568,7 @@ async function load_launch_settings({ relay_known = () => {} } = {}) {
     // The relay answering that the computer is not connected is shown as the computer being offline.
     if (computer_rooms_only() && !state.remote_rooms) state.remote_online = error.offline ? false : null;
     state.launch.remote = Boolean(local_connection);
-    Object.assign(state.launch, { available: false, room_models: null, computer_version: "", error: error.message });
+    Object.assign(state.launch, { available: false, room_models: null, computer_version: "", service_health: null, service_health_at: 0, error: error.message });
     // Without a reachable local service, launches can still go through the paired computer.
     state.launch.relay = await load_relay_machine();
     if (state.launch.relay) state.launch.error = "";
@@ -11704,6 +11718,10 @@ async function load_room_models(force = false) {
     const awaited = shared ? await shared : null;
     if (shared) preloaded_room_models.delete(room.id);
     const result = preloaded || awaited || await local_launch_request("room-models", { room_id: room.id, quick: true });
+    if (result?.service_health) {
+      state.launch.service_health = result.service_health;
+      state.launch.service_health_at = Date.now();
+    }
     if (live() && result.room_id === room.id) {
       for (const [name, profile] of Object.entries(result.participants || {})) {
         const prior = current.participants?.[name];
