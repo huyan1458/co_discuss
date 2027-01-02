@@ -73,7 +73,7 @@ HTML_RULES = """# 交互式可视化与 HTML 页面
 
 ## 外观
 - 不设页面底色，也不设 body 的字体和颜色，深浅色由房间决定，不写 prefers-color-scheme。
-- 颜色只用房间变量，并写兜底值，例如 var(--codiscuss-accent, #2563eb)。可用的变量有 --codiscuss-text、--codiscuss-text-muted、--codiscuss-text-hint、--codiscuss-border、--codiscuss-accent。颜色写在 CSS 里，不要在脚本里读一次就缓存起来。需要色块时用 cd-card 类。
+- 颜色只用房间变量，并写兜底值，例如 var(--codiscuss-text, CanvasText)、var(--codiscuss-text-muted, GrayText)、var(--codiscuss-accent, #2563eb)（文字和边框兜底优先用 CanvasText、GrayText 等随深浅色翻转的系统色，不写死浅色黑灰）。可用的变量有 --codiscuss-text、--codiscuss-text-muted、--codiscuss-text-hint、--codiscuss-border、--codiscuss-accent、--codiscuss-success、--codiscuss-warning、--codiscuss-danger。颜色写在 CSS 里，不要在脚本里读一次就缓存起来。需要色块时用 cd-card 类。
 - 不写固定高度，不用 100vh 或 height: 100% 撑满，房间会按内容的实际高度显示。也不写固定宽度：内容设最大宽度并居中，窄到 320px 时仍然能用，字号用 em。
 - 已注入的控件样式可以直接用（button、select、input、textarea、table），也可以用这些布局类：cd-wrap、cd-stack、cd-row、cd-grid、cd-stats 与 cd-stat、cd-field、cd-primary、cd-tabs、cd-card、cd-muted、cd-hint。
 - SVG 加 class="cd-chart" 后会随栏宽缩放，文字保持约 12px。可配合 cd-axis、cd-gridline、cd-tick、cd-label、cd-line、cd-box、cd-fill 使用。

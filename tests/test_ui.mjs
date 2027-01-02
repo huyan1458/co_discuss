@@ -30,7 +30,7 @@ import { local_service_issue } from "../frontend/service-health.js";
 import { account_peaks, cell_text, member_quota, ordered_lines, pinned_lines, profile_quota, quota_line, quota_peak,
   quota_rows, quota_state, quota_text, quota_title, remaining_fraction } from "../frontend/quota.js";
 import { build_default_share_copy, encode_cover, resolve_share_copy, share_card_diagnostic } from "../frontend/share-card.js";
-import { VISUAL_RESULT_LIMIT, inline_visual_collapsed, inline_visual_document, inline_visual_height, inline_visual_input, parse_static_visual, remember_visual_height, remembered_visual_height, send_visual_theme, start_visual_tab, visual_result } from "../frontend/inline-visual.js";
+import { VISUAL_RESULT_LIMIT, inline_visual_collapsed, inline_visual_document, inline_visual_height, inline_visual_input, inline_visual_theme, parse_static_visual, remember_visual_height, remembered_visual_height, send_visual_theme, start_visual_tab, visual_result } from "../frontend/inline-visual.js";
 import { excerpts_markdown, file_preview, html_document, html_loads_local_files, put_visual_result } from "../frontend/file-preview.js";
 import { declined, external_of, external_tag, invited_items, lockdown_problem, remaining_label, take_join_fragment } from "../frontend/external-members.js";
 
@@ -3906,6 +3906,51 @@ test('attachment button metadata reaches preview without a metadata or relay rea
     assert.equal(opened.at(-1).created_at, '2026-11-10');
     await opening;
   }
+});
+
+test("inline_visual_theme exposes room text, border, accent, and semantic status tokens", () => {
+  const tokens = {
+    "--ui-text-muted": " #a1a1aa ",
+    "--ui-text-dimmed": " #71717a ",
+    "--ui-border": " #3f3f46 ",
+    "--ui-primary": " #3b82f6 ",
+    "--ui-success": " #22c55e ",
+    "--ui-warning": " #f59e0b ",
+    "--ui-error": " #ef4444 ",
+    "--ui-bg-elevated": " #27272a ",
+    "--ui-radius": " 8px ",
+  };
+  const text_el = {};
+  const element = {
+    closest: () => ({ querySelector: () => text_el }),
+    ownerDocument: {
+      querySelector: () => null,
+      defaultView: {
+        getComputedStyle: () => ({
+          colorScheme: "dark",
+          color: "rgb(244, 244, 245)",
+          fontFamily: "system-ui",
+          fontSize: "14px",
+          getPropertyValue: (name) => tokens[name] || "",
+        }),
+      },
+    },
+  };
+  assert.deepEqual(inline_visual_theme(element), {
+    "--codiscuss-color-scheme": "dark",
+    "--codiscuss-text": "rgb(244, 244, 245)",
+    "--codiscuss-text-muted": "#a1a1aa",
+    "--codiscuss-text-hint": "#71717a",
+    "--codiscuss-border": "#3f3f46",
+    "--codiscuss-accent": "#3b82f6",
+    "--codiscuss-success": "#22c55e",
+    "--codiscuss-warning": "#f59e0b",
+    "--codiscuss-danger": "#ef4444",
+    "--codiscuss-card": "#27272a",
+    "--codiscuss-font-family": "system-ui",
+    "--codiscuss-font-size": "14px",
+    "--codiscuss-radius": "8px",
+  });
 });
 
 test("a height report changes only its own visual and the last height is reused", () => {

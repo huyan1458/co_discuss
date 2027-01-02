@@ -2450,9 +2450,9 @@ html[data-motion="off"] *, html[data-motion="off"] *::before, html[data-motion="
   .channel-working-strip .channel-corner-key { display: none; }
   .channel-working-strip > .channel-message-actions { inset-block: 6px; }
   .channel-message-corner { display: flex; position: static; }
-  /* "More" heads the column; private chat and retract close it at the bottom, without reserving a slot for retract. */
+  /* "More" heads the column; private chat closes it at the bottom. */
   .channel-message-toolbar > :last-child { order: -1; }
-  .channel-message-toolbar > :is(.channel-private-chat-key, .channel-retract-key) { order: 1; }
+  .channel-message-toolbar > .channel-private-chat-key { order: 1; }
   /* The toolbar hangs from the card's top while its keys fit the card's height; only keys taller than the card
      centre on it, spilling evenly past both edges (user 2026-11-08, reaffirmed 2026-12-15 #33981). The spacer takes
      the free space when there is any, so centring only acts on an overflow. */

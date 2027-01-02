@@ -79,6 +79,7 @@
 | `--codiscuss-text-hint` | 提示文字、刻度 |
 | `--codiscuss-border` | 边框、分隔线、坐标轴 |
 | `--codiscuss-accent` | 强调色 |
+| `--codiscuss-success`、`--codiscuss-warning`、`--codiscuss-danger` | 通过 / 提醒 / 风险状态色 |
 | `--codiscuss-card` | 卡片底色，与消息的底色相同：用来盖住下层内容，做不出看得见的色块（色块用 `cd-card`） |
 | `--codiscuss-font-family`、`--codiscuss-font-size` | 房间正文的字体与字号 |
 | `--codiscuss-radius` | 圆角 |
@@ -89,7 +90,7 @@
 ## 约束
 
 - **不设页面底色，不设 `body` 字体和颜色**：设了也不生效。需要色块时用 `cd-card`。
-- **颜色只用变量，并写兜底值**：如 `var(--codiscuss-accent, #2563eb)`。放大的预览窗口、手机全屏和新标签页也注入房间主题，兜底值用于变量到达前或下载后直接打开时。不写 `prefers-color-scheme`，深浅色由房间决定。
+- **颜色只用变量，并写兜底值**：如 `var(--codiscuss-text, CanvasText)`、`var(--codiscuss-text-muted, GrayText)`、`var(--codiscuss-accent, #2563eb)`（正文、次要文字和边框兜底优先用 `CanvasText`、`GrayText` 等随 `color-scheme` 自动翻转的系统色，不要写死浅色主题的黑灰色号）。放大的预览窗口、手机全屏和新标签页也注入房间主题，兜底值用于变量到达前或下载后直接打开时。不写 `prefers-color-scheme`，深浅色由房间决定。
 - **颜色写在 CSS 里**（SVG 用 `fill`、`stroke` 引用变量），不在脚本里读一次存起来：变量晚于页面脚本到达，切换主题时还会变。
 - **不写固定高度**：房间测量 `body` 的实际高度来定显示高度，内容多高就显示多高，框内不出现滚动条。不用 `100vh`、`height: 100%` 撑满：框的高度就是量到的内容高度，撑满后不会再缩回去；页面很长时考虑拆成几块或用分步切换。
 - **不写固定宽度**：显示宽度等于正文栏，随窗口变化；预览窗口更宽。内容设宽度上限并居中，窄到 320px 时仍能用。字号用 `em`，跟随房间字号。

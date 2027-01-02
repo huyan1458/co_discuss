@@ -5813,11 +5813,15 @@ function message_actions(message) {
   const side_item = has_side_chat(message)
     ? [{ label: t('侧聊'), icon: "i-lucide-message-square-dashed", onSelect: () => open_message_side_chat(message) }]
     : [];
+  const reply_item = view.value.share ? [] : [{ label: t('回复'), icon: "i-lucide-corner-up-left", onSelect: () => reply_to(message) }];
+  const retract_item = can_retract(message) && editing.value.id !== message.id
+    ? [{ label: t('撤回'), icon: retracting_id.value === message.id ? "i-lucide-loader-circle" : "i-lucide-undo-2", disabled: retracting_id.value === message.id, onSelect: () => retract(message.id) }]
+    : [];
   // A share page has no address for one message.
   const link_item = view.value.share ? [] : [{ label: t('复制链接'), icon: "i-lucide-link", onSelect: () => copy_message(message) }];
   if (narrow.value) {
     return [[
-      ...(view.value.share ? [] : [{ label: t('回复'), icon: "i-lucide-message-square-reply", onSelect: () => reply_to(message) }]),
+      ...reply_item,
       ...(message.text && !message.withdrawn ? [{ label: t('复制正文'), icon: "i-lucide-copy", onSelect: () => act('copy', message.text) }] : []),
       ...link_item,
       ...private_item,
@@ -5825,16 +5829,18 @@ function message_actions(message) {
       ...read_item,
       ...(can_branch(message) && message.author !== '用户' ? [{ label: t('从此分支'), icon: "i-lucide-git-branch", onSelect: () => act('fork_room', message.id) }] : []),
       ...rollback_item,
-      ...(can_retract(message) && editing.value.id !== message.id ? [{ label: t('撤回'), icon: retracting_id.value === message.id ? "i-lucide-loader-circle" : "i-lucide-undo-2", disabled: retracting_id.value === message.id, onSelect: () => retract(message.id) }] : []),
+      ...retract_item,
       ...note_item,
     ]];
   }
   return [[
-    // First, since the open menu covers the toolbar button; same condition and flow as that button.
+    // Retract and reply live in the menu on desktop so the vertical toolbar keeps only copy plus branch/rollback.
+    ...retract_item,
     ...rollback_item,
-    ...note_item,
     ...private_item,
     ...side_item,
+    ...reply_item,
+    ...note_item,
     ...read_item,
     ...link_item,
   ]];
@@ -7210,12 +7216,10 @@ function copy_message(message) { act("copy", `${view.value.room_site}/r/${room.v
             <div v-if="card.locate" class="channel-locate"><UButton :label="t('在原文中定位')" icon="i-lucide-locate" size="xs" color="neutral" variant="link" @click="locate(message)" /></div>
           </template>
           <template #header><div data-slot="header" class="channel-message-actions"><div class="channel-message-stack"><div class="channel-message-toolbar">
-            <!-- "…" heads the column on desktop (order: -1) and closes the row on touch/narrow screens; retract closes the desktop column (order: 1). -->
+            <!-- "…" heads the column on desktop (order: -1) and closes the row on touch/narrow screens. -->
             <button v-if="message.text && !message.withdrawn" type="button" class="channel-toolbar-key" :title="t('复制正文')" :aria-label="t('复制正文')" @click="act('copy', message.text)"><svg aria-hidden="true" role="img" class="iconify iconify--lucide" width="1em" height="1em" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2"><rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></g></svg></button>
-            <button v-if="!is_share" type="button" class="channel-toolbar-key" :title="t('回复')" :aria-label="t('回复 #{value1}', { value1: message.id })" @click="reply_to(message)"><svg aria-hidden="true" role="img" class="iconify iconify--lucide" width="1em" height="1em" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2"><path d="M22 17a2 2 0 0 1-2 2H6.828a2 2 0 0 0-1.414.586l-2.202 2.202A.71.71 0 0 1 2 21.286V5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2z"/><path d="m10 8l-3 3l3 3"/><path d="M17 14v-1a2 2 0 0 0-2-2H7"/></g></svg></button>
             <button v-if="card.can_branch && message.author !== '用户'" type="button" class="channel-toolbar-key" :title="t('从这里分支')" :aria-label="t('从这里分支')" @click="act('fork_room', message.id)"><svg aria-hidden="true" role="img" class="iconify iconify--lucide" width="1em" height="1em" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2"><path d="M15 6a9 9 0 0 0-9 9V3"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/></g></svg></button>
             <button v-if="card.can_take_back && !card.editing" type="button" class="channel-toolbar-key" :title="t('从这里回退')" :aria-label="t('从消息 #{value1} 回退', { value1: message.id })" aria-expanded="false" @click="start_edit(message)"><UIcon name="i-lucide-history" aria-hidden="true" /></button>
-            <button v-if="card.can_retract && !card.editing" type="button" class="channel-toolbar-key channel-retract-key" :disabled="card.retracting" :title="t('撤回')" :aria-label="t('撤回 #{value1}', { value1: message.id })" @click="retract(message.id)"><UIcon :name="card.retracting ? 'i-lucide-loader-circle' : 'i-lucide-undo-2'" :class="{ 'animate-spin': card.retracting }" aria-hidden="true" /></button>
             <UDropdownMenu v-if="card.armed" :open="card.menu_open" :items="card.actions" :content="{ align: narrow ? 'end' : 'start', sideOffset: 5, onCloseAutoFocus: menu_close_focus }" :ui="{ content: 'channel-menu channel-card-menu' }" @update:open="(open) => menu_open_id = open ? message.id : 0"><button type="button" class="channel-toolbar-key channel-more-key" :aria-label="t('消息 #{value1} 的更多操作', { value1: message.id })"><svg aria-hidden="true" role="img" class="iconify iconify--lucide" width="1em" height="1em" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2"><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/></g></svg></button><template #content-top><CardMenuShield /></template></UDropdownMenu>
             <button v-else type="button" class="channel-toolbar-key channel-more-key" :aria-label="t('消息 #{value1} 的更多操作', { value1: message.id })" aria-haspopup="menu" @click="open_card_menu(message.id)"><svg aria-hidden="true" role="img" class="iconify iconify--lucide" width="1em" height="1em" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2"><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/></g></svg></button>
           </div></div></div></template>
