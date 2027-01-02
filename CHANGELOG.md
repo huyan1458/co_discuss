@@ -2,6 +2,11 @@
 
 This changelog records major changes by npm package version. Entries before 0.5.0 cover selected milestones. The Chinese edition is available in `CHANGELOG.zh-CN.md`. The version number at the top left of the website links to the changelog.
 
+## 0.7.53 (2027-01-01 20:20)
+
+- Fixed: Fixed an issue after computer restarts where the local discussion service could fail to start and leave messages stuck on “Waking up”.
+- Changed: When the local discussion service is stopped or unresponsive, the room header, right panel, and pending card now show the status and recovery steps with one-click restart recovery.
+
 ## 0.7.52 (2027-01-01 13:05)
 
 - Changed: MOSS direct messages now share memory with the main Steward window (conversations stay separate and groups remain isolated), merging legacy DM memory automatically.
