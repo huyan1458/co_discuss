@@ -11,7 +11,7 @@
  * With `preset` set it is a panel preset's 高级配置 instead: only that advisor's skills, no list and no save bar.
  */
 import { computed, inject, ref, watch } from "vue";
-import { adapter_profile } from "../runner/adapters/profiles.mjs";
+import { PERSISTENT_EFFORT, adapter_profile } from "../runner/adapters/profiles.mjs";
 import { EXPERT_PROMPT_PRESETS, MAX_EXPERT_PROMPT, access_options } from "../runner/expert_prompts.mjs";
 import { use_workflow_library } from "./workflow-library.js";
 import { download_expert, expert_files_from_folder, expert_files_from_md, expert_files_from_zip } from "./workflow-files.js";
@@ -202,8 +202,14 @@ function typed_model(agent) { return !adapter_profile(profile(agent).adapter)?.m
 function models(agent) { return bridge.launch_model_state(agent.name, view.value.launch, profile(agent), true); }
 
 function effort_items(agent) {
-  const levels = models(agent).efforts || adapter_profile(profile(agent).adapter)?.efforts;
-  return levels?.length ? [{ label: t('默认'), value: DEFAULT_EFFORT }, ...levels.map((level) => ({ label: EFFORT_LABELS[level] || level, value: level }))] : null;
+  const raw = models(agent).efforts || adapter_profile(profile(agent).adapter)?.efforts;
+  if (!raw?.length) return null;
+  const regular = raw.filter((level) => level !== PERSISTENT_EFFORT);
+  const items = [{ label: t('默认'), value: DEFAULT_EFFORT }, ...regular.map((level) => ({ label: EFFORT_LABELS[level] || level, value: level }))];
+  if (raw.includes(PERSISTENT_EFFORT)) {
+    items.push({ type: "separator" }, { label: t('∞ 持续推理（长任务）'), value: PERSISTENT_EFFORT });
+  }
+  return items;
 }
 
 function access_items(agent) {

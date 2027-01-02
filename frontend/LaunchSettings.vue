@@ -4,6 +4,7 @@ import ApiSettings from "./ApiSettings.vue";
 import ModelRefresh from "./ModelRefresh.vue";
 import { SpeedTierSwitch } from "./ModelEffortPicker.vue";
 import ProjectDirectoryField from "./ProjectDirectoryField.vue";
+import { PERSISTENT_EFFORT } from "../runner/adapters/profiles.mjs";
 import { access_options } from "../runner/expert_prompts.mjs";
 import { t } from './i18n.js';
 
@@ -22,7 +23,15 @@ const participant_access = name => [{ label: t('沿用本次设置'), value: "in
 const write_access = (name, value) => write(name, "project_access", value === "inherit" ? "" : value);
 const models = name => bridge.launch_model_state(name, view.value.launch);
 // Select items cannot hold an empty value, so "default" stands for the CLI's own effort.
-const effort_items = name => [{ label: t('CLI 默认'), value: "default" }, ...(models(name).efforts || []).map(level => ({ label: level, value: level }))];
+const effort_items = name => {
+  const levels = models(name).efforts || [];
+  const regular = levels.filter(level => level !== PERSISTENT_EFFORT);
+  const items = [{ label: t('CLI 默认'), value: "default" }, ...regular.map(level => ({ label: level, value: level }))];
+  if (levels.includes(PERSISTENT_EFFORT)) {
+    items.push({ type: "separator" }, { label: t('∞ 持续推理（长任务）'), value: PERSISTENT_EFFORT });
+  }
+  return items;
+};
 watch(() => [props.modelSelection, view.value.launch.available, ...names.value.map(name => `${name}:${profile(name).adapter}`)],
   ([selectable, available]) => { if (selectable && available) names.value.forEach(name => bridge.load_launch_models(name)); }, { immediate: true });
 </script>

@@ -248,7 +248,7 @@ export const ADAPTER_PROFILES = {
     plan_labels: CODEX_PLANS,
     platform: 'Codex', label: 'Codex CLI', kind: 'cli', location: 'executable', fields: ['project_id', 'project_name'],
     service_tiers: ['default', 'priority', 'ultrafast'],
-    efforts: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'], models: true, access_levels: ALL_ACCESS,
+    efforts: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'], model_efforts: ['persistent'], models: true, access_levels: ALL_ACCESS,
     access_hints: {
       read: t('只读沙箱：限制本机写入目录（草稿与可写额外目录除外）；命令可在沙箱内运行并联网，可能通过已登录账号修改远端数据'),
       write: t('项目可写沙箱：可在沙箱内运行测试与命令，禁止写项目外与只读目录；命令可联网并可能通过已登录账号修改远端数据'),
@@ -582,6 +582,15 @@ export function unverified_version_warning(adapter, current_version) {
     reason: template.replace(/\{(\w+)\}/g, (_, key) => params[key] ?? ''),
     reason_text: { template, params },
   };
+}
+
+/** Effort offered only by models whose catalog explicitly lists it, never treated as universally supported. */
+export const PERSISTENT_EFFORT = 'persistent';
+
+/** Whether a software's profile accepts an effort value at all (shared or model-specific). */
+export function adapter_accepts_effort(facts, effort) {
+  if (!effort) return true;
+  return Boolean(facts?.efforts?.includes(effort) || facts?.model_efforts?.includes(effort));
 }
 
 const SPEED_ORDER = ['default', 'priority', 'ultrafast'];

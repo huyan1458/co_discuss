@@ -757,7 +757,7 @@ onBeforeUnmount(() => document.removeEventListener("keydown", on_escape, true));
             <div class="roster-group-label">{{ group.label }}</div>
             <div class="roster-grid" @dragover.prevent @dragleave="grid_drag_leave($event, group)" @drop.prevent="grid_drop(group)">
               <div v-for="entry in group.items" :key="entry.key" class="roster-entry" role="button" tabindex="0"
-                :class="[`is-${entry.kind}`, { 'is-in': instances(entry.key).length, 'is-current': focused?.key === entry.key, 'is-unconfigured': entry_unready(entry), 'is-dragging': dragging?.key === entry.key }]"
+                :class="[`is-${entry.kind}`, { 'is-in': instances(entry.key).length, 'is-current': focused?.key === entry.key && !focused?.member, 'is-unconfigured': entry_unready(entry), 'is-dragging': dragging?.key === entry.key }]"
                 :title="entry_unready(entry) ? (entry.disabled ? t('已停用，可在「设置 → AI 软件」重新启用') : t('未配置，点击配置')) : entry.label" :aria-label="entry_unready(entry) ? (entry.disabled ? t('{value1}（已停用）', { value1: entry.label }) : t('配置 {value1}', { value1: entry.label })) : entry.label"
                 :draggable="entry.sortable ? 'true' : 'false'" @dragstart="drag_start($event, group, entry)" @dragover.prevent="drag_over($event, group, entry)" @drop.prevent.stop="drag_drop($event, group, entry)" @dragend="clear_drag"
                 @click="tap_entry(entry)" @keydown.enter.prevent="select_entry(entry)">

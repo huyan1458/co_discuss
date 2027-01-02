@@ -545,6 +545,7 @@ export default {
   "标准速度": "Standard",
   "所选软件不支持该速度档位": "The selected software does not support this speed tier",
   "所选模型不支持该速度档位": "The selected model does not support this speed tier",
+  "所选模型不支持该思考强度": "The selected model does not support this reasoning effort",
   '速度：--service-tier default（标准）、priority（Fast）或 ultrafast；用 --service-tier= 跟随软件，省略则保留。': 'Speed: use --service-tier default (Standard), priority (Fast), or ultrafast. Use --service-tier= to follow the software, or omit the option to keep the current setting.',
   "model --member M --service-tier T 可单独调速，不改模型或强度；invite --name 平台 --service-tier T 可指定新成员速度。支持时可填 default（standard）、priority（fast）、ultrafast；空值跟随软件。用 --list 查询支持范围。": "Use model --member M --service-tier T to change speed without changing the model or effort, and invite --name PLATFORM --service-tier T to set speed for a new member. Where supported, use default (standard), priority (fast), or ultrafast. An empty value follows the software. Use --list to see what is supported.",
   "请回离开的成员会保留原配置，请去掉 --model、--effort 和 --service-tier；先请回，再用 host-control model 调整。": "Returning members keep their settings. Omit --model, --effort, and --service-tier, bring the member back, then make changes with host-control model.",

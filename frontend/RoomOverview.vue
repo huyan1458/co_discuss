@@ -38,7 +38,7 @@ import { access_choice_checked, access_choices as access_choice_items, member_ac
 import { member_quota, member_usage, quota_state } from "./quota.js";
 import ContextMeter from "./ContextMeter.vue";
 import { MAX_EXPERT_PROMPT } from "../runner/expert_prompts.mjs";
-import { adapter_profile } from "../runner/adapters/profiles.mjs";
+import { PERSISTENT_EFFORT, adapter_profile } from "../runner/adapters/profiles.mjs";
 import ConfirmDialog from "./ConfirmDialog.vue";
 import RoomTemplateDialog from "./RoomTemplateDialog.vue";
 import MossSoftwareDialog from "./MossSoftwareDialog.vue";
@@ -603,8 +603,30 @@ const model_edit = ref(null);
 const model_state = computed(() => model_edit.value && bridge.launch_model_state(model_edit.value.name, view.value.launch, model_edit.value.draft));
 // A software that lists no models (a model API) takes a typed model ID and offers its declared effort levels.
 const model_typed = computed(() => model_edit.value && !adapter_profile(model_edit.value.draft.adapter)?.models);
-const model_efforts = computed(() => member_efforts(model_edit.value?.draft, model_state.value)
+const model_efforts_all = computed(() => member_efforts(model_edit.value?.draft, model_state.value));
+const model_supports_persistent = computed(() => Boolean(model_state.value?.efforts?.includes(PERSISTENT_EFFORT)));
+const model_is_persistent = computed(() => model_edit.value?.draft?.effort === PERSISTENT_EFFORT);
+const model_efforts = computed(() => model_efforts_all.value
+  .filter(item => item.value !== PERSISTENT_EFFORT)
   .map(item => item.value ? item : { ...item, short: t("默认") }));
+const model_last_effort = ref("");
+const model_ghost_index = computed(() => {
+  if (!model_is_persistent.value || !model_efforts.value.length) return -1;
+  const found = model_efforts.value.findIndex(item => item.value === model_last_effort.value);
+  return found >= 0 ? found : 0;
+});
+function toggle_model_persistent() {
+  if (!model_edit.value || !model_supports_persistent.value) return;
+  if (model_is_persistent.value) {
+    const valid = model_efforts.value.some(item => item.value === model_last_effort.value);
+    model_edit.value.draft.effort = valid ? model_last_effort.value : "";
+  } else {
+    if (model_edit.value.draft.effort && model_edit.value.draft.effort !== PERSISTENT_EFFORT) {
+      model_last_effort.value = model_edit.value.draft.effort;
+    }
+    model_edit.value.draft.effort = PERSISTENT_EFFORT;
+  }
+}
 const model_readonly = computed(() => {
   if (!model_edit.value) return "";
   const member = room.value?.members?.find(item => item.name === model_edit.value.name);
@@ -624,14 +646,16 @@ const model_effort_reason = computed(() => {
 /** Open the dialog on the member's saved choices and read its software's model list. */
 function edit_model(member) {
   const { draft, typed } = member_model_settings(member, view.value, bridge);
+  model_last_effort.value = draft?.effort && draft.effort !== PERSISTENT_EFFORT ? draft.effort : "";
   model_edit.value = { name: member.name, draft };
   if (!typed) bridge.load_launch_models(member.name, false, draft);
 }
 
-/** Pick a model; an effort the new model does not offer goes back to the default. */
+/** Pick a model; an effort the new model does not offer goes back to the previous or default. */
 function pick_model(value) {
   const { name, draft } = model_edit.value;
-  model_edit.value.draft = pick_member_model(name, draft, value, view.value.launch, bridge);
+  if (draft.effort && draft.effort !== PERSISTENT_EFFORT) model_last_effort.value = draft.effort;
+  model_edit.value.draft = pick_member_model(name, draft, value, view.value.launch, bridge, model_last_effort.value);
 }
 
 /**
@@ -1443,7 +1467,13 @@ watch(() => [room.value.id, is_bot_window.value], () => {
             </div>
             <p class="overview-model-feedback" role="status" :title="model_feedback">{{ model_feedback }}</p>
           </div>
-          <EffortSlider show-stops :caption="t('思考强度')" :items="model_efforts" :model-value="model_edit.draft.effort" :disabled="Boolean(model_effort_reason)" :reason="model_effort_reason" :label="t('{name} 的思考强度', { name: model_edit.name })" @update:model-value="model_edit.draft.effort = $event" />
+          <EffortSlider show-stops :caption="t('思考强度')" :items="model_efforts" :model-value="model_edit.draft.effort" :ghost-index="model_ghost_index" :value-text="model_is_persistent ? t('持续推理') : ''" :disabled="Boolean(model_effort_reason)" :reason="model_effort_reason" :label="t('{name} 的思考强度', { name: model_edit.name })" @update:model-value="(val) => { if (val !== PERSISTENT_EFFORT) model_last_effort = val; model_edit.draft.effort = val; }">
+            <template #caption-left>
+              <button v-if="model_supports_persistent && !model_effort_reason" type="button" class="effort-persistent-toggle" :class="{ 'is-active': model_is_persistent }"
+                :aria-pressed="model_is_persistent" :aria-label="t('持续推理（长任务耗时更长，消耗更多额度）')"
+                :title="t('持续推理（长任务耗时更长，消耗更多额度）')" @click="toggle_model_persistent">{{ t('∞ 持续') }}</button>
+            </template>
+          </EffortSlider>
           <div v-if="model_state.service_tier_items?.length" class="overview-model-section"><span class="overview-model-caption">{{ t('速度') }}</span><SpeedTierSwitch class="overview-switch" :locked="Boolean(model_readonly)" :value="model_edit.draft.service_tier" :items="model_state.service_tier_items" :label="t('速度')" @change="model_edit.draft.service_tier = $event" /></div>
           <div class="overview-model-actions">
             <UButton :label="t('取消')" color="neutral" variant="ghost" @click="model_edit = null" />

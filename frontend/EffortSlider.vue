@@ -7,6 +7,8 @@ const props = defineProps({
   modelValue: { type: String, default: "" },
   label: { type: String, required: true },
   caption: { type: String, default: "" },
+  ghostIndex: { type: Number, default: -1 },
+  valueText: { type: String, default: "" },
   showStops: Boolean,
   disabled: Boolean,
   reason: { type: String, default: "" },
@@ -22,13 +24,16 @@ const LABELED_INSET = 25;
 const track = ref(null);
 const maximum = computed(() => Math.max(1, props.items.length - 1));
 const disabled = computed(() => props.disabled || props.items.length < 2);
-const selected = computed(() => Math.max(0, props.items.findIndex((item) => item.value === props.modelValue)));
+const clamp = (value) => Math.min(maximum.value, Math.max(0, value));
+const matched_index = computed(() => props.items.findIndex((item) => item.value === props.modelValue));
+const unselected = computed(() => matched_index.value < 0);
+const selected = computed(() => unselected.value ? clamp(props.ghostIndex >= 0 ? props.ghostIndex : 0) : matched_index.value);
 const body = reactive({ x: selected.value, v: 0, target: selected.value, hand: null, pointer: null });
 const ratio = computed(() => Math.min(maximum.value, Math.max(0, body.x)) / maximum.value);
 // The caption follows the stop nearest the moving thumb, so a drag previews its level before release.
 const live = computed(() => Math.round(Math.min(maximum.value, Math.max(0, body.x))));
+const showing_value_text = computed(() => unselected.value && Boolean(props.valueText) && body.pointer === null);
 let frame = 0, previous_time = 0, origin = 0, grab_offset = 0, moved = false;
-const clamp = (value) => Math.min(maximum.value, Math.max(0, value));
 const spring = (distance, speed, frequency) => -((2 * Math.PI * frequency) ** 2) * distance - 4 * Math.PI * frequency * speed;
 
 /** Integrate hand/snap and end-wall forces without discarding momentum. */
@@ -136,34 +141,39 @@ onBeforeUnmount(() => cancelAnimationFrame(frame));
 </script>
 
 <template>
-  <div class="effort-field" :class="{ 'has-stop-labels': showStops, 'is-disabled': disabled }" :style="showStops ? { '--label-inset': LABELED_INSET + 'px' } : undefined">
-    <div v-if="caption" class="effort-caption" aria-hidden="true">
-      <span>{{ caption }}</span>
-      <Transition v-if="!showStops" name="effort-value" mode="out-in"><strong :key="live">{{ items[live]?.label }}</strong></Transition>
+  <div class="effort-field" :class="{ 'has-stop-labels': showStops, 'is-disabled': disabled, 'is-unselected': unselected }" :style="showStops ? { '--label-inset': LABELED_INSET + 'px' } : undefined">
+    <div v-if="caption || $slots['caption-left']" class="effort-caption">
+      <span class="effort-caption-left"><span>{{ caption }}</span><slot name="caption-left" /></span>
+      <Transition v-if="!showStops || showing_value_text" name="effort-value" mode="out-in">
+        <strong v-if="showing_value_text" key="__value_text__" class="is-persistent">{{ valueText }}</strong>
+        <strong v-else-if="!showStops" :key="live">{{ unselected ? '' : items[live]?.label }}</strong>
+      </Transition>
     </div>
-    <div ref="track" class="effort-slider" :class="{ 'is-dragging': body.pointer !== null }" :style="{ '--progress': ratio }"
+    <div ref="track" class="effort-slider" :class="{ 'is-dragging': body.pointer !== null, 'is-unselected': unselected }" :style="{ '--progress': ratio }"
       role="slider" :tabindex="disabled ? -1 : 0" :aria-label="label" :aria-disabled="disabled || undefined"
-      aria-valuemin="0" :aria-valuemax="maximum" :aria-valuenow="selected" :aria-valuetext="items[selected]?.label || reason"
+      aria-valuemin="0" :aria-valuemax="maximum" :aria-valuenow="unselected ? undefined : selected" :aria-valuetext="unselected ? (valueText || reason || undefined) : (items[selected]?.label || reason)"
       @keydown="keydown" @pointerdown="grab" @pointermove="move" @pointerup="release"
       @pointercancel="cancel" @lostpointercapture="cancel">
-      <span class="effort-slider-track" aria-hidden="true"><span v-if="!disabled" class="effort-slider-fill" /></span>
+      <span class="effort-slider-track" aria-hidden="true"><span v-if="!disabled && !unselected" class="effort-slider-fill" /></span>
       <span v-for="(item, index) in items" :key="item.value" class="effort-slider-stop" aria-hidden="true"
-        :class="{ 'is-active': index < live, 'is-current': index === live }"
+        :class="{ 'is-active': !unselected && index < live, 'is-current': !unselected && index === live }"
         :style="{ '--at': index / maximum }" :title="item.label" />
-      <span v-if="!disabled" class="effort-slider-thumb" aria-hidden="true" />
+      <span v-if="!disabled" class="effort-slider-thumb" :class="{ 'is-ghost': unselected }" aria-hidden="true" />
     </div>
     <div v-if="showStops" class="effort-stop-labels">
       <span v-if="reason" class="effort-stop-reason" :title="reason">{{ reason }}</span>
       <span v-for="(item, index) in reason ? [] : items" :key="item.value" class="effort-stop-label" aria-hidden="true"
-        :class="{ 'is-current': index === live }" :style="{ '--at': index / maximum, '--points': items.length }">{{ item.short || item.label }}</span>
+        :class="{ 'is-current': !unselected && index === live }" :style="{ '--at': index / maximum, '--points': items.length }">{{ item.short || item.label }}</span>
     </div>
   </div>
 </template>
 
 <style scoped>
 .effort-field { display: grid; gap: 2px; }
-.effort-caption { display: flex; align-items: center; justify-content: space-between; min-height: 16px; color: var(--ui-text-dimmed); font-size: 11px; line-height: 16px; }
-.effort-caption strong { color: var(--channel-accent); font-size: 11px; font-weight: 600; }
+.effort-caption { display: flex; align-items: center; justify-content: space-between; gap: 6px; min-height: 16px; color: var(--ui-text-dimmed); font-size: 11px; line-height: 16px; }
+.effort-caption-left { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
+.effort-caption strong { color: var(--channel-accent); font-size: 11px; font-weight: 600; white-space: nowrap; }
+.effort-caption strong.is-persistent { color: #92400e; }
 .effort-value-enter-active, .effort-value-leave-active { transition: opacity .1s ease, transform .1s ease; }
 .effort-value-enter-from { opacity: 0; transform: translateY(3px); }
 .effort-value-leave-to { opacity: 0; transform: translateY(-3px); }
@@ -177,6 +187,8 @@ onBeforeUnmount(() => cancelAnimationFrame(frame));
 .effort-slider-stop.is-current { transform: translate(-50%, -50%) scale(0); }
 .effort-slider-thumb { position: absolute; top: 50%; left: calc(var(--inset) + var(--travel) * var(--progress)); width: 16px; height: 16px; border-radius: 50%; background: #fff; box-shadow: 0 1px 3px #0000004d, 0 0 0 0 transparent; transform: translate(-50%, -50%); transition: transform .15s ease, box-shadow .15s ease; }
 .effort-slider:hover .effort-slider-thumb { box-shadow: 0 1px 3px #0000004d, 0 0 0 4px color-mix(in srgb, var(--channel-accent) 20%, transparent); }
+.effort-slider-thumb.is-ghost { background: color-mix(in srgb, var(--ui-bg) 72%, transparent); border: 1.5px dashed #d97706; box-shadow: none; opacity: .82; }
+.effort-slider.is-dragging .effort-slider-thumb.is-ghost { border-style: solid; background: #fff; opacity: 1; }
 .effort-slider.is-dragging { cursor: grabbing; }
 .effort-slider.is-dragging .effort-slider-thumb { transform: translate(-50%, -50%) scale(1.15); box-shadow: 0 2px 6px #0000004d, 0 0 0 6px color-mix(in srgb, var(--channel-accent) 22%, transparent); }
 .effort-field.has-stop-labels { gap: 0; }
@@ -188,4 +200,8 @@ onBeforeUnmount(() => cancelAnimationFrame(frame));
 .effort-stop-label.is-current { color: var(--channel-accent); font-weight: 650; }
 .effort-stop-reason { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .effort-field.is-disabled .effort-slider { opacity: .45; cursor: default; }
+</style>
+
+<style>
+.dark .effort-caption strong.is-persistent { color: #fcd34d; }
 </style>

@@ -35,7 +35,7 @@ import { applied_here, inspect_room_patch, patch_error, patch_root, record_appli
 import { pairing_origins, pairs_from, list_devices, machine_fingerprint, registered_device_key, revoke_device, device_totp } from './device_auth.mjs';
 import { setup_sidecar } from './adapters/antigravity_app.mjs';
 import { account_quota, adapter_of, adoption_adapter, launch_policy, assert_software_available, BRANCHABLE_ADAPTERS, branch_session, execution_details, observe_session, reads_quota, register_branched_session, resolve_launch, resolve_adoption_adapter, session_preview, software_defaults, software_defaults_stamp, software_availability, software_effort, software_models, software_sessions, software_skills, valid_software_executable, wipe_software_histories } from './adapters/index.mjs';
-import { ADAPTER_IDS, ADAPTER_PROFILES, AI_PLATFORMS, HOST_MODEL_RULES, adapter_capabilities, adapter_profile, custom_host_rule_model, effective_host_model_rules, effective_service_tier, DEFAULT_API_MAX_REQUESTS, host_model_rule_id, inherited_access, managed_project_access, MAX_API_MAX_REQUESTS, platform_adapters, project_access_rank, quota_account, resolved_access, same_session_family, unverified_version_warning } from './adapters/profiles.mjs';
+import { ADAPTER_IDS, ADAPTER_PROFILES, AI_PLATFORMS, HOST_MODEL_RULES, adapter_accepts_effort, adapter_capabilities, adapter_profile, custom_host_rule_model, effective_host_model_rules, effective_service_tier, DEFAULT_API_MAX_REQUESTS, host_model_rule_id, inherited_access, managed_project_access, MAX_API_MAX_REQUESTS, platform_adapters, project_access_rank, quota_account, resolved_access, same_session_family, unverified_version_warning } from './adapters/profiles.mjs';
 import { API_PROVIDERS, api_check, api_models, managed_api_keys, read_saved_api_key_record, save_api_key, saved_api_keys, validate_api_profile } from './discussion_api.mjs';
 import { effective_timezone, valid_timezone } from './schedule_timezone.mjs';
 import { account_fully_disabled, disabled_software_ids, launch_settings as read_launch_settings, software_is_disabled, with_launch_settings_lock } from './launch_settings.mjs';
@@ -535,9 +535,17 @@ export function pick_directory({ platform = process.platform, spawn_process = sp
  * software's own settings (`stamp`) reads it again at once.
  */
 export async function cached_software_defaults(home, profile, { refresh = false, query = software_defaults, stamp = software_defaults_stamp } = {}) {
-  if (!adapter_profile(profile.adapter)?.defaults_by_query) return query(profile);
   const path = join(home, 'model-catalogs.json');
   const key = JSON.stringify(['defaults', profile.adapter, profile.executable || '']);
+  if (!adapter_profile(profile.adapter)?.defaults_by_query) {
+    const answer = await query(profile);
+    if (answer && typeof answer === 'object' && !answer.error) {
+      let cache = {};
+      try { cache = JSON.parse(readFileSync(path, 'utf8')); } catch {}
+      try { atomic_json(path, { ...cache, [key]: { at: Date.now(), result: answer, confirmed: Boolean(answer.model) } }); } catch {}
+    }
+    return answer;
+  }
   let cache = {};
   try { cache = JSON.parse(readFileSync(path, 'utf8')); } catch {}
   const entry = cache[key];
@@ -604,9 +612,10 @@ function speed_downgrade(home, profile, defaults) {
   return used === tier ? {} : { effective_service_tier: used };
 }
 
-/** Refuse to start a member whose model this computer's software is known not to offer (see unknown_model). */
-function assert_model_available(home, name, profile) {
+/** Refuse to start a member whose model, speed or effort this computer's software is known not to offer. */
+function assert_model_available(home, name, profile, defaults = null) {
   assert_model_speed(home, profile);
+  assert_model_effort(home, profile, defaults);
   assert_catalog_model(home, name, profile);
 }
 
@@ -2600,8 +2609,9 @@ function validate_profile(name, profile, binding = false, service_room = false) 
   if (facts?.kind === 'api') validate_api_profile(profile);
   // The UI discovers each model's supported subset; omitted values keep the CLI's own default.
   assert_service_tier(facts, profile.service_tier);
-  if (profile.effort && facts?.kind !== 'api' && !facts?.efforts?.includes(profile.effort)) {
-    throw new Error(facts?.efforts ? `${name}.effort 只能是 ${facts.efforts.join(' / ')}` : `${name} 的思考档位在原软件中选择`);
+  if (profile.effort && facts?.kind !== 'api' && !adapter_accepts_effort(facts, profile.effort)) {
+    const allowed = [...(facts?.efforts || []), ...(facts?.model_efforts || [])];
+    throw new Error(allowed.length ? `${name}.effort 只能是 ${allowed.join(' / ')}` : `${name} 的思考档位在原软件中选择`);
   }
 }
 
@@ -3531,6 +3541,42 @@ function assert_member_project_access(config, profile, name, access) {
   if (access === 'write' && !(profile.cwd || config.cwd)) throw new Error('本房间没有指定项目目录，可写没有作用；请在新建房间时选择项目目录');
 }
 
+/** Read the cached default model saved for this software (when present). */
+function saved_default_model(home, profile, defaults = null) {
+  if (defaults?.model) return defaults.model;
+  try {
+    const cache = JSON.parse(readFileSync(join(home, 'model-catalogs.json'), 'utf8'));
+    const key = JSON.stringify(['defaults', profile.adapter, profile.executable || '']);
+    return cache[key]?.result?.model || '';
+  } catch { return ''; }
+}
+
+/**
+ * Reject an explicit effort when the model is known to exclude it, or when a model-specific effort
+ * (such as `persistent`) lacks catalog/efforts evidence for the resolved effective model.
+ */
+function unsupported_model_effort(home, profile, defaults = null) {
+  if (!profile.effort) return false;
+  const facts = adapter_profile(profile.adapter);
+  const model_only = Boolean(facts?.model_efforts?.includes(profile.effort));
+  const catalog = saved_model_catalog(home, profile);
+  if (!Array.isArray(catalog)) return model_only;
+  const default_model = !profile.model ? saved_default_model(home, profile, defaults) : '';
+  const choice = profile.model
+    ? catalog.find(item => item.id === profile.model)
+    : default_model
+      ? catalog.find(item => item.id === default_model)
+      : catalog.find(item => item.is_default);
+  if (!Array.isArray(choice?.efforts)) return model_only;
+  return !choice.efforts.includes(profile.effort);
+}
+
+function assert_model_effort(home, profile, defaults = null) {
+  if (unsupported_model_effort(home, profile, defaults)) {
+    throw new Error(t('所选模型不支持该思考强度'));
+  }
+}
+
 /** Reject an explicit elevated tier when the last catalog is known to exclude it. */
 function unsupported_model_speed(home, profile) {
   if (!profile.model || !profile.service_tier || profile.service_tier === 'default') return false;
@@ -3551,7 +3597,7 @@ function assert_service_tier(facts, tier) {
 }
 
 /** Plan the model fields without changing the original profile. */
-function member_model_profile(home, profile, input, { keep_omitted = false, defaults } = {}) {
+function member_model_profile(home, profile, input, { keep_omitted = false, defaults, software_defaults: resolved_defaults = null } = {}) {
   const { name } = input;
   if (!profile) throw new Error(`${name} 不由本机唤醒，模型由它自己的会话决定`);
   const chosen = key => keep_omitted && input[key] === undefined ? profile[key] || ''
@@ -3559,8 +3605,9 @@ function member_model_profile(home, profile, input, { keep_omitted = false, defa
   const effort = chosen('effort');
   const facts = adapter_profile(profile.adapter);
   if (!facts || facts.kind === 'app') throw new Error(`${name} 的模型在 ${facts?.label || '它的软件'} 内设置`);
-  if (effort && !facts.efforts?.includes(effort)) {
-    throw new Error(`${facts.label} 不支持思考强度 ${effort}${facts.efforts ? `，可选 ${facts.efforts.join(' / ')}` : ''}`);
+  if (effort && !adapter_accepts_effort(facts, effort)) {
+    const allowed = [...(facts.efforts || []), ...(facts.model_efforts || [])];
+    throw new Error(`${facts.label} 不支持思考强度 ${effort}${allowed.length ? `，可选 ${allowed.join(' / ')}` : ''}`);
   }
   const model = chosen('model') || (facts.kind === 'api' ? profile.model : '') || '';
   const override = Object.hasOwn(input, 'service_tier');
@@ -3570,11 +3617,13 @@ function member_model_profile(home, profile, input, { keep_omitted = false, defa
   assert_service_tier(facts, service_tier);
   const next = { ...profile, model, effort, service_tier };
   if (!override && model !== (profile.model || '') && unsupported_model_speed(home, next)) delete next.service_tier;
+  if (keep_omitted && input.effort === undefined && model !== (profile.model || '') && unsupported_model_effort(home, next, resolved_defaults)) delete next.effort;
   next.model ||= defaults?.default_model;
   next.effort ||= defaults?.default_effort;
   for (const key of HOST_MODEL_FIELDS) if (!next[key]) delete next[key];
   if (model_label(profile) !== model_label(next)) next.model_changed_at = Date.now();
   assert_model_speed(home, next);
+  assert_model_effort(home, next, resolved_defaults);
   return { next, model, effort, facts };
 }
 
@@ -3610,10 +3659,18 @@ function assert_service_room_subscription_member(home, name, profile) {
   assert_model_available(home, name, profile);
 }
 
-export async function room_member_model(home, raw, headers = {}, { keep_omitted = false } = {}) {
+export async function room_member_model(home, raw, headers = {}, { keep_omitted = false, read_defaults = cached_software_defaults } = {}) {
   const { input, path, window } = await member_room_context(home, raw);
   const { name } = input;
   if (Object.hasOwn(input, 'system_prompt')) return room_member_prompt(input, path);
+  const preview = configuration_snapshot(path).config.participants?.[name];
+  const target_model = keep_omitted && input.model === undefined
+    ? (preview?.model || '')
+    : (typeof input.model === 'string' ? input.model.trim() : '');
+  const needs_defaults = Boolean(preview && !target_model);
+  const resolved_defaults = needs_defaults && read_defaults
+    ? await read_defaults(home, preview).catch(() => null)
+    : null;
   const release = room_edit_lock(home, path, window, input.room_id);
   let saved, profile, next, is_service = false, current_config;
   try {
@@ -3625,7 +3682,7 @@ export async function room_member_model(home, raw, headers = {}, { keep_omitted 
       assert_service_room_subscription_member(home, name, profile);
     }
     const speed_only = window && Object.hasOwn(input, 'service_tier') && input.model === undefined && input.effort === undefined;
-    const planned = member_model_profile(home, profile, input, { keep_omitted: keep_omitted || speed_only, defaults: config.moss_window });
+    const planned = member_model_profile(home, profile, input, { keep_omitted: keep_omitted || speed_only, defaults: config.moss_window, software_defaults: resolved_defaults });
     next = planned.next;
     if (is_service && headers['X-Acting-Member-Token']) {
       assert_service_room_subscription_member(home, name, next);
@@ -5735,7 +5792,7 @@ function resolve_workflow_override_target(home, config, host, agent, overrides =
     : (facts.kind === 'api' && !access_levels('api').includes(desired) ? 'write' : resolved_access(adapter, desired));
   const model = overrides.model !== undefined ? String(overrides.model).trim() : (platform === platform_of(agent.name) ? agent.model || '' : '');
   const effort = overrides.effort !== undefined ? String(overrides.effort).trim()
-    : (agent.effort && (facts.kind === 'api' || facts.efforts?.includes(agent.effort)) ? agent.effort : '');
+    : (agent.effort && (facts.kind === 'api' || adapter_accepts_effort(facts, agent.effort)) ? agent.effort : '');
   const service_tier = overrides.service_tier !== undefined ? host_service_tier(overrides.service_tier)
     : (agent.service_tier && facts.service_tiers?.includes(agent.service_tier) ? agent.service_tier : '');
   const profile = {
@@ -6677,7 +6734,7 @@ function host_spawn_members({ home, config, host }, o) {
     const { session_id, cwd, project_access, ask_on_exceed, ...own } = config.participants?.[host] || {};
     const facts = adapter_profile(own.adapter);
     const effort = own.effort || launch_settings(home).participants?.[host_name]?.effort;
-    if (effort && facts?.kind !== 'api' && !facts?.efforts?.includes(effort)) own.effort = '';
+    if (effort && facts?.kind !== 'api' && !adapter_accepts_effort(facts, effort)) own.effort = '';
     participants[host_name] = { ...own, project_access: access };
   }
   if (o.host_model) participants[host_name].model = o.host_model;

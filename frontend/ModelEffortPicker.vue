@@ -63,8 +63,8 @@ export const SpeedTierSwitch = defineComponent({
  * Emits `model` with the chosen value (`__default__` for the software's own), `effort` with a level or "", and `reset`.
  * Its root takes no box (`display: contents`), so it sits in the card's own layout.
  */
-import { inject, watch } from "vue";
-import { adapter_profile } from "../runner/adapters/profiles.mjs";
+import { inject, ref, watch } from "vue";
+import { PERSISTENT_EFFORT, adapter_profile } from "../runner/adapters/profiles.mjs";
 import EffortSlider from "./EffortSlider.vue";
 import ModelRefresh from "./ModelRefresh.vue";
 import { t } from "./i18n.js";
@@ -78,12 +78,36 @@ const models = computed(() => bridge.launch_model_state(props.name, view.value.l
 // A portable card for software that lists no models (a model API) takes the model typed in.
 const model_input = computed(() => props.portable && !adapter_profile(props.profile.adapter)?.models);
 const EFFORT_LABELS = { off: "Off", low: "Low", medium: "Medium", high: "High", xhigh: "Extra High", max: "Max", ultra: "Ultra" };
+const supports_persistent = computed(() => Boolean(models.value.efforts?.includes(PERSISTENT_EFFORT)));
+const is_persistent = computed(() => props.profile.effort === PERSISTENT_EFFORT);
+// Remember the last non-persistent stop (including "" for default) in-page so toggling ∞ off restores it without persisting a new field.
+const last_effort = ref(props.profile.effort && props.profile.effort !== PERSISTENT_EFFORT ? props.profile.effort : "");
+watch(() => props.profile.effort, (value) => {
+  if (value !== PERSISTENT_EFFORT) last_effort.value = value || "";
+});
 const effort_items = computed(() => {
   // A portable card or a software that lists no models (a model API) offers the levels its profile declares.
   const facts = adapter_profile(props.profile.adapter);
-  const levels = models.value.efforts || (props.portable || !facts?.models ? facts?.efforts : null);
+  const raw = models.value.efforts || (props.portable || !facts?.models ? facts?.efforts : null);
+  const levels = raw?.filter((level) => level !== PERSISTENT_EFFORT);
   return levels?.length ? [{ label: t('默认强度'), value: "" }, ...levels.map((level) => ({ label: EFFORT_LABELS[level] || level, value: level }))] : null;
 });
+const ghost_index = computed(() => {
+  if (!is_persistent.value || !effort_items.value?.length) return -1;
+  const found = effort_items.value.findIndex((item) => item.value === last_effort.value);
+  return found >= 0 ? found : 0;
+});
+
+function toggle_persistent() {
+  if (!supports_persistent.value) return;
+  if (is_persistent.value) {
+    const valid = effort_items.value?.some((item) => item.value === last_effort.value);
+    emit("effort", valid ? last_effort.value : "");
+    return;
+  }
+  if (props.profile.effort !== PERSISTENT_EFFORT) last_effort.value = props.profile.effort || "";
+  emit("effort", PERSISTENT_EFFORT);
+}
 
 /** Read a catalog with this member's effective profile without saving it to room settings. */
 function load_models(force = false) {
@@ -106,7 +130,13 @@ defineExpose({ load_models, models });
       <button v-if="view.launch.available" type="button" @click="load_models(true)">{{ t('重试') }}</button>
     </div>
     <div class="expert-card-effort model-effort-slot">
-      <EffortSlider v-if="effort_items" :caption="t('强度')" :items="effort_items" :model-value="profile.effort || ''" :label="t('{value1} 的思考强度', { value1: name })" @update:model-value="emit('effort', $event)" />
+      <EffortSlider v-if="effort_items" :caption="t('强度')" :items="effort_items" :model-value="profile.effort || ''" :ghost-index="ghost_index" :value-text="is_persistent ? t('持续推理') : ''" :label="t('{value1} 的思考强度', { value1: name })" @update:model-value="emit('effort', $event)">
+        <template #caption-left>
+          <button v-if="supports_persistent" type="button" class="effort-persistent-toggle" :class="{ 'is-active': is_persistent }"
+            :aria-pressed="is_persistent" :aria-label="t('持续推理（长任务耗时更长，消耗更多额度）')"
+            :title="t('持续推理（长任务耗时更长，消耗更多额度）')" @click="toggle_persistent">{{ t('∞ 持续') }}</button>
+        </template>
+      </EffortSlider>
       <template v-else>
         <span class="model-effort-label">{{ t('强度') }}</span>
         <p class="model-effort-note" :title="models.effort_note">{{ models.effort_note }}</p>
@@ -141,4 +171,24 @@ defineExpose({ load_models, models });
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.effort-persistent-toggle {
+  display: inline-flex;
+  align-items: center;
+  height: 16px;
+  padding: 0 5px;
+  border: 1px solid var(--ui-border-accented);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--ui-text-muted);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 14px;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color .15s ease, border-color .15s ease, color .15s ease;
+}
+.effort-persistent-toggle:hover { border-color: #d97706; color: #92400e; }
+.effort-persistent-toggle.is-active { border-color: #d97706; background: color-mix(in srgb, #f59e0b 18%, transparent); color: #92400e; }
+.dark .effort-persistent-toggle:hover, .dark .effort-persistent-toggle.is-active { border-color: #f59e0b; color: #fcd34d; }
+.effort-persistent-toggle:focus-visible { outline: 2px solid #d97706; outline-offset: 1px; }
 </style>

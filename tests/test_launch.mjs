@@ -7184,3 +7184,183 @@ test('device TOTP settings are available only on the local page', async t => {
   assert.equal((await local({})).body.secret_raw, status.body.secret_raw);
   assert.equal((await local({ action: 'update', enabled: false })).body.url, '');
 });
+
+test('codex_cli rejects unsupported persistent effort during room creation', async t => {
+  const f = await fixture(t);
+  mkdirSync(f.home, { recursive: true });
+  await cached_software_models(f.home, { adapter: 'codex_cli', executable: process.execPath }, {
+    query: async () => ({ models: [
+      { id: 'gpt-6.3-astra', efforts: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'], is_default: true },
+      { id: 'gpt-6-luna', efforts: ['low', 'medium', 'high', 'xhigh'] },
+    ] }),
+    query_defaults: async () => ({}),
+  });
+  await assert.rejects(launch_discussion(f.home, {
+    ...f.input,
+    room: { ...f.input.room, submission_id: 'persistent-create-reject' },
+    participants: { ...f.input.participants, Codex: { ...f.input.participants.Codex, adapter: 'codex_cli', model: 'gpt-6-luna', effort: 'persistent' } },
+  }), /思考强度|reasoning effort/);
+});
+
+test('codex_cli room creation follows software defaults.model over catalog is_default for persistent effort', async t => {
+  const f = await fixture(t);
+  mkdirSync(f.home, { recursive: true });
+  const profile = { adapter: 'codex_cli', executable: process.execPath };
+
+  // Software config Luna vs catalog default Astra: empty model + persistent MUST be rejected on create.
+  await cached_software_models(f.home, profile, {
+    query: async () => ({ models: [
+      { id: 'gpt-6.3-astra', efforts: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'], is_default: true },
+      { id: 'gpt-6-luna', efforts: ['low', 'medium', 'high', 'xhigh'] },
+    ] }),
+    query_defaults: async () => ({ model: 'gpt-6-luna' }),
+  });
+  await assert.rejects(launch_discussion(f.home, {
+    ...f.input,
+    room: { ...f.input.room, submission_id: 'persistent-default-mismatch-reject' },
+    participants: { ...f.input.participants, Codex: { ...f.input.participants.Codex, adapter: 'codex_cli', model: '', effort: 'persistent' } },
+  }), /思考强度|reasoning effort/);
+
+  // Software config Astra vs catalog default Luna: empty model + persistent MUST be allowed on create.
+  await cached_software_models(f.home, profile, {
+    refresh: true,
+    query: async () => ({ models: [
+      { id: 'gpt-6.3-astra', efforts: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'] },
+      { id: 'gpt-6-luna', efforts: ['low', 'medium', 'high', 'xhigh'], is_default: true },
+    ] }),
+    query_defaults: async () => ({ model: 'gpt-6.3-astra' }),
+  });
+  const allowed = await launch_discussion(f.home, {
+    ...f.input,
+    room: { ...f.input.room, submission_id: 'persistent-default-mismatch-allow' },
+    participants: { ...f.input.participants, Codex: { ...f.input.participants.Codex, adapter: 'codex_cli', model: '', effort: 'persistent' } },
+  });
+  assert.equal(load_config(allowed.config_path).participants.Codex.effort, 'persistent');
+});
+
+test('codex_cli slow catalog refresh does not overwrite newer software defaults.model', async t => {
+  const f = await fixture(t);
+  mkdirSync(f.home, { recursive: true });
+  const profile = { adapter: 'codex_cli', executable: process.execPath };
+  let release_catalog;
+  const catalog_gate = new Promise(resolve => { release_catalog = resolve; });
+  let started_catalog;
+  const catalog_started = new Promise(resolve => { started_catalog = resolve; });
+
+  const slow_refresh = cached_software_models(f.home, profile, {
+    refresh: true,
+    query: async () => {
+      started_catalog();
+      await catalog_gate;
+      return { models: [
+        { id: 'gpt-6.3-astra', efforts: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'], is_default: true },
+        { id: 'gpt-6-luna', efforts: ['low', 'medium', 'high', 'xhigh'] },
+      ] };
+    },
+    query_defaults: async () => ({ model: 'gpt-6.3-astra' }),
+  });
+
+  await catalog_started;
+  // User changes software default to Luna before the slow catalog query finishes.
+  await cached_software_defaults(f.home, profile, { query: async () => ({ model: 'gpt-6-luna' }) });
+  release_catalog();
+  await slow_refresh;
+
+  // Room creation with empty model + persistent MUST reject because latest software default is Luna.
+  await assert.rejects(launch_discussion(f.home, {
+    ...f.input,
+    room: { ...f.input.room, submission_id: 'persistent-slow-catalog-race' },
+    participants: { ...f.input.participants, Codex: { ...f.input.participants.Codex, adapter: 'codex_cli', model: '', effort: 'persistent' } },
+  }), /思考强度|reasoning effort/);
+});
+
+test('codex_cli keep_omitted with explicit empty model resolves software defaults.model for persistent effort', async t => {
+  const f = await fixture(t);
+  const launched = await launch_discussion(f.home, f.input);
+  const config = load_config(launched.config_path);
+  const codex = { ...config.participants.Codex, adapter: 'codex_cli', executable: config.participants.Codex.executable || process.execPath, model: 'gpt-6.3-astra', effort: 'persistent' };
+  config.participants.Codex = codex;
+  writeFileSync(launched.config_path, JSON.stringify(config));
+  // Prewarm cache with Astra default while read_defaults returns Luna (opposite), proving fresh defaults are read.
+  await cached_software_models(f.home, codex, {
+    query: async () => ({ models: [
+      { id: 'gpt-6.3-astra', efforts: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'], is_default: true },
+      { id: 'gpt-6-luna', efforts: ['low', 'medium', 'high', 'xhigh'] },
+    ] }),
+    query_defaults: async () => ({ model: 'gpt-6.3-astra' }),
+  });
+  const base = { site: f.site, room_id: config.room, token: config.token, name: 'Codex' };
+
+  // Explicitly clearing model to "" while keeping persistent must read fresh software default (Luna) and reject.
+  await assert.rejects(
+    room_member_model(
+      f.home,
+      { ...base, model: '', effort: 'persistent' },
+      {},
+      { keep_omitted: true, read_defaults: async () => ({ model: 'gpt-6-luna' }) },
+    ),
+    /思考强度|reasoning effort/,
+  );
+
+  // Flip catalog default & cached default to Luna while read_defaults returns Astra (opposite): must pass.
+  await cached_software_models(f.home, codex, {
+    refresh: true,
+    query: async () => ({ models: [
+      { id: 'gpt-6.3-astra', efforts: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'] },
+      { id: 'gpt-6-luna', efforts: ['low', 'medium', 'high', 'xhigh'], is_default: true },
+    ] }),
+    query_defaults: async () => ({ model: 'gpt-6-luna' }),
+  });
+  const cleared_ok = await room_member_model(
+    f.home,
+    { ...base, model: '', effort: 'persistent' },
+    {},
+    { keep_omitted: true, read_defaults: async () => ({ model: 'gpt-6.3-astra' }) },
+  );
+  assert.equal(cleared_ok.effort, 'persistent');
+  assert.equal(cleared_ok.model, '');
+});
+
+test('codex_cli accepts persistent effort only when the saved model catalog lists it', async t => {
+  const f = await fixture(t);
+  const launched = await launch_discussion(f.home, f.input);
+  const config = load_config(launched.config_path);
+  const codex = { ...config.participants.Codex, adapter: 'codex_cli', executable: config.participants.Codex.executable || process.execPath };
+  config.participants.Codex = codex;
+  writeFileSync(launched.config_path, JSON.stringify(config));
+  const base = { site: f.site, room_id: config.room, token: config.token, name: 'Codex' };
+
+  // Missing catalog lacks evidence for model-only persistent effort and must be rejected.
+  await assert.rejects(room_member_model(f.home, { ...base, model: 'gpt-6.3-astra', effort: 'persistent' }), /思考强度|reasoning effort/);
+
+  await cached_software_models(f.home, codex, {
+    query: async () => ({ models: [
+      { id: 'gpt-6.3-astra', efforts: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'], is_default: true },
+      { id: 'gpt-6-luna', efforts: ['low', 'medium', 'high', 'xhigh'] },
+      { id: 'no-efforts' },
+    ] }),
+    query_defaults: async () => ({}),
+  });
+
+  const allowed = await room_member_model(f.home, { ...base, model: 'gpt-6.3-astra', effort: 'persistent' });
+  assert.equal(allowed.effort, 'persistent');
+  await assert.rejects(room_member_model(f.home, { ...base, model: 'gpt-6-luna', effort: 'persistent' }), /思考强度|reasoning effort/);
+  await assert.rejects(room_member_model(f.home, { ...base, model: 'no-efforts', effort: 'persistent' }), /思考强度|reasoning effort/);
+
+  // Software defaults.model takes precedence over catalog is_default when model is empty.
+  await assert.rejects(
+    room_member_model(f.home, { ...base, model: '', effort: 'persistent' }, {}, { read_defaults: async () => ({ model: 'gpt-6-luna' }) }),
+    /思考强度|reasoning effort/,
+  );
+  const from_default = await room_member_model(
+    f.home,
+    { ...base, model: '', effort: 'persistent' },
+    {},
+    { read_defaults: async () => ({ model: 'gpt-6.3-astra' }) },
+  );
+  assert.equal(from_default.effort, 'persistent');
+
+  // Switching model without passing effort clears unsupported persistent instead of leaving an invalid pair.
+  const switched = await room_member_model(f.home, { ...base, model: 'gpt-6-luna' }, {}, { keep_omitted: true });
+  assert.equal(switched.effort, '');
+});

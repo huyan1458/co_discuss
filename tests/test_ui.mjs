@@ -8,7 +8,7 @@ import * as vue_runtime from "vue";
 import { compile } from "@vue/compiler-dom";
 import { computed, nextTick, reactive, ref, watch } from "vue";
 import { API_PROVIDERS } from "../runner/discussion_api.mjs";
-import { access_choice_checked, access_choices, access_unoffered, member_default_access, same_model_source, shared_choices, member_actions, member_model_settings, member_efforts, ordered_roster_platforms, project_files, reorder_roster_platforms, roster_platform_group } from "../frontend/member-actions.js";
+import { access_choice_checked, access_choices, access_unoffered, member_default_access, same_model_source, shared_choices, member_actions, member_model_settings, member_efforts, ordered_roster_platforms, pick_member_model, project_files, reorder_roster_platforms, roster_platform_group } from "../frontend/member-actions.js";
 import { access_label, access_options, EXPERT_PROMPT_PRESETS } from "../runner/expert_prompts.mjs";
 import { adapter_capabilities, adapter_profile, resolved_access } from "../runner/adapters/profiles.mjs";
 import { is_platform_skill } from "../frontend/moss-skills.js";
@@ -9724,4 +9724,77 @@ test("keyboard-open composer lets textarea scroll chain and does not pull the do
   context.sync_composer_height(dock);
   assert.equal(dock.scrollTop, 360);
   assert.equal(classes.has("is-overflowing"), true);
+});
+
+test("persistent effort appears only when supported, sits behind a separator, and falls back with a warning on model switch", () => {
+  const { context } = theme_fixture();
+  context.window.discuss_backup = { adapter_profile };
+  const codex = { adapter: "codex_cli", model: "gpt-6.3-astra", effort: "persistent" };
+  const with_persistent = member_efforts(codex, { efforts: ["low", "high", "persistent"] });
+  assert.deepEqual(with_persistent.map(item => item.value), ["", "low", "high", "persistent"]);
+  assert.equal(with_persistent.at(-1).separator, true);
+  assert.equal(with_persistent.at(-1).persistent, true);
+  const without_persistent = member_efforts(codex, { efforts: ["low", "high"] });
+  assert.deepEqual(without_persistent.map(item => item.value), ["", "low", "high"]);
+
+  const warnings = [];
+  const fake_bridge = {
+    load_launch_models() {},
+    launch_model_state: (_name, _launch, draft) => ({
+      efforts: draft.model === "gpt-6.3-astra" ? ["low", "high", "persistent"] : ["low", "high"],
+    }),
+    notify: (level, message) => warnings.push([level, message]),
+  };
+  const restored = pick_member_model("Codex", codex, "gpt-6-luna", {}, fake_bridge, "high");
+  assert.equal(restored.effort, "high");
+  assert.equal(warnings.length, 1);
+  assert.equal(warnings[0][0], "warning");
+  assert.match(warnings[0][1], /上一档|previous effort/);
+
+  const defaulted = pick_member_model("Codex", codex, "gpt-6-luna", {}, fake_bridge, "ultra");
+  assert.equal(defaulted.effort, "");
+  assert.equal(warnings.length, 2);
+  assert.equal(warnings[1][0], "warning");
+  assert.match(warnings[1][1], /默认强度|default effort/);
+
+  const switched_back = pick_member_model("Codex", defaulted, "gpt-6.3-astra", {}, fake_bridge, "");
+  assert.equal(switched_back.effort, "");
+  assert.equal(warnings.length, 2);
+
+  // Brief rail tags omit ∞ text because FreeBoard renders a dedicated badge beside the name; full tooltips keep it.
+  const room = { id: "room-p", members: [{ name: "Codex", access: "runner" }] };
+  const saved = {
+    room_id: room.id,
+    participants: { Codex: { adapter: "codex_cli", model: "gpt-6.3-astra", effort: "persistent" } },
+  };
+  assert.match(context.participant_model("Codex", room, saved, false), /∞/);
+  assert.doesNotMatch(context.participant_model("Codex", room, saved, true), /∞/);
+
+  // Real ModelEffortPicker watcher & toggle_persistent must remember "" (default) as previous stop: high -> "" -> persistent -> "".
+  const picker_vue = readFileSync(new URL("../frontend/ModelEffortPicker.vue", import.meta.url), "utf8");
+  const watcher_start = picker_vue.indexOf("const last_effort =");
+  const watcher_end = picker_vue.indexOf("const effort_items =");
+  const toggle_start = picker_vue.indexOf("function toggle_persistent()");
+  const toggle_end = picker_vue.indexOf("/** Read a catalog");
+  const emitted = [];
+  const props = { profile: { effort: "high" } };
+  const watchers = [];
+  const picker_ctx = vm.createContext({
+    PERSISTENT_EFFORT: "persistent",
+    props,
+    supports_persistent: { value: true },
+    is_persistent: { get value() { return props.profile.effort === "persistent"; } },
+    effort_items: { value: [{ value: "" }, { value: "low" }, { value: "high" }] },
+    ref: value => ({ value }),
+    watch: (getter, cb) => watchers.push([getter, cb]),
+    emit: (event, value) => { emitted.push([event, value]); props.profile.effort = value; for (const [g, c] of watchers) c(g()); },
+  });
+  vm.runInContext(`${picker_vue.slice(watcher_start, watcher_end)}\n${picker_vue.slice(toggle_start, toggle_end)}`, picker_ctx);
+  props.profile.effort = "";
+  for (const [g, c] of watchers) c(g());
+  picker_ctx.toggle_persistent();
+  assert.equal(props.profile.effort, "persistent");
+  picker_ctx.toggle_persistent();
+  assert.equal(props.profile.effort, "");
+  assert.deepEqual(emitted, [["effort", "persistent"], ["effort", ""]]);
 });

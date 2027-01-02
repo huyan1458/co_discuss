@@ -1869,5 +1869,12 @@
   "讨论服务异常退出并遗留了旧锁文件，请在管理面板点“重启”或运行 codiscuss service restart": "The discussion service exited unexpectedly and left a stale lock file. Click Restart in the admin panel or run codiscuss service restart.",
   "本机讨论服务已手动停止，请在管理面板点“重启”或运行 codiscuss service start": "Local discussion service was stopped manually. Click Restart in the admin panel or run codiscuss service start.",
   "本机讨论服务未运行，请在管理面板点“重启”或运行 codiscuss local open": "Local discussion service is not running. Click Restart in the admin panel or run codiscuss local open.",
-  "{reason} · {count} 条": "{reason} · {count}"
+  "{reason} · {count} 条": "{reason} · {count}",
+  "∞ 持续": "∞",
+  "持续推理": "Persistent",
+  "∞ 持续推理": "∞ Persistent",
+  "∞ 持续推理（长任务）": "∞ Persistent (long tasks)",
+  "持续推理（长任务耗时更长，消耗更多额度）": "Persistent reasoning (longer runs consume more quota)",
+  "所选模型不支持持续推理，已切回上一档。": "The selected model does not support persistent reasoning; switched back to the previous effort.",
+  "所选模型不支持持续推理，已恢复为默认强度。": "The selected model does not support persistent reasoning; reset to default effort."
 }

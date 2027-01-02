@@ -12646,7 +12646,9 @@ function participant_model(name, room, saved, brief = false) {
   const facts = window.discuss_backup?.adapter_profile(profile.adapter);
   // Adapters with `efforts: null` carry the thinking level inside the model ID, so do not show a second effort beside it.
   const show_effort = app || facts?.efforts !== null;
-  const effort = show_effort ? ((app ? profile.actual_effort : profile.actual_effort || profile.effort || profile.default_effort) || t('默认')) : "";
+  const raw_effort = show_effort ? ((app ? profile.actual_effort : profile.actual_effort || profile.effort || profile.default_effort) || t('默认')) : "";
+  // Brief one-line rail rows render a dedicated amber ∞ badge beside the name, so omit the duplicate text here.
+  const effort = raw_effort === "persistent" ? (brief ? "" : t('∞ 持续推理')) : raw_effort;
   const supports_speed = facts?.service_tiers;
   // A thread setting cannot confirm or override the known per-turn choice.
   // A tier the model does not offer runs lower (`effective_service_tier`); the line names the one asked for as unsupported.
@@ -12662,7 +12664,8 @@ function participant_model(name, room, saved, brief = false) {
   // A change not yet started with is named with when it applies, whether or not it can be told from what last ran.
   if (profile.model_pending) {
     const target_model = profile.model || (profile.default_model ? t('软件默认 · {value1}', { value1: profile.default_model }) : t('软件默认模型'));
-    const setting = [target_model, show_effort ? (profile.effort || profile.default_effort || t('默认')) : ""].filter(Boolean).join(" · ");
+    const raw_target_effort = show_effort ? (profile.effort || profile.default_effort || t('默认')) : "";
+    const setting = [target_model, raw_target_effort === "persistent" ? t('∞ 持续推理') : raw_target_effort].filter(Boolean).join(" · ");
     const target = [setting, supports_speed && !["priority", "ultrafast"].includes(profile.service_tier) ? service_tier_label(profile.service_tier) : ""].filter(Boolean).join(" · ");
     return profile.model_pending === "window"
       ? t('{shown}（设置为 {model}，它自己的窗口关闭后生效）', { shown, model: target })
@@ -12909,7 +12912,7 @@ async function load_launch_models(name, force = false, profile = state.launch.pr
   finally {
     current.loading = false;
     // Asked for by the refresh button: say how it went; without a list the reason already shows under the picker.
-    if (force && profile.adapter !== "api") {
+    if (force) {
       if (!failure) notify("info", t('模型列表已更新'));
       else if (current.models.length) notify("warning", t('刷新失败，继续使用当前列表：{value1}', { value1: failure }));
     }
@@ -12917,12 +12920,26 @@ async function load_launch_models(name, force = false, profile = state.launch.pr
   }
 }
 
+const last_non_persistent_efforts = new Map();
+
 /** Accept a discovered model and clear an effort no longer supported by that model. */
 function write_launch_model(name, value) {
   const model = value === "__default__" ? "" : value;
+  const previous_effort = state.launch.profiles[name]?.effort || "";
   write_launch_field(name, "model", model);
   const { efforts, speed_known, service_tiers } = launch_model_state(name);
-  if (!efforts?.includes(state.launch.profiles[name].effort)) write_launch_field(name, "effort", "");
+  if (previous_effort && !efforts?.includes(previous_effort)) {
+    if (previous_effort === "persistent") {
+      const remembered = last_non_persistent_efforts.get(name) || "";
+      const restore = remembered && efforts?.includes(remembered) ? remembered : "";
+      write_launch_field(name, "effort", restore);
+      notify("warning", restore
+        ? t("所选模型不支持持续推理，已切回上一档。")
+        : t("所选模型不支持持续推理，已恢复为默认强度。"));
+    } else {
+      write_launch_field(name, "effort", "");
+    }
+  }
   const tier = state.launch.profiles[name].service_tier;
   if (tier && tier !== "default" && speed_known && !service_tiers.includes(tier)) write_launch_field(name, "service_tier", "");
   if (state.launch.profiles[name].adapter === "antigravity_cli") load_launch_models(name);
@@ -13032,7 +13049,10 @@ function write_launch_field(name, field, value) {
     if (field === "adapter" && value !== "api") keep_entry_executable(name, value);
     if (field === "base_url") delete state.launch.profiles[name].api_key_ref;
     fill_api_key(state.launch.profiles[name]);
-    if (["model", "effort", "service_tier"].includes(field)) remember_participant_choice(name, field, value);
+    if (["model", "effort", "service_tier"].includes(field)) {
+      if (field === "effort" && value !== "persistent") last_non_persistent_efforts.set(name, value);
+      remember_participant_choice(name, field, value);
+    }
   }
   if (field === "adapter") render_launch_settings();
   else render_launch_summaries();

@@ -5,13 +5,13 @@
   "relay_protocol": 1,
   "files": {
     "/app.js": {
-      "sha256": "fd6bccabee175b367595fb86c5d270d919749dc49ac41702dafce57274bdd00e",
-      "size": 965403,
+      "sha256": "7f9963151a97173cf68db6f37f5bb1734fdc0f3be7060a498769934ea2116e29",
+      "size": 966401,
       "type": "text/javascript; charset=utf-8"
     },
     "/backup.js": {
-      "sha256": "49dc2011bd49c55cdae31804dae5bea71bbf0fc8797dc708d5b1ba315ccd344b",
-      "size": 49722,
+      "sha256": "d96970205ecf166cdb20c696a8a3afea1a05b8bd7647666a09e939c580cfcbd4",
+      "size": 49751,
       "type": "text/javascript; charset=utf-8"
     },
     "/codiscuss.ico": {
@@ -35,8 +35,8 @@
       "type": "text/html; charset=utf-8"
     },
     "/i18n.js": {
-      "sha256": "c571f540321c10e3e9bb9b74ca6491e7fa5494f17f451bf7a2bb590843770a2e",
-      "size": 929478,
+      "sha256": "57014779ffa897cf5a7db1650b38f3a4c8f634fd798783909c134eef4957b455",
+      "size": 930051,
       "type": "text/javascript; charset=utf-8"
     },
     "/icons/LICENSE.txt": {
@@ -445,13 +445,13 @@
       "type": "text/javascript; charset=utf-8"
     },
     "/modern.css": {
-      "sha256": "e657cc3b93434a40a77285ecfec569ff58c150e47537fff44daa8a8ea23e595e",
-      "size": 1192958,
+      "sha256": "61eb0b9bd4f43fde929a871e30fc11d61c1cebb33bd4b33a50156c904967e687",
+      "size": 1194636,
       "type": "text/css; charset=utf-8"
     },
     "/modern.js": {
-      "sha256": "564a5085ec7e9afc6bd77d76c3aa9d8dec17dbf350df2120bbfa1107cae84351",
-      "size": 5286506,
+      "sha256": "952064feb34e483a57eb55d20057bc344654c7b5e646516e37ff9f31345540e2",
+      "size": 5292567,
       "type": "text/javascript; charset=utf-8"
     },
     "/office/assets/pptx-source-worker-559Vl2R3.mjs": {
@@ -1975,5 +1975,5 @@
       "type": "text/javascript; charset=utf-8"
     }
   },
-  "signature": "wAyY7ARkmmwyk6yCTKc4CzPq4cByGoB5RmsRLZp70XJUjU-h-vyFLRuGwo6c_cKelwnXFMQ9oWwsk4tAPz1oAw"
+  "signature": "BFT3RphtcLOlIQah2-X0e5WgoVa61X3-H41_mi24Q5vJN4LKBw8Ef2tUuC1Vo_F9oV-6vJ6tpqIBkSGKVOHFBw"
 }

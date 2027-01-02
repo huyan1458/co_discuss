@@ -21,7 +21,7 @@ import WorkflowExperts from "./WorkflowExperts.vue";
 import { LEND_DURATIONS, SCOPES, WAKES, scope_label } from "./external-members.js";
 import { profile_quota, quota_peak, quota_text, quota_title } from "./quota.js";
 import { MAX_LABEL, access_choice_checked, access_choices, member_default_access } from "./member-actions.js";
-import { adapter_profile, effective_service_tier, same_session_family } from "../runner/adapters/profiles.mjs";
+import { PERSISTENT_EFFORT, adapter_profile, effective_service_tier, same_session_family } from "../runner/adapters/profiles.mjs";
 import { EXPERT_PROMPT_PRESETS, MAX_EXPERT_PROMPT, READ_RULE, access_label as access_source, free_task_text } from "../runner/expert_prompts.mjs";
 // The runner names the levels in Chinese; the page shows them in its own language.
 const access_label = (level) => t(access_source(level));
@@ -191,9 +191,12 @@ const speed_fact = computed(() => {
   const label = bridge.service_tier_label(tier);
   return label && (profile.value.service_tier || tier !== "default") ? [{ label: t("速度"), value: label }] : [];
 });
-const effort_label = computed(() => profile.value.effort ? EFFORT_LABELS[profile.value.effort] || profile.value.effort
-  : default_effort.value ? EFFORT_LABELS[default_effort.value] || default_effort.value
-  : t('默认'));
+const is_persistent_effort = computed(() => (profile.value.effort || default_effort.value) === PERSISTENT_EFFORT);
+const effort_label = computed(() => {
+  const value = profile.value.effort || default_effort.value;
+  if (value === PERSISTENT_EFFORT) return t('∞ 持续推理');
+  return value ? EFFORT_LABELS[value] || value : t('默认');
+});
 // The front lists the read-only configuration; strength appears only where this page sets it.
 // Room speech and project files are separate: only woken CLIs and API members get a project choice from this page,
 // Apps and manual sessions keep their own settings.
@@ -226,7 +229,7 @@ const facts = computed(() => preset.value ? [
   ...preset.value.needs_platform || platform_missing.value ? [{ label: t('平台'), value: t('本机未配置此软件'), tone: "warn" }] : [],
   models.value.unknown ? { label: t('模型'), value: t('本机没有 {value1}，不能调用；在背面改模型', { value1: profile.value.model }), tone: "warn" }
     : { label: t('模型'), value: profile.value.model || t('软件默认模型') },
-  ...profile.value.effort ? [{ label: t('强度'), value: effort_label.value }] : [],
+  ...profile.value.effort ? [{ label: t('强度'), value: effort_label.value, ...(is_persistent_effort.value ? { tone: "persistent", title: t('持续推理（长任务耗时更长，消耗更多额度）') } : {}) }] : [],
   ...speed_fact.value,
   ...props.joining ? [] : [access_fact(true)],
 ] : [
@@ -237,7 +240,7 @@ const facts = computed(() => preset.value ? [
   ...automatic.value && quota.value ? [{ label: t('额度'), value: quota_text(quota.value), title: quota_title(quota.value), ...(quota_peak(quota.value)?.level ? { tone: quota_peak(quota.value).level } : {}) }] : [],
   ...configurable.value ? [models.value.unknown ? { label: t('模型'), value: t('本机没有 {value1}，不能调用；在背面改模型', { value1: profile.value.model }), tone: "warn" }
     : { label: t('模型'), value: profile.value.model || models.value.defaults?.model || t('软件默认模型') }] : [],
-  ...configurable.value ? [{ label: t('强度'), value: effort_label.value }] : [],
+  ...configurable.value ? [{ label: t('强度'), value: effort_label.value, ...(is_persistent_effort.value ? { tone: "persistent", title: t('持续推理（长任务耗时更长，消耗更多额度）') } : {}) }] : [],
   ...configurable.value ? speed_fact.value : [],
   // A workflow card that may change files is pointed out before it joins.
   ...sets_access.value && !props.joining ? [access_fact(Boolean(props.workflow))] : [],
@@ -252,6 +255,8 @@ const alert = computed(() => facts.value.find((fact) => fact.tone === "error") |
 const BADGE_ONLY = new Set([t('状态'), t('额度')]);
 const summary = computed(() => manual.value ? [{ label: t('启动'), value: t('你来启动 · 会话自行注册后才算到场') }, ...manual_note.value ? [{ label: t('说明'), value: manual_note.value }] : []]
   : facts.value.filter((fact) => !BADGE_ONLY.has(fact.label)));
+const persistent_fact = computed(() => !manual.value && summary.value.find((fact) => fact.tone === "persistent") || null);
+const strip_facts = computed(() => persistent_fact.value ? summary.value.filter((fact) => fact.tone !== "persistent") : summary.value);
 const summary_title = computed(() => [...facts.value.filter((fact) => BADGE_ONLY.has(fact.label)), ...summary.value]
   .map((fact) => `${fact.label}：${fact.title || fact.value}`).join("\n"));
 // The card picture: a built-in card (`card-NN`) or an uploaded one; without it the platform's pet (room #35702).
@@ -702,8 +707,9 @@ onBeforeUnmount(() => { document.removeEventListener("pointerdown", close_on_out
               <small :class="{ 'is-empty': !description }" :title="description">{{ description || (preset ? t('还没有描述') : '') }}</small>
             </span>
           </span>
-          <span class="expert-card-strip">
-            <span class="expert-card-strip-text" :title="summary_title"><template v-for="(fact, index) in summary" :key="fact.label">{{ index ? " · " : "" }}<span :class="fact.tone ? `is-${fact.tone}` : ''">{{ fact.value }}</span></template></span>
+          <span class="expert-card-strip" :title="summary_title">
+            <span class="expert-card-strip-text"><template v-for="(fact, index) in strip_facts" :key="fact.label">{{ index ? " · " : "" }}<span :class="fact.tone ? `is-${fact.tone}` : ''">{{ fact.value }}</span></template></span>
+            <span v-if="persistent_fact" class="expert-card-persistent" :title="persistent_fact.title">{{ persistent_fact.value }}</span>
             <span v-if="can_flip" class="expert-card-flip is-open"><UIcon name="i-lucide-settings-2" /><span>{{ t('设置') }}</span></span>
           </span>
           <span v-if="alert" class="expert-card-alert" :class="`is-${alert.tone}`" :title="`${alert.label}：${alert.title || alert.value}`"><UIcon name="i-lucide-triangle-alert" /><span>{{ alert.value }}</span></span>
@@ -866,10 +872,12 @@ onBeforeUnmount(() => { document.removeEventListener("pointerdown", close_on_out
   background: var(--ui-bg-elevated); color: var(--ui-text-highlighted); font-size: 13px; font-weight: 600; outline: none; }
 .expert-card-badge { flex-shrink: 0; padding: 0 5px; border-radius: 4px; background: rgba(224, 180, 74, .22); color: #f2c45c; font-size: 10px; font-weight: 500; line-height: 16px; }
 /* The paper strip: the facts on one line, the way to the settings at its end. */
-.expert-card-strip { display: flex; flex-shrink: 0; align-items: center; min-width: 0; height: 30px; padding: 0 2px; color: var(--paper-ink); font-size: 11px; line-height: 16px; }
+.expert-card-strip { display: flex; flex-shrink: 0; align-items: center; gap: 4px; min-width: 0; height: 30px; padding: 0 2px; color: var(--paper-ink); font-size: 11px; line-height: 16px; }
 .expert-card-strip-text { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .expert-card-strip-text > .is-warn { color: #a5650a; }
 .expert-card-strip-text > .is-error { color: #c4322f; }
+/* The card front strip stays light paper in both themes, so keep deep amber ink for >= 4.5:1 contrast. */
+.expert-card-persistent { flex-shrink: 0; padding: 0 5px; border-radius: 999px; background: color-mix(in srgb, #f59e0b 20%, transparent); color: #92400e; font-size: 10px; font-weight: 600; line-height: 16px; white-space: nowrap; }
 .expert-card-flip { position: absolute; right: 8px; bottom: 8px; display: inline-flex; align-items: center; gap: 4px; min-height: 22px; padding: 2px 6px; border-radius: 4px; color: var(--ui-text-dimmed); font-size: 11px; line-height: 16px; }
 .expert-card-flip :deep(.iconify) { flex-shrink: 0; width: 12px; height: 12px; }
 .expert-card-flip.is-done { color: var(--channel-accent); }

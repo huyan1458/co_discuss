@@ -51,8 +51,8 @@ async function toggle() {
 
 <template>
   <!-- A text field masked by CSS keeps browsers from offering to generate or save a password. -->
-  <UInput v-model="value" type="text" autocomplete="off" spellcheck="false" data-1p-ignore data-lpignore="true" :placeholder="saved ? SAVED_MARK : (placeholder || t('填写 API Key'))" :title="saved && !value ? (reveal ? t('已保存；点眼睛查看，输入新 Key 可更换') : t('已保存；本机不回传密钥，输入新 Key 可更换')) : undefined" :aria-label="label" :size="size" class="w-full" :loading="saving" :ui="{ base: visible ? '' : 'secret-key-masked', trailing: 'pe-0.5' }" @change="commit">
-    <template #trailing><UButton :icon="visible ? 'i-lucide-eye' : 'i-lucide-eye-off'" :loading="revealing" :disabled="!value && !(saved && reveal)" :aria-label="visible ? t('隐藏密钥') : t('显示密钥')" :aria-pressed="visible" :size="size" color="neutral" variant="link" @click="toggle" /></template>
+  <UInput v-model="value" type="text" autocomplete="off" spellcheck="false" data-1p-ignore data-lpignore="true" :placeholder="saved ? SAVED_MARK : (placeholder || t('填写 API Key'))" :title="saved && !value ? (reveal ? t('已保存；点眼睛查看，输入新 Key 可更换') : t('已保存；本机不回传密钥，输入新 Key 可更换')) : undefined" :aria-label="label" :size="size" class="w-full" :ui="{ base: visible ? '' : 'secret-key-masked', trailing: 'pe-0.5' }" @change="commit">
+    <template #trailing><UButton :icon="visible ? 'i-lucide-eye' : 'i-lucide-eye-off'" :loading="revealing || saving" :disabled="!value && !(saved && reveal)" :aria-label="visible ? t('隐藏密钥') : t('显示密钥')" :aria-pressed="visible" :size="size" color="neutral" variant="link" @mousedown.prevent @click="toggle" /></template>
   </UInput>
 </template>
 

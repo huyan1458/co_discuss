@@ -80,14 +80,15 @@ const entry_locked = computed(() => !automatic.value || restricted.value || rela
 const entry_title = computed(() => !automatic.value ? t("手动启动时由你打开的软件决定") : restricted.value ? t("托管账号按电脑主人的设置接入")
   : relay_only.value ? t("由电脑上配置的软件唤醒") : access_entries.value.length < 2 ? t("此平台只有这一种接入方式") : "");
 const api_member = computed(() => automatic.value && (props.profile.adapter === "api" || (!props.member && entries.value.length === 1 && entries.value[0]?.value === "api")));
+const effective_adapter = computed(() => props.profile.adapter || (api_member.value ? "api" : ""));
 
 // Project access: the level asked for, raised to the nearest its software offers (the same rule as the member card).
-const full_only = computed(() => bridge.full_only_hint(props.profile.adapter));
+const full_only = computed(() => bridge.full_only_hint(effective_adapter.value));
 const restricted_hint = computed(() => bridge.restricted_access_hint(props.profile));
 const wanted_access = computed(() => props.profile.project_access || member_default_access(view.value.launch));
-const access = computed(() => full_only.value ? "full" : bridge.supported_access(props.profile.adapter, wanted_access.value));
+const access = computed(() => full_only.value ? "full" : bridge.supported_access(effective_adapter.value, wanted_access.value));
 const sets_access = computed(() => !props.member || automatic.value && bridge.launch_can_set_access(props.name, view.value.launch));
-const access_items = computed(() => access_choices(props.profile.adapter, full_only.value, restricted_hint.value));
+const access_items = computed(() => access_choices(effective_adapter.value, full_only.value, restricted_hint.value));
 
 /** Choose a project level with its ask flag, or say why a greyed one cannot be chosen. */
 function choose_access(option) {

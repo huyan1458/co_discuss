@@ -1,6 +1,6 @@
 import { t } from './i18n.js';
 import { external_of } from './external-members.js';
-import { adapter_capabilities, adapter_profile, platform_adapters, resolved_access } from '../runner/adapters/profiles.mjs';
+import { PERSISTENT_EFFORT, adapter_capabilities, adapter_profile, platform_adapters, resolved_access } from '../runner/adapters/profiles.mjs';
 import { access_options } from '../runner/expert_prompts.mjs';
 /**
  * What an owner can do with one free-room member. The rail's member menu is the quick entry and the room overview
@@ -150,17 +150,35 @@ const EFFORT_LABELS = { off: "Off", low: "Low", medium: "Medium", high: "High", 
 export function member_efforts(draft, state) {
   const adapter = adapter_profile(draft?.adapter);
   const levels = state?.efforts || (!adapter?.models ? adapter?.efforts : null);
-  return levels?.length ? [{ label: t("默认强度"), value: "" }, ...levels.map(level => ({
+  if (!levels?.length) return [];
+  const regular = levels.filter(level => level !== PERSISTENT_EFFORT);
+  const items = [{ label: t("默认强度"), value: "" }, ...regular.map(level => ({
     label: EFFORT_LABELS[level] || level, value: level,
-  }))] : [];
+  }))];
+  if (levels.includes(PERSISTENT_EFFORT)) {
+    items.push({ label: t("∞ 持续推理（长任务）"), value: PERSISTENT_EFFORT, persistent: true, separator: true,
+      hint: t("持续推理（长任务耗时更长，消耗更多额度）") });
+  }
+  return items;
 }
 
 /** Preserve the effort and speed tier only if the newly selected model offers them. */
-export function pick_member_model(name, draft, value, launch, bridge) {
+export function pick_member_model(name, draft, value, launch, bridge, last_effort = "") {
   const next = { ...draft, model: value === "__default__" ? "" : value };
   if (adapter_profile(next.adapter)?.models) bridge.load_launch_models(name, false, next);
   const state = bridge.launch_model_state(name, launch, next);
-  if (!member_efforts(next, state).some(option => option.value === next.effort)) next.effort = "";
+  if (!member_efforts(next, state).some(option => option.value === next.effort)) {
+    if (next.effort === PERSISTENT_EFFORT) {
+      const restore = last_effort && last_effort !== PERSISTENT_EFFORT && member_efforts(next, state).some(option => option.value === last_effort)
+        ? last_effort : "";
+      next.effort = restore;
+      bridge.notify?.("warning", restore
+        ? t("所选模型不支持持续推理，已切回上一档。")
+        : t("所选模型不支持持续推理，已恢复为默认强度。"));
+    } else {
+      next.effort = "";
+    }
+  }
   if (next.service_tier && state.speed_known && !state.service_tiers.includes(next.service_tier)) next.service_tier = "";
   return next;
 }

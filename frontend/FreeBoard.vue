@@ -25,7 +25,7 @@ import ConfirmDialog from "./ConfirmDialog.vue";
 import MemberDescriptionDialog from "./MemberDescriptionDialog.vue";
 import MemberNameEdit from "./MemberNameEdit.vue";
 import SpeedBadge from "./SpeedBadge.vue";
-import { adapter_profile } from "../runner/adapters/profiles.mjs";
+import { PERSISTENT_EFFORT, adapter_profile } from "../runner/adapters/profiles.mjs";
 import { access_choice_checked, access_choices, busy, same_model_source, shared_choices, member_actions, member_efforts, member_model_settings, pick_member_model, project_files, save_member_model } from "./member-actions.js";
 import { member_quota, member_usage, quota_state } from "./quota.js";
 import ContextMeter from "./ContextMeter.vue";
@@ -357,6 +357,14 @@ function member_tag(member, brief = true) {
   return [member.adapter === "api" ? "API" : "", member_model(member, brief)].filter(Boolean).join(" · ");
 }
 
+function member_effort(member) {
+  if (member?.access !== "runner") return "";
+  const saved = view.value.launch.room_models;
+  const profile = saved?.room_id === room.value.id ? saved.participants?.[member.name] : null;
+  return profile ? (profile.actual_effort || profile.effort || profile.default_effort || "") : "";
+}
+const is_persistent_member = member => member_effort(member) === PERSISTENT_EFFORT;
+
 /** Only woken members have a model the site knows; others choose it in their own chat. The one-line tag beside the name stays brief. */
 function member_model(member, brief = false) {
   return member.access === "runner" ? bridge.participant_model(member.name, room.value, view.value.launch.room_models, brief) : "";
@@ -566,9 +574,13 @@ function speed_menu(draft, state, reason, save) {
 
 /** Build a project-access-style submenu with a single checked choice. */
 function choice_submenu(label, icon, reason, items, current, select) {
-  return { label, icon, disabled: Boolean(reason), description: reason || undefined,
-    children: items.map(item => ({ type: "checkbox", value: item.value, label: item.label, checked: item.value === current,
-      disabled: item.disabled, description: item.hint, onSelect: () => item.value !== current && select(item.value) })) };
+  const children = [];
+  for (const item of items) {
+    if (item.separator) children.push({ type: "separator" });
+    children.push({ type: "checkbox", value: item.value, label: item.label, checked: item.value === current,
+      disabled: item.disabled, description: item.hint, onSelect: () => item.value !== current && select(item.value) });
+  }
+  return { label, icon, disabled: Boolean(reason), description: reason || undefined, children };
 }
 
 /** API menus offer known IDs from this source without querying the provider. */
@@ -912,7 +924,7 @@ watch(() => room.value.id, () => { starting.value = false; });
             <UContextMenu :items="items" :ui="{ content: 'channel-menu pb-member-menu' }" @update:open="load_member_model_menu(member, $event)"><div class="pb-member-context" @click.capture="guard_context_click">
             <UAvatar :src="bridge.identities[member.name]?.icon" :text="bridge.identities[member.name]?.initials" :alt="member.name" size="xs" class="channel-avatar" :class="bridge.identities[member.name]?.style" />
             <div class="pb-member-body" :data-member="member.name">
-              <div class="pb-member-name"><MemberNameEdit :name="member.name" :editable="can_describe" /><UIcon v-if="member.role === 'host'" name="i-lucide-crown" :title="t('主持人')" /><UIcon v-else-if="member.observer" name="i-lucide-eye" class="pb-member-observer" :title="t('旁观席')" /><small translate="no" class="notranslate" :title="member_tag(member, false) || undefined">{{ member_tag(member) }}</small></div>
+              <div class="pb-member-name"><MemberNameEdit :name="member.name" :editable="can_describe" /><UIcon v-if="member.role === 'host'" name="i-lucide-crown" :title="t('主持人')" /><UIcon v-else-if="member.observer" name="i-lucide-eye" class="pb-member-observer" :title="t('旁观席')" /><span v-if="is_persistent_member(member)" class="pb-effort-persistent" :title="t('持续推理（长任务耗时更长，消耗更多额度）')">{{ t('∞ 持续推理') }}</span><small translate="no" class="notranslate" :title="member_tag(member, false) || undefined">{{ member_tag(member) }}</small></div>
               <div v-if="member_setup(member) || in_workflow(member.name)" class="pb-member-model" :title="external_of(member) ? external_tag(member, clock, { full: true }) : bridge.participant_session_hint(member.name, room, view.launch.room_models)"><small v-if="in_workflow(member.name)" class="pb-workflow-member" :title="t('来自工作流「{value1}」', { value1: workflow.label })">{{ t('工作流') }}</small>{{ member_setup(member) }}</div>
               <div class="pb-member-status" :class="`is-${member_tone(member)}`"><span class="pb-dot"></span><span class="pb-member-status-text" :title="member.execution?.status === 'failed' ? member.execution.result : member.execution?.stale || member.held_until || protection_of(member)?.paused ? member_status(member, item.state) : undefined">{{ member_status(member, item.state) }}</span><span v-if="quota_state(member_quota(view, member.name))" class="pb-member-quota">{{ quota_state(member_quota(view, member.name)) }}</span><SpeedBadge v-if="member_speed_tier(member)" class="pb-speed-badge" :tier="member_speed_tier(member)" size="xs" /><ContextMeter :usage="member_usage(view, member.name)" :member="member" mode="row" class="pb-member-usage" /></div>
             </div>
@@ -1037,6 +1049,7 @@ watch(() => room.value.id, () => { starting.value = false; });
 
 .pb-workflow-member { color: var(--ui-text-muted); font-size: 10px; }
 .pb-workflow-member:not(:last-child)::after { content: " · "; }
+.pb-effort-persistent { flex: none; padding: 0 5px; border-radius: 999px; background: color-mix(in srgb, #f59e0b 18%, transparent); color: #92400e; font-size: 10px; font-weight: 600; line-height: 16px; white-space: nowrap; }
 /* The member card: floats left of the rail beside the row pointed at, built like the execution timeline's detail card. */
 .pb-member-card { position: fixed; z-index: 60; display: grid; gap: 14px; width: 320px; max-height: min(70vh, 480px); padding: 14px 16px 16px; overflow: auto;
   border: 1px solid var(--channel-edge-float, var(--ui-border-muted)); border-radius: 12px; background: var(--ui-bg-elevated); box-shadow: var(--channel-shadow-float, 0 12px 32px rgb(0 0 0 / .3));
@@ -1065,4 +1078,8 @@ watch(() => room.value.id, () => { starting.value = false; });
 .pb-card-chip :deep(svg) { width: 14px; height: 14px; }
 .pb-member-model { margin: 1px 0; color: var(--ui-text-muted); font-size: 11px; line-height: 15px; overflow-wrap: anywhere; }
 
+</style>
+
+<style>
+.dark .pb-effort-persistent { background: color-mix(in srgb, #f59e0b 24%, transparent); color: #fcd34d; }
 </style>
