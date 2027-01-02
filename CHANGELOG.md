@@ -2,6 +2,11 @@
 
 This changelog records major changes by npm package version. Entries before 0.5.0 cover selected milestones. The Chinese edition is available in `CHANGELOG.zh-CN.md`. The version number at the top left of the website links to the changelog.
 
+## 0.7.55 (2027-01-02 17:29)
+
+- New: Codex models now support the “∞ Persistent” reasoning effort when listed by the model catalog, automatically falling back with a notice on unsupported models.
+- New: API members using an admin-provided key now also include the check button to verify address, key, protocol, and model.
+
 ## 0.7.54 (2027-01-02 15:57)
 
 - Changed: Moved “Reply” and “Retract” into the “…” menu on desktop message cards for a cleaner action bar.
