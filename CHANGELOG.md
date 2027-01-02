@@ -2,6 +2,12 @@
 
 This changelog records major changes by npm package version. Entries before 0.5.0 cover selected milestones. The Chinese edition is available in `CHANGELOG.zh-CN.md`. The version number at the top left of the website links to the changelog.
 
+## 0.7.57 (2027-01-02 22:08)
+
+- New: Bundled advisors can now be edited, moved across platforms, and deleted; conflicting official updates show a diff to keep or overwrite.
+- Changed: Global experts can be saved with “Update expert” directly after switching platforms instead of saving as a copy.
+- Changed: The default reasoning-effort item now shows the active default level, and the persistent option is labeled “Persistent”.
+
 ## 0.7.56 (2027-01-02 19:46)
 
 - Changed: Switching a member’s model now keeps the previous reasoning effort and falls back with a notice if “∞ Persistent” is unsupported.
